@@ -10,7 +10,8 @@ let package = Package(
         .target(name: "DaylitCore"),
         // The menu-bar app: displays, keys, Home Assistant calls, UI.
         // TV mode's virtual screen: Objective-C, because the CoreGraphics classes it uses are undocumented.
-        .target(name: "VirtualDisplay"),
+        // SwiftPM builds Objective-C without ARC by default; the screen must go away when its object is released.
+        .target(name: "VirtualDisplay", cSettings: [.unsafeFlags(["-fobjc-arc"])]),
         .executableTarget(name: "Daylit", dependencies: ["DaylitCore", "VirtualDisplay"]),
         .testTarget(name: "DaylitCoreTests", dependencies: ["DaylitCore"]),
     ]

@@ -1,5 +1,9 @@
 #import "VirtualDisplay.h"
 
+#if !__has_feature(objc_arc)
+#error "VirtualDisplay needs ARC (Package.swift): without it the screen is never released"
+#endif
+
 // Only the parts of the private classes this file uses. Nothing here is linked against: every class
 // comes from NSClassFromString, so the app still launches on a macOS that removed them.
 @interface CGVirtualDisplayDescriptor : NSObject
