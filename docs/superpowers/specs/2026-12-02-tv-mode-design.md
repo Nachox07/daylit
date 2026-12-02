@@ -1,0 +1,106 @@
+# TV mode for streaming (macOS only)
+
+## Goal
+
+Stream the Mac to a 16:9 TV (Sunshine, Moonlight-style clients) when its only monitor is not 16:9.
+`Daylit --tv on` gives the Mac a 16:9 virtual screen, makes it the main screen, mirrors the physical
+monitors onto it and dims them. `Daylit --tv off` puts everything back. A streaming host's "prep
+command" calls the two.
+
+It replaces a third-party virtual-display app for this one job, and fixes what that setup cannot do
+for free: windows left on the physical monitor are invisible on the TV.
+
+Hard requirement: **no cost when TV mode is off.** No timer, no watcher, no extra process.
+
+Windows has nothing to do: streaming hosts there ship their own virtual display.
+
+## Command line
+
+- `Daylit --tv on` — start TV mode. Exits 0 once the virtual screen is up, mirrored and main, within
+  10 s. Any failure undoes what was done and exits 1 with one line on stderr. Already on: exits 0.
+- `Daylit --tv off` — stop it. Exits 0. App not running or mode already off: exits 0 (nothing to undo).
+- `Daylit --tv status` — prints `on` or `off`, exits 0.
+- It follows the existing `--flag` style of `Cli.swift`. A streaming host calls the binary in the app
+  bundle, like `--list-monitors`.
+
+## How it works
+
+1. **The app holds the screen.** A virtual screen lives only as long as the process that made it. The
+   menu-bar app makes and holds it, so the command line only sends a request.
+   - `--tv on` with the app not running launches it (`NSWorkspace`, the same bundle) and waits for it.
+   - Request and answer travel as distributed notifications, the way a second launch already asks the
+     running app to open the panel. The request carries a random id; the app answers with that id and
+     `ok` or an error line. No answer within the deadline: exit 1.
+2. **The virtual screen.** Made with `CGVirtualDisplay` (an undocumented CoreGraphics class that
+   virtual-display apps use).
+   - Name "Daylit TV", one mode: 1920x1080 points, HiDPI (3840x2160 pixels), 60 Hz. No HDR.
+   - The class is looked up at run time. Missing (a future macOS removed it): `--tv on` fails with
+     "this macOS has no virtual screen support" and nothing changes.
+   - A small Objective-C target declares the class, so Swift can call it without guessing at selectors.
+3. **Main screen and mirror.** One display configuration transaction, applied **for this app only**
+   (`CGCompleteDisplayConfiguration(.forAppOnly)`):
+   - the virtual screen moves to origin (0, 0), which makes it the main screen;
+   - each physical external monitor mirrors it (`CGConfigureDisplayMirrorOfDisplay`). Every window ends
+     up on the screen that is streamed.
+   - After applying, the app reads the virtual screen's mode back. Not 1920x1080 HiDPI: undo and fail.
+   - "For this app only" means macOS undoes the mirror and the main-screen change by itself if Daylit
+     quits or crashes, and the virtual screen disappears with the process.
+4. **Brightness while on.** Automatic changes stop, the way they stop on battery, but without touching
+   the user's Automatic switch. Each mirrored monitor is set to level 0 (the config has no per-monitor
+   minimum; nobody watches it during a stream). Hotkeys still work, so a person in the room can turn it up.
+   On `off`, automatic changes resume and the next tick writes the normal level.
+5. **Off.** Un-mirror, move the physical main monitor back to (0, 0), release the virtual screen, then
+   resume brightness. The physical monitor that was main before is remembered by UUID.
+
+## Safety
+
+- **The streaming host dies.** On `on`, the command line passes the process id of its nearest
+  ancestor that is not a shell (`sh`, `bash`, `zsh`, `env`); for a prep command that is the streaming
+  host. The app watches that process with a kernel exit event (no polling) and turns TV mode off when
+  it exits. A watch it cannot set up (process already gone) fails `on`.
+  - Why not "no client for N minutes": a client disconnect keeps the host's session alive so the
+    client can resume. TV mode must survive it.
+- **Daylit quits or crashes.** macOS undoes the mirror and main screen; the virtual screen goes away.
+  Brightness stays at the dimmed level until Daylit runs again and ticks.
+- **Screens change underneath.** A display reconfiguration that removes the virtual screen or every
+  physical monitor turns TV mode off.
+- **Sleep.** Nothing special. On wake the mode is still on; the host decides when to quit.
+- **The panel** shows one line while TV mode is on, "TV mode — streaming", with a "Turn off" button:
+  an escape that needs no terminal.
+
+## Code layout
+
+- `mac/Sources/DaylitCore/TV.swift` — pure decisions, unit-tested: parse `--tv` arguments, pick the
+  monitors to mirror and the one to give main back to from a list of screens, pick the watched ancestor
+  from a process chain, the request/answer message format.
+- `mac/Sources/Daylit/TVMode.swift` — the controller: virtual screen, display transaction, exit watch,
+  brightness pause. `Model.swift` asks it whether TV mode is on before any automatic write.
+- `mac/Sources/VirtualDisplay/` — Objective-C declarations of the private classes, nothing else.
+- `scripts/twins.json` — the new files as `macOnly`: Windows hosts bring their own virtual display.
+- Commit waiver: `Parity: TVMode.swift — macOS only, no Windows counterpart`.
+
+## Testing
+
+- **Unit tests** (`swift test`) for everything in `TV.swift`.
+- **Live on the Mac**, with the owner's go, because it takes over the screen:
+  1. `--tv on`: `system_profiler SPDisplaysDataType` and `--list-monitors` show "Daylit TV" as main at
+     1920x1080 with 3840x2160 pixels, the monitor mirrored, its brightness at the minimum.
+  2. `--tv off`: the monitor is main again, unmirrored, brightness back to the normal level.
+  3. Kill the process that called `on`: TV mode turns off within a second.
+  4. Kill Daylit while on: the monitor comes back on its own.
+  5. With the streaming host: launch the TV app from the client, check the host log captures the
+     virtual screen at 3840x2160@60, the TV shows the desktop, the pointer moves, quitting restores.
+- **Not tested before merge** unless the owner runs step 5: cursor behaviour under a mirror set, and
+  whether the host keeps capturing the virtual screen rather than the mirrored monitor.
+
+## Docs
+
+- README → *How it works*: a short TV mode paragraph.
+- docs/setup.md: "Stream the Mac to a TV" with the two prep commands, the host version that copes with
+  a virtual screen whose id changes on each connect (Sunshine 2026.1202 or later), and the limits above.
+
+## Out of scope
+
+Other resolutions or refresh rates, HDR, a config key or Settings toggle, Windows, switching the
+physical monitor fully off (needs a second undocumented call and can leave no picture if restoring
+fails).
