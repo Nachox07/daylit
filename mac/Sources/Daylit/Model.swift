@@ -14,8 +14,11 @@ import DaylitCore
     @Published var detail = ""          // one line under the Automatic switch
     /// TV mode (TVMode.swift): no automatic work at all; the monitors are mirrored onto the TV's screen.
     @Published var tvOn = false
-    /// TV mode just ended: the monitors come back dimmed, which is not a level set by hand (see tick).
-    var tvRestore = false
+    /// The levels from before TV mode dimmed the monitors, by monitor key, until a tick has put them back.
+    /// Saved, so a Daylit that quit or crashed during TV mode still puts them back when it starts again.
+    var tvSaved: [String: Int] = UserDefaults.standard.dictionary(forKey: "tvSaved") as? [String: Int] ?? [:] {
+        didSet { if tvSaved.isEmpty { UserDefaults.standard.removeObject(forKey: "tvSaved") } else { UserDefaults.standard.set(tvSaved, forKey: "tvSaved") } }
+    }
     @Published var lightStatus: String?  // the daylight sensor's state, for the Settings window
     @Published var problem: String? {   // config / connection problem, shown as a caption
         didSet { if problem != LocalNetworkBlock.message { localNetworkBlocked = false } }   // Open Settings only under its own message
@@ -704,9 +707,16 @@ import DaylitCore
         }
         lastTick = Date()
         if tvOn { detail = "TV mode"; recorder.dropAll(); if live != nil { live = nil }; return }
-        if tvRestore {   // as after a wake: the dimmed level they come back at is not a hand change
-            for i in mons.indices { mons[i].lastSet = nil }
-            if !mons.isEmpty { tvRestore = false }
+        if !tvSaved.isEmpty && !mons.isEmpty {
+            // Back from TV mode: the level from before, also with no source (no tick would do it). As after a
+            // wake, the level they come back at is not a change made by hand.
+            let saved = tvSaved
+            tvSaved = [:]
+            for m in mons {
+                if let i = mons.firstIndex(where: { $0.uuid == m.uuid }) { mons[i].lastSet = nil }
+                guard let v = saved[m.uuid], await write(m, v), let i = mons.firstIndex(where: { $0.uuid == m.uuid }) else { continue }
+                mons[i].level = Double(v)
+            }
         }
         let gen = generation
         // The built-in screen's level can change under us (keys, auto-brightness): keep its slider current.
@@ -916,16 +926,17 @@ import DaylitCore
     func tvStart() async {
         tvOn = true
         detail = "TV mode"
+        generation += 1   // a tick waiting on Home Assistant must not write over the dimming
+        if tvSaved.isEmpty { tvSaved = Dictionary(mons.map { ($0.uuid, Int($0.level)) }, uniquingKeysWith: { a, _ in a }) }
         for m in mons {
             guard await write(m, 0) else { continue }   // a failed write is not a success: the level stays as read
             if let i = mons.firstIndex(where: { $0.uuid == m.uuid }) { mons[i].level = 0 }
         }
     }
 
-    /// TV mode ended: the next tick puts each monitor back at its automatic level.
+    /// TV mode ended: the next tick puts each monitor back at its level from before, then automatic work resumes.
     func tvEnd() {
         tvOn = false
-        tvRestore = true
         detail = ""
         screensChanged()   // the monitors are screens of their own again
         refresh()

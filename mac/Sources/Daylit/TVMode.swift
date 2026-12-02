@@ -19,10 +19,15 @@ import VirtualDisplay
     private var watch: DispatchSourceProcess?
     /// Answers by request id: the command line repeats a request until it hears back, and must get the same answer.
     private var answered: [String: TV.Answer] = [:]
-    /// A turn-on is under way; an `off` that arrives meanwhile cancels it when it finishes.
-    private var starting = false, cancelStart = false
-    /// Monitors were dimmed and automatic brightness stopped: `off` must give them back.
+    /// A turn-on is under way. Anything that ends TV mode meanwhile (off, the host exiting, the screen
+    /// going away) only records why; the start checks after each step and undoes itself.
+    private var starting = false
+    private var cancelStart: String?
+    /// Monitors were dimmed and automatic brightness stopped: ending must give them back.
     private var active = false
+    /// Each screen's place before TV mode, so ending puts back exactly that layout.
+    private struct Place { let origin: CGPoint; let mirrorOf: CGDirectDisplayID }
+    private var before: [CGDirectDisplayID: Place] = [:]
 
     var isOn: Bool { screen != nil }
     var displayID: CGDirectDisplayID? { screen?.displayID }
@@ -37,13 +42,13 @@ import VirtualDisplay
 
     func handle(_ r: TV.Request) async {
         if let a = answered[r.id] { send(a); return }
-        if starting { if r.command == .off { cancelStart = true }; return }   // asked again after the answer
+        if starting { if r.command == .off { stop("asked") }; return }   // the caller asks again and gets the answer
         let a: TV.Answer
         switch r.command {
         case .status: a = TV.Answer(id: r.id, ok: true, message: isOn ? "on" : "off")
-        case .off: off("asked"); a = TV.Answer(id: r.id, ok: true, message: "off")
+        case .off: stop("asked"); a = TV.Answer(id: r.id, ok: true, message: "off")
         case .on:
-            starting = true; cancelStart = false
+            starting = true; cancelStart = nil
             let problem = await on(watch: r.watch)
             starting = false
             a = TV.Answer(id: r.id, ok: problem == nil, message: problem ?? "on")
@@ -57,57 +62,85 @@ import VirtualDisplay
         DistributedNotificationCenter.default().postNotificationName(Notification.Name(TV.answerName), object: nil, userInfo: a.userInfo, deliverImmediately: true)
     }
 
+    /// Ends TV mode: asked, the menu, the watched program exiting, the screen going away.
+    func stop(_ why: String) {
+        if starting { cancelStart = cancelStart ?? why; return }
+        guard active else { return }
+        undo()
+        Log.write("tv: off (\(why))")
+    }
+
     /// Nil when TV mode is on; otherwise why not, with everything undone.
     private func on(watch pid: Int32?) async -> String? {
         if isOn { if let pid { _ = setWatch(pid) }; return nil }   // already on: also follow the newest caller
         guard DLVirtualScreen.available() else { return "this macOS has no virtual screen support" }
         if let pid, !setWatch(pid) { return "the program that asked (pid \(pid)) has already exited" }
         active = true
+        before = Dictionary(uniqueKeysWithValues: activeDisplays().map { ($0, Place(origin: CGDisplayBounds($0).origin, mirrorOf: CGDisplayMirrorsDisplay($0))) })
         // Dim first: once mirrored, the monitors are no longer screens of their own.
         await model?.tvStart()
+        if let c = cancelStart { return fail(c) }
         let want = TV.Mode.tv
         guard let s = DLVirtualScreen(name: TV.screenName, width: UInt32(want.width), height: UInt32(want.height),
                                       refreshRate: want.refresh, hiDPI: want.hiDPI) else { return fail("macOS did not create the virtual screen") }
         screen = s
         let vid = s.displayID
-        guard await waitFor(seconds: 3, { activeDisplays().contains(vid) }) else { return fail("the virtual screen did not come up") }
+        let up = await waitFor(seconds: 3) { activeDisplays().contains(vid) }
+        if let c = cancelStart { return fail(c) }
+        guard up else { return fail("the virtual screen did not come up") }
         guard configure(vid) else { return fail("macOS refused to make the virtual screen main") }
         let right = await waitFor(seconds: 3) { CGDisplayIsMain(vid) != 0 && Self.modeIsRight(vid, want) }
+        if let c = cancelStart { return fail(c) }
         guard right else { return fail("the virtual screen is not main at \(want.width)x\(want.height) HiDPI: \(Self.describe(vid))") }
-        if cancelStart { return fail("turned off while starting") }
         Log.write("tv: on — \(TV.screenName) \(Self.describe(vid)), mirrored: \(TV.mirrorTargets(active: activeDisplays(), virtual: vid).count) screen(s)" + (pid.map { ", until pid \($0) exits" } ?? ""))
         return nil
     }
 
     private func fail(_ why: String) -> String {
-        Log.write("tv: could not turn on: \(why)")
-        off(nil)
+        Log.write("tv: not on: \(why)")
+        undo()
         return why
     }
 
-    /// Puts everything back. `why` nil: undoing a failed start (already logged).
-    func off(_ why: String?) {
-        guard active || screen != nil else { return }
+    private func undo() {
         watch?.cancel(); watch = nil
-        if screen != nil { CGRestorePermanentDisplayConfiguration() }   // un-mirror, the old main screen back
-        screen = nil
+        if screen != nil { putBack() }
+        screen = nil   // releasing it removes the virtual screen
         active = false
-        if let why { Log.write("tv: off (\(why))") }
+        before = [:]
         model?.tvEnd()
+    }
+
+    /// The layout from before TV mode: each screen's mirroring and place. Also app-only, so a Daylit that
+    /// quits later changes nothing further. If macOS refuses, the saved layout is the fallback.
+    private func putBack() {
+        var cfg: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { CGRestorePermanentDisplayConfiguration(); return }
+        var ok = true
+        for (id, p) in before where ok {
+            ok = CGConfigureDisplayMirrorOfDisplay(cfg, id, p.mirrorOf) == .success
+                && (p.mirrorOf != kCGNullDirectDisplay || CGConfigureDisplayOrigin(cfg, id, Int32(p.origin.x), Int32(p.origin.y)) == .success)
+        }
+        guard ok, CGCompleteDisplayConfiguration(cfg, .forAppOnly) == .success else {
+            if !ok { CGCancelDisplayConfiguration(cfg) }
+            Log.write("tv: could not put the screens back one by one; restoring the saved layout")
+            CGRestorePermanentDisplayConfiguration()
+            return
+        }
     }
 
     /// Display changes: a virtual screen that is gone (macOS removed it) means TV mode is over.
     func screensChanged() {
-        guard let vid = displayID, !starting else { return }
-        if !activeDisplays().contains(vid) { off("the virtual screen went away") }
+        guard let vid = displayID else { return }
+        if !activeDisplays().contains(vid) { stop("the virtual screen went away") }
     }
 
-    /// Turns TV mode off when that process exits. A kernel event, no polling. False when it is already gone.
+    /// Ends TV mode when that process exits. A kernel event, no polling. False when it is already gone.
     private func setWatch(_ pid: Int32) -> Bool {
         guard kill(pid, 0) == 0 || errno == EPERM else { return false }
         watch?.cancel()
         let w = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
-        w.setEventHandler { MainActor.assumeIsolated { TVMode.shared.off("pid \(pid) exited") } }
+        w.setEventHandler { MainActor.assumeIsolated { TVMode.shared.stop("pid \(pid) exited") } }
         w.resume()
         watch = w
         return true
@@ -160,15 +193,17 @@ enum TVClient {
     /// `Daylit --tv on|off|status`: asks the running app, starting it for `on`. Exit 0 done, 1 failed, 2 usage.
     static func run(_ args: [String]) -> Int32 {
         guard let cmd = TV.Command(args) else { fail("usage: Daylit --tv on|off|status"); return 2 }
+        // One budget for everything, cleanup included: a prep command that hangs delays the stream.
+        let end = Date().addingTimeInterval(TV.deadline)
         if !appRunning() {
             guard cmd == .on else { print("off"); return 0 }   // nothing running, nothing to undo
-            guard launchApp() else { fail("could not start Daylit"); return 1 }
+            guard launchApp(until: Date().addingTimeInterval(5)) else { fail("could not start Daylit"); return 1 }
         }
         let req = TV.Request(id: UUID().uuidString, command: cmd, watch: cmd == .on ? TV.watched(ancestors()) : nil)
-        guard let a = ask(req, deadline: Date().addingTimeInterval(TV.deadline)) else {
+        guard let a = ask(req, deadline: cmd == .on ? end.addingTimeInterval(-2) : end) else {
             fail("Daylit did not answer within \(Int(TV.deadline)) s")
             // Don't leave a half-made TV mode behind a failed prep command.
-            if cmd == .on { _ = ask(TV.Request(id: UUID().uuidString, command: .off, watch: nil), deadline: Date().addingTimeInterval(3)) }
+            if cmd == .on { _ = ask(TV.Request(id: UUID().uuidString, command: .off, watch: nil), deadline: end) }
             return 1
         }
         if a.ok { print(a.message); return 0 }
@@ -202,16 +237,16 @@ enum TVClient {
     }
 
     /// Starts the app bundle this binary belongs to, in the background.
-    private static func launchApp() -> Bool {
+    private static func launchApp(until end: Date) -> Bool {
         let url = Bundle.main.bundleURL
         guard url.pathExtension == "app" else { return false }
         let box = Box(), cfg = NSWorkspace.OpenConfiguration()
         cfg.activates = false
+        cfg.createsNewApplicationInstance = true   // never "reuse" this command-line process: no app is running
         NSWorkspace.shared.openApplication(at: url, configuration: cfg) { app, _ in
             let ok = app != nil
             DispatchQueue.main.async { box.started = ok }
         }
-        let end = Date().addingTimeInterval(5)
         while box.started == nil && Date() < end { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
         return box.started == true
     }

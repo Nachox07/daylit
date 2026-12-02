@@ -50,9 +50,13 @@ Windows has nothing to do: streaming hosts there ship their own virtual display.
    minimum; nobody watches it during a stream). Hotkeys cannot reach a mirrored monitor: it is not a
    screen of its own while mirrored.
    On `off`, automatic changes resume and the next tick writes the normal level.
-5. **Off.** `CGRestorePermanentDisplayConfiguration` undoes the app-only change (un-mirror, the old main
-   screen back), the virtual screen is released, then brightness resumes. The monitors come back
-   dimmed; that level is treated like a wake (not a hand change), so the next tick sets the automatic level.
+5. **Off.** Each screen's mirroring and place from before `on` are put back (app-only again;
+   `CGRestorePermanentDisplayConfiguration` only if macOS refuses), then the virtual screen is
+   released. The levels from before the dimming are saved (also on disk, so a crash during TV mode
+   still restores them on the next start) and written back by the next tick, also with no source;
+   that write is treated like a wake, not a hand change. Then automatic work resumes.
+6. **Ending during a start** (off, the host exiting, the screen going away) only records why; the start
+   checks after each step, undoes itself and answers with the reason.
 
 ## Safety
 
@@ -63,7 +67,7 @@ Windows has nothing to do: streaming hosts there ship their own virtual display.
   - Why not "no client for N minutes": a client disconnect keeps the host's session alive so the
     client can resume. TV mode must survive it.
 - **Daylit quits or crashes.** macOS undoes the mirror and main screen; the virtual screen goes away.
-  Brightness stays at the dimmed level until Daylit runs again and ticks.
+  The saved levels are written back when Daylit starts again.
 - **Screens change underneath.** A display change that removes the virtual screen turns TV mode off.
 - **Sleep.** Nothing special. On wake the mode is still on; the host decides when to quit.
 - **The panel** says "TV mode" under *Automatic* while it is on, and the gear menu gains
