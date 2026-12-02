@@ -1,0 +1,19 @@
+// A virtual screen for TV mode, made with CoreGraphics' undocumented CGVirtualDisplay classes (the
+// ones virtual-display apps use). The classes are looked up at run time, so a macOS without them
+// makes `available` false instead of stopping the app from launching.
+#import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// The screen exists while this object lives; releasing it (or the process ending) removes it.
+@interface DLVirtualScreen : NSObject
+/// This macOS has the classes.
++ (BOOL)available;
+/// One mode: `width` x `height` points at `refreshRate` Hz, twice the pixels when `hiDPI`. Nil on failure.
+- (nullable instancetype)initWithName:(NSString *)name width:(unsigned int)width height:(unsigned int)height
+                          refreshRate:(double)refreshRate hiDPI:(BOOL)hiDPI;
+@property(readonly) CGDirectDisplayID displayID;
+@end
+
+NS_ASSUME_NONNULL_END

@@ -148,6 +148,8 @@ computer right now, or no token stored yet) and which config entry matched which
 - When a newer release is out the panel says so (*Download*, *What's new*, *Not now*); gear menu →
   *Check for updates…* checks right away. Daylit never installs anything itself. Settings → App → *About*
   shows the installed version; `--version` prints it.
+- macOS only: `--tv on|off|status` is TV mode for streaming to a 16:9 TV ([docs/setup.md → TV mode](docs/setup.md#tv-mode-for-streaming-macos)).
+  It takes over the screens, so run it only when the user asks, never during their stream.
 - The gear menu's *Settings…* window lets the user change the source, location, levels, contrast (DDC
   monitors) and Home Assistant entities later without editing JSON; it keeps every other key in the file.
 - "Open at sign-in" / "Open at login", *Pause on battery* and *Light or dark mode from daylight* are

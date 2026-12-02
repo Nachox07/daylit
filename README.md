@@ -137,6 +137,9 @@ and when night starts, and shows each step with the numbers right now
 - **Contrast**, optional: a fixed value per monitor (Settings → Displays, or `"contrast": 60` in the config), set over DDC/CI
   at start and after a display change, wake or config reload. It is never automated
   ([details](docs/setup.md#contrast)).
+- **TV mode (macOS)** for streaming the Mac to a 16:9 TV: `Daylit --tv on` adds a 16:9 virtual screen,
+  makes it the main screen, mirrors and dims the monitors and pauses automatic brightness; `--tv off`
+  (or the program that asked quitting) puts everything back ([details](docs/setup.md#tv-mode-for-streaming-macos)).
 
 ## Settings on more than one Mac
 

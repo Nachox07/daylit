@@ -169,6 +169,8 @@ struct VisualEffect: View {
         let m = Daylit()
         model = m
         StatusController.shared = StatusController(model: m)
+        TVMode.shared.model = m
+        TVMode.shared.listen()
         // A second copy started from the binary (not through Launch Services) asks this one to show itself.
         DistributedNotificationCenter.default().addObserver(forName: Self.showNote, object: nil, queue: .main) { _ in
             Task { @MainActor in PanelOpener.open() }

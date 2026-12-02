@@ -12,6 +12,10 @@ import DaylitCore
     @Published var source: Source = .off
     @Published var auto = UserDefaults.standard.object(forKey: "auto") as? Bool ?? true
     @Published var detail = ""          // one line under the Automatic switch
+    /// TV mode (TVMode.swift): no automatic work at all; the monitors are mirrored onto the TV's screen.
+    @Published var tvOn = false
+    /// TV mode just ended: the monitors come back dimmed, which is not a level set by hand (see tick).
+    var tvRestore = false
     @Published var lightStatus: String?  // the daylight sensor's state, for the Settings window
     @Published var problem: String? {   // config / connection problem, shown as a caption
         didSet { if problem != LocalNetworkBlock.message { localNetworkBlocked = false } }   // Open Settings only under its own message
@@ -124,7 +128,7 @@ import DaylitCore
                 try? await Task.sleep(nanoseconds: 3_000_000_000); self.redetect(); self.push.reconnect("wake") }
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
-            Task { @MainActor in self.screensChanged() }
+            Task { @MainActor in self.screensChanged(); TVMode.shared.screensChanged() }
         }
         startUpdateChecks()
     }
@@ -699,6 +703,11 @@ import DaylitCore
             if again { again = false; Task { await self.tick() } }
         }
         lastTick = Date()
+        if tvOn { detail = "TV mode"; recorder.dropAll(); if live != nil { live = nil }; return }
+        if tvRestore {   // as after a wake: the dimmed level they come back at is not a hand change
+            for i in mons.indices { mons[i].lastSet = nil }
+            if !mons.isEmpty { tvRestore = false }
+        }
         let gen = generation
         // The built-in screen's level can change under us (keys, auto-brightness): keep its slider current.
         if let b = builtIn, !draggingBuiltIn, let v = Native.get(b.id) { builtIn?.level = Double(v) }
@@ -900,6 +909,26 @@ import DaylitCore
             holds.record(key: m.uuid, state: st, now: now)   // re-saves only when the state changed
         }
         if holds != before, let d = try? JSONEncoder().encode(holds) { UserDefaults.standard.set(d, forKey: "holds") }
+    }
+
+    /// TV mode starts: automatic work stops and every monitor goes to 0 before it is mirrored (nobody
+    /// watches it during a stream). The hotkeys still work.
+    func tvStart() async {
+        tvOn = true
+        detail = "TV mode"
+        for m in mons {
+            guard await write(m, 0) else { continue }   // a failed write is not a success: the level stays as read
+            if let i = mons.firstIndex(where: { $0.uuid == m.uuid }) { mons[i].level = 0 }
+        }
+    }
+
+    /// TV mode ended: the next tick puts each monitor back at its automatic level.
+    func tvEnd() {
+        tvOn = false
+        tvRestore = true
+        detail = ""
+        screensChanged()   // the monitors are screens of their own again
+        refresh()
     }
 
     /// Sends an automatic level; false when the monitor did not take it.

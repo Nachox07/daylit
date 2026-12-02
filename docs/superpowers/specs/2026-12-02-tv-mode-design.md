@@ -47,10 +47,12 @@ Windows has nothing to do: streaming hosts there ship their own virtual display.
      quits or crashes, and the virtual screen disappears with the process.
 4. **Brightness while on.** Automatic changes stop, the way they stop on battery, but without touching
    the user's Automatic switch. Each mirrored monitor is set to level 0 (the config has no per-monitor
-   minimum; nobody watches it during a stream). Hotkeys still work, so a person in the room can turn it up.
+   minimum; nobody watches it during a stream). Hotkeys cannot reach a mirrored monitor: it is not a
+   screen of its own while mirrored.
    On `off`, automatic changes resume and the next tick writes the normal level.
-5. **Off.** Un-mirror, move the physical main monitor back to (0, 0), release the virtual screen, then
-   resume brightness. The physical monitor that was main before is remembered by UUID.
+5. **Off.** `CGRestorePermanentDisplayConfiguration` undoes the app-only change (un-mirror, the old main
+   screen back), the virtual screen is released, then brightness resumes. The monitors come back
+   dimmed; that level is treated like a wake (not a hand change), so the next tick sets the automatic level.
 
 ## Safety
 
@@ -62,11 +64,10 @@ Windows has nothing to do: streaming hosts there ship their own virtual display.
     client can resume. TV mode must survive it.
 - **Daylit quits or crashes.** macOS undoes the mirror and main screen; the virtual screen goes away.
   Brightness stays at the dimmed level until Daylit runs again and ticks.
-- **Screens change underneath.** A display reconfiguration that removes the virtual screen or every
-  physical monitor turns TV mode off.
+- **Screens change underneath.** A display change that removes the virtual screen turns TV mode off.
 - **Sleep.** Nothing special. On wake the mode is still on; the host decides when to quit.
-- **The panel** shows one line while TV mode is on, "TV mode — streaming", with a "Turn off" button:
-  an escape that needs no terminal.
+- **The panel** says "TV mode" under *Automatic* while it is on, and the gear menu gains
+  *Turn Off TV Mode*: an escape that needs no terminal (a menu item, so the UI snapshots do not change).
 
 ## Code layout
 
@@ -75,14 +76,15 @@ Windows has nothing to do: streaming hosts there ship their own virtual display.
   from a process chain, the request/answer message format.
 - `mac/Sources/Daylit/TVMode.swift` — the controller: virtual screen, display transaction, exit watch,
   brightness pause. `Model.swift` asks it whether TV mode is on before any automatic write.
-- `mac/Sources/VirtualDisplay/` — Objective-C declarations of the private classes, nothing else.
+- `mac/Sources/VirtualDisplay/` — a small Objective-C wrapper (`DLVirtualScreen`). The private classes
+  come from `NSClassFromString`, so the app still launches on a macOS that removed them.
 - `scripts/twins.json` — the new files as `macOnly`: Windows hosts bring their own virtual display.
 - Commit waiver: `Parity: TVMode.swift — macOS only, no Windows counterpart`.
 
 ## Testing
 
 - **Unit tests** (`swift test`) for everything in `TV.swift`.
-- **Live on the Mac**, with the owner's go, because it takes over the screen:
+- **Live on the Mac**, with the owner's go and never while a stream is running, because it takes over the screen:
   1. `--tv on`: `system_profiler SPDisplaysDataType` and `--list-monitors` show "Daylit TV" as main at
      1920x1080 with 3840x2160 pixels, the monitor mirrored, its brightness at the minimum.
   2. `--tv off`: the monitor is main again, unmirrored, brightness back to the normal level.
