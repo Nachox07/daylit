@@ -18,7 +18,12 @@ binary into the app bundle with its Info.plist and signature.
 The token's keychain item trusts only the app that saved it, matched by its signature. A build signed
 ad-hoc (no `DAYLIT_SIGN_IDENTITY` and no Apple Development identity) has a new signature every time, so
 the keychain asks for the token after each rebuild: answer *Always Allow*, or test against a separate
-`tokenName`. Don't make the item trust other programs to avoid the prompt.
+`tokenName`. A certificate without a Team ID (the self-signed release certificate) asks after each
+rebuild too: macOS also records the exact build (its code hash) in the item's partition list, one entry
+per *Always Allow*. For local builds, let `build.sh` pick your Apple Development identity (leave
+`DAYLIT_SIGN_IDENTITY` unset): it carries a Team ID, the partition entry becomes `teamid:…`, and after
+one *Always Allow* rebuilds stop asking. Don't make the item trust other programs to avoid the prompt. While the question is
+open, every keychain call in the app waits for it, so keep keychain calls off the main thread.
 
 - `Sources/DaylitCore/`: the decisions, with no AppKit: `Config`, `Sun`, `Rules` (brightness
   target, hand-set hold, idle, the Home Assistant "set" helper, light/dark), `HATemplate`, `Suggest`

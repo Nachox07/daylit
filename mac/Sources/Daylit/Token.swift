@@ -209,12 +209,24 @@ struct TokenView: View {
         NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil)
     }
 
-    /// Once per launch: Home Assistant is the source but no token is stored yet.
+    /// Once per launch: Home Assistant is the source but no token is stored yet. The keychain is asked off the
+    /// main thread: while macOS shows a keychain question (after an update, for a read on another thread) every
+    /// keychain call waits for it, and on the main thread that froze the whole app (menu, panel, `--tv`).
     static func askIfMissing(_ model: Daylit) {
         guard !askedAtStart, model.source == .homeAssistant else { return }
         askedAtStart = true
         let service = model.config.homeAssistant?.tokenName ?? "daylit-home-assistant"
-        if !HAClient.tokenStored(service) { show(model) }
+        DispatchQueue.global(qos: .utility).async {
+            let stored = HAClient.tokenStored(service)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    // Unchanged meanwhile: the source is still Home Assistant with the same token name.
+                    guard !stored, model.source == .homeAssistant,
+                          (model.config.homeAssistant?.tokenName ?? "daylit-home-assistant") == service else { return }
+                    show(model)
+                }
+            }
+        }
     }
 }
 
