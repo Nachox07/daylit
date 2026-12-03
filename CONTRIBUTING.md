@@ -20,7 +20,9 @@ ad-hoc (no `DAYLIT_SIGN_IDENTITY` and no Apple Development identity) has a new s
 the keychain asks for the token after each rebuild: answer *Always Allow*, or test against a separate
 `tokenName`. A certificate without a Team ID (the self-signed release certificate) asks after each
 rebuild too: macOS also records the exact build (its code hash) in the item's partition list, one entry
-per *Always Allow*. Don't make the item trust other programs to avoid the prompt. While the question is
+per *Always Allow*. For local builds, let `build.sh` pick your Apple Development identity (leave
+`DAYLIT_SIGN_IDENTITY` unset): it carries a Team ID, the partition entry becomes `teamid:…`, and after
+one *Always Allow* rebuilds stop asking. Don't make the item trust other programs to avoid the prompt. While the question is
 open, every keychain call in the app waits for it, so keep keychain calls off the main thread.
 
 - `Sources/DaylitCore/`: the decisions, with no AppKit: `Config`, `Sun`, `Rules` (brightness
