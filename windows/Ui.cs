@@ -800,9 +800,9 @@ static class ShortcutDialog {
         };
         reset.Click += (_, _) => { newUp = Shortcut.DefaultUp; newDown = Shortcut.DefaultDown; newTheme = Shortcut.DefaultTheme; upBox.Text = newUp.ToString(); downBox.Text = newDown.ToString(); themeBox.Text = newTheme.ToString(); Fail(null); };
         save.Click += (_, _) => {
-            var clash = ShortcutRule.Clash([(newUp.Mods, newUp.Vk), (newDown.Mods, newDown.Vk), (newTheme.Mods, newTheme.Vk)]);
+            var clash = ShortcutRule.Clash([(newUp.Mods, newUp.Vk), (newDown.Mods, newDown.Vk), (newTheme.Mods, newTheme.Vk), (Shortcut.InputKey.Mods, Shortcut.InputKey.Vk)]);
             if (clash is { } c) {
-                string[] names = ["Brighter", "Dimmer", "Light / dark mode"];
+                string[] names = ["Brighter", "Dimmer", "Light / dark mode", $"Switch input ({Shortcut.InputKey}, fixed)"];
                 Fail($"{names[c.Item1]} and {names[c.Item2]} need different combinations.");
                 return;
             }

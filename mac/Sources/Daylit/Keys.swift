@@ -122,6 +122,8 @@ final class Keys {
     var themeRef: EventHotKeyRef?
     var inputRef: EventHotKeyRef?
     var inputWanted = false
+    /// The shortcuts window is open: every hot key is released so pressing one records it, and stays so until it closes.
+    var editing = false
     var inputAction: (() -> Void)?
     var refs: [EventHotKeyRef] = []
     var handler: EventHandlerRef?
@@ -178,7 +180,7 @@ final class Keys {
 
     /// The input hotkey, id 6: registered while `inputWanted`, otherwise released. Nothing before `start` installs the handler.
     func registerInput(log: Bool = true) {
-        guard handler != nil else { return }
+        guard handler != nil, !editing else { return }
         if let r = inputRef { UnregisterEventHotKey(r); inputRef = nil }
         guard inputWanted else { return }
         var ref: EventHotKeyRef?

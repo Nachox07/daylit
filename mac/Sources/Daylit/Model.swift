@@ -444,10 +444,10 @@ import DaylitCore
         if editing { dragging.insert(mons[i].id) } else { dragging.remove(mons[i].id) }
     }
 
-    /// The inputs this monitor may be switched to: the ones in config.json (m1ddc has no way to read what the
-    /// monitor itself lists), and none without DDC.
+    /// The inputs this monitor may be switched to: the ones in its config.json `inputs` (m1ddc has no way to read what
+    /// the monitor itself lists), none without DDC, and none for a monitor that refused DDC.
     func inputChoices(_ m: Mon) -> [InputChoice] {
-        DDC.available ? InputRule.choices(listed: nil, configured: m.inputs) : []
+        DDC.available && m.control != .none && m.readState != .silent ? InputRule.choices(listed: nil, configured: m.inputs) : []
     }
 
     /// Sends the monitor to `value` over DDC, only when it is one of its choices. On the serial DDC queue, so it

@@ -2,9 +2,9 @@
 // mac/Sources/DaylitCore/Input.swift is the twin; tests/parity/inputs.json holds the shared cases.
 //
 // An input value is only ever sent when it is on the list `InputRule.Choices` builds:
-//  - the inputs the monitor itself lists in its capabilities string, when that can be read (the usual case
-//    here), in the monitor's order; config.json only gives them names; or
-//  - when it cannot be read, only the inputs written in config.json.
+//  - a monitor is opt-in: only the inputs written in its `inputs` in config.json are ever offered;
+//  - on Windows each must also be in the list the monitor reports in its capabilities string (and nothing is
+//    offered until that was read); macOS cannot read it (m1ddc has no command for it), so the config is trusted.
 using System.Globalization;
 
 namespace Daylit;
@@ -22,21 +22,71 @@ static class InputRule {
     public static bool Valid(int v) => v is >= 1 and <= 255;
 
     /// The inputs a monitor lists for VCP 0x60 in its capabilities string, in its order. null when the string
-    /// cannot be read (empty, or its brackets do not match: a cut-off answer). An empty list when it reads
-    /// fine but the monitor has no input control, so nothing may be sent.
+    /// cannot be read: empty, brackets that do not match (a cut-off answer), a code that is not hex, or a list
+    /// with brackets inside it. An empty list when it reads fine but the monitor has no input control, so
+    /// nothing may be sent. Inside `vcp(...)` codes are two hex digits each, with or without spaces between
+    /// them (some monitors run them together: `16181A5260(...)`), and a group may follow after a space.
     public static List<int>? Capabilities(string text) {
-        var t = text.Replace("\0", "").Trim();
+        var t = text.Replace('\0', ' ').Trim();
         if (t.Length == 0 || Groups(t) is not { Count: 1 } top || top[0].Name.Length != 0 || top[0].Body is not { } body || Groups(body) is not { } parts) return null;
-        if (parts.FirstOrDefault(p => p.Name.Equals("vcp", StringComparison.OrdinalIgnoreCase)).Body is not { } vcp) return [];
-        if (Groups(vcp) is not { } features) return null;
-        if (features.FirstOrDefault(f => Hex(f.Name) == 0x60).Body is not { } input) return [];
         var list = new List<int>();
-        foreach (var token in input.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
-            if (Hex(token) is int v && Valid(v) && !list.Contains(v)) list.Add(v);
+        foreach (var p in parts) {
+            if (!p.Name.Equals("vcp", StringComparison.OrdinalIgnoreCase)) continue;
+            if (p.Body is not { } b || InputsInVcp(b) is not { } v) return null;
+            foreach (var x in v) if (!list.Contains(x)) list.Add(x);
+        }
         return list;
     }
 
     static bool IsSpace(char c) => c is ' ' or '\t' or '\n' or '\r';
+
+    /// The byte written as two hex digits at `i`, or null.
+    static int? Byte(string b, int i) =>
+        i + 1 < b.Length && Uri.IsHexDigit(b[i]) && Uri.IsHexDigit(b[i + 1]) ? int.Parse(b.AsSpan(i, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture) : null;
+
+    /// The index of the bracket that closes the one at `open`, or -1.
+    static int Closing(string b, int open) {
+        int depth = 0;
+        for (int k = open; k < b.Length; k++) {
+            if (b[k] == '(') depth++; else if (b[k] == ')') { depth--; if (depth == 0) return k; }
+        }
+        return -1;
+    }
+
+    /// The values of every feature 0x60 in a `vcp(...)` body; null when the body cannot be read.
+    static List<int>? InputsInVcp(string b) {
+        var list = new List<int>();
+        int i = 0;
+        while (i < b.Length) {
+            if (IsSpace(b[i])) { i++; continue; }
+            if (Byte(b, i) is not int code) return null;
+            i += 2;
+            int j = i;
+            while (j < b.Length && IsSpace(b[j])) j++;
+            if (j >= b.Length || b[j] != '(') continue;
+            int k = Closing(b, j);
+            if (k < 0) return null;
+            if (code == 0x60) {
+                if (Values(b[(j + 1)..k]) is not { } v) return null;
+                foreach (var x in v) if (!list.Contains(x)) list.Add(x);
+            }
+            i = k + 1;
+        }
+        return list;
+    }
+
+    /// The input values in the brackets of feature 0x60: bytes, 0 skipped; null for anything else (a nested group too).
+    static List<int>? Values(string b) {
+        var list = new List<int>();
+        int i = 0;
+        while (i < b.Length) {
+            if (IsSpace(b[i])) { i++; continue; }
+            if (Byte(b, i) is not int v) return null;
+            i += 2;
+            if (Valid(v) && !list.Contains(v)) list.Add(v);
+        }
+        return list;
+    }
 
     /// Words and bracketed bodies in a row: `name(body) other name2(body)`. null when brackets do not match.
     static List<(string Name, string? Body)>? Groups(string b) {
@@ -49,12 +99,8 @@ static class InputRule {
             var name = b[i..j];
             if (j < b.Length && b[j] == ')') return null;
             if (j < b.Length && b[j] == '(') {
-                int depth = 0, k = j;
-                while (k < b.Length) {
-                    if (b[k] == '(') depth++; else if (b[k] == ')') { depth--; if (depth == 0) break; }
-                    k++;
-                }
-                if (depth != 0 || k >= b.Length) return null;
+                int k = Closing(b, j);
+                if (k < 0) return null;
                 list.Add((name, b[(j + 1)..k]));
                 i = k + 1;
             } else {
@@ -65,10 +111,6 @@ static class InputRule {
         return list;
     }
 
-    /// One or two hex digits, as a capabilities string writes a byte.
-    static int? Hex(string s) =>
-        s.Length is >= 1 and <= 2 && s.All(Uri.IsHexDigit) ? int.Parse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture) : null;
-
     /// The usual name of a VCP 0x60 value (MCCS 2.2; 27 is what USB-C monitors commonly use).
     public static string StandardName(int value) => value switch {
         1 => "VGA 1", 2 => "VGA 2", 3 => "DVI 1", 4 => "DVI 2", 5 => "Composite 1", 6 => "Composite 2",
@@ -77,32 +119,48 @@ static class InputRule {
         17 => "HDMI 1", 18 => "HDMI 2", 27 => "USB-C", _ => $"Input {value}",
     };
 
-    /// The inputs Daylit may offer and send. `listed`: what the monitor reports (null: unknown). A name from the
-    /// config wins over the standard one; a configured input the monitor does not list is dropped.
+    /// The inputs Daylit may offer and send, in the config's order: only what the config lists (a monitor with no
+    /// `inputs` gets none), and, when `listed` is known, only what the monitor also lists. `listed` null means it
+    /// cannot be checked. A config name wins over the standard one.
     public static List<InputChoice> Choices(IEnumerable<int>? listed, IEnumerable<InputConfig?>? configured) {
-        var cfg = (configured ?? []).Where(c => c != null).Select(c => c!).ToList();
         var names = new Dictionary<int, string>();
-        foreach (var c in cfg)
-            if (c.Value is int v && Valid(v) && !names.ContainsKey(v) && c.Name?.Trim() is { Length: > 0 } n) names[v] = n;
-        var values = listed ?? cfg.Where(c => c.Value != null).Select(c => c.Value!.Value);
-        var list = new List<InputChoice>();
-        foreach (var v in values)
-            if (Valid(v) && !list.Any(c => c.Value == v)) list.Add(new InputChoice(v, names.GetValueOrDefault(v) ?? StandardName(v)));
-        return list;
+        var values = new List<int>();
+        foreach (var c in configured ?? []) {
+            if (c?.Value is not int v || !Valid(v)) continue;
+            if (!values.Contains(v)) values.Add(v);
+            if (!names.ContainsKey(v) && c.Name?.Trim() is { Length: > 0 } n) names[v] = n;
+        }
+        var known = listed?.ToHashSet();
+        return values.Where(v => known == null || known.Contains(v)).Select(v => new InputChoice(v, names.GetValueOrDefault(v) ?? StandardName(v))).ToList();
     }
 
     /// What the hotkey sends: `switchTo`, only when it is one of the choices.
     public static int? Target(int? switchTo, IReadOnlyCollection<InputChoice> choices) =>
         switchTo is int v && choices.Any(c => c.Value == v) ? v : null;
 
+    /// Menu labels for monitors: the same name twice gets its place in the list, `Dell U2723QE (2)`.
+    public static List<string> MenuLabels(IReadOnlyList<string> labels) {
+        var seen = new Dictionary<string, int>();
+        return labels.Select(l => {
+            if (labels.Count(x => x == l) < 2) return l;
+            seen[l] = seen.GetValueOrDefault(l) + 1;
+            return $"{l} ({seen[l]})";
+        }).ToList();
+    }
+
     /// The first problem in a monitor's input settings, or null.
     public static string? Validate(IEnumerable<InputConfig?>? inputs, int? switchTo, string? match) {
         int i = 0;
+        var values = new List<int>();
         foreach (var c in inputs ?? []) {
             if (c?.Value is not int v || !Valid(v)) return $"config.json: monitor \"{match}\" inputs[{i}] needs a value from 1 to 255";
+            values.Add(v);
             i++;
         }
-        if (switchTo is int s && !Valid(s)) return $"config.json: monitor \"{match}\" switchTo is 1 to 255";
+        if (switchTo is int s) {
+            if (!Valid(s)) return $"config.json: monitor \"{match}\" switchTo is 1 to 255";
+            if (!values.Contains(s)) return $"config.json: monitor \"{match}\" switchTo must be one of its inputs";
+        }
         return null;
     }
 }

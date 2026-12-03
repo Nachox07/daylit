@@ -208,14 +208,17 @@ final class ParityTests: XCTestCase {
     }
 
     static func inputs(_ fn: String, _ i: [String: Any]) throws -> Any {
-        func configured() -> [InputConfig] {
-            (i["configured"] as? [[String: Any]] ?? []).map { InputConfig(value: optInt($0["value"]), name: optStr($0["name"])) }
+        func configured() -> [InputConfig?] {
+            (i["configured"] as? [Any] ?? []).map { e in
+                (e as? [String: Any]).map { InputConfig(value: optInt($0["value"]), name: optStr($0["name"])) }
+            }
         }
         let listed: [Int]? = isNull(i["listed"]) ? nil : (i["listed"] as? [Any] ?? []).map { int($0) }
         switch fn {
         case "capabilities": return InputRule.capabilities(str(i["text"])).map { $0 as Any } ?? NSNull()
         case "choices":
             return InputRule.choices(listed: listed, configured: configured()).map { ["value": $0.value, "name": $0.name] as [String: Any] }
+        case "menuLabels": return InputRule.menuLabels((i["labels"] as? [Any] ?? []).map { str($0) })
         case "target":
             let c = InputRule.choices(listed: listed, configured: configured())
             return InputRule.target(switchTo: optInt(i["switchTo"]), in: c).map { $0 as Any } ?? NSNull()

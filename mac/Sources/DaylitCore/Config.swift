@@ -41,7 +41,7 @@ public struct MonitorConfig: Decodable {
     public var night: Double?           // night level (default 20)
     public var nightLights: Double?     // optional: after sunset with the room lights on (none: night + the lights boost)
     public var contrast: Double?        // fixed contrast 0–100 over DDC (VCP 0x12), set at start and after a display change
-    public var inputs: [InputConfig]?   // VCP 0x60 values and names (InputRule): on macOS the only inputs offered
+    public var inputs: [InputConfig?]?  // VCP 0x60 values and names (InputRule): on macOS the only inputs offered
     public var switchTo: Int?           // the input the input hotkey sends this monitor to
     public var homeAssistant: MonitorHA?
 }

@@ -185,7 +185,7 @@ struct Mon: Identifiable {
     let control: Control
     let day, blindDown, night: Double
     let ha: MonitorHA?
-    var inputs: [InputConfig] = []   // config: the inputs to offer (macOS cannot read what the monitor lists)
+    var inputs: [InputConfig?] = []  // config: the only inputs offered (macOS cannot read what the monitor lists)
     var switchTo: Int? = nil         // config: where the input hotkey sends this monitor
     var contrast: Double? = nil   // config: fixed DDC contrast, written by Daylit.applyContrast
     var nightLights: Double? = nil   // config: the level after sunset with the room lights on (nil: night + the lights boost)

@@ -107,9 +107,10 @@ struct Panel: View {
         let shown = m.mons.filter { !m.inputChoices($0).isEmpty }
         if !shown.isEmpty {
             Divider()
-            ForEach(shown) { mon in
+            let labels = InputRule.menuLabels(shown.map(\.label))
+            ForEach(Array(shown.enumerated()), id: \.element.id) { n, mon in
                 ForEach(m.inputChoices(mon), id: \.value) { c in
-                    Button((shown.count > 1 ? "\(mon.label): " : "") + "Switch to \(c.name)") { m.switchInput(mon.id, to: c.value) }
+                    Button((shown.count > 1 ? "\(labels[n]): " : "") + "Switch to \(c.name)") { m.switchInput(mon.id, to: c.value) }
                 }
             }
         }
@@ -484,8 +485,8 @@ struct ShortcutsView: View {
                 Button("Cancel") { stop(); done() }.keyboardShortcut(.cancelAction)
                 Button("Save") {
                     stop()
-                    if let c = ShortcutRule.clash([up, down, theme].map { ($0.key, $0.mods) }) {
-                        let names = ["Brighter", "Dimmer", "Light / dark mode"]
+                    if let c = ShortcutRule.clash([up, down, theme, HotKeys.inputCombo].map { ($0.key, $0.mods) }) {
+                        let names = ["Brighter", "Dimmer", "Light / dark mode", "Switch input (\(HotKeys.inputCombo.text), fixed)"]
                         error = "\(names[c.first]) and \(names[c.second]) need different combinations."
                         return
                     }
@@ -496,8 +497,8 @@ struct ShortcutsView: View {
             }.padding(.top, 6)
         }
         .padding(20).frame(width: 380)
-        .onAppear { HotKeys.shared.unregister() }   // so pressing the current keys records them instead of firing
-        .onDisappear { stop(); HotKeys.shared.registerAll(log: false) }
+        .onAppear { HotKeys.shared.editing = true; HotKeys.shared.unregister() }   // so pressing the current keys records them instead of firing
+        .onDisappear { stop(); HotKeys.shared.editing = false; HotKeys.shared.registerAll(log: false) }
     }
 
     func box(_ i: Int, _ c: HotKeys.Combo) -> some View {

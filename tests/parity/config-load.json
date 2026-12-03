@@ -28,6 +28,9 @@
     {"name": "an input without a value is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"inputs\": [{\"name\": \"Mac\"}]}]}"}, "out": {"problem": "value", "source": "off"}},
     {"name": "an input value of zero is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"inputs\": [{\"value\": 0}]}]}"}, "out": {"problem": "value", "source": "off"}},
     {"name": "an input value above 255 is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"inputs\": [{\"value\": 256}]}]}"}, "out": {"problem": "value", "source": "off"}},
-    {"name": "a switchTo above 255 is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"switchTo\": 300}]}"}, "out": {"problem": "value", "source": "off"}}
+    {"name": "a switchTo above 255 is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"switchTo\": 300}]}"}, "out": {"problem": "value", "source": "off"}},
+    {"name": "a switchTo that is not one of the inputs is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"inputs\": [{\"value\": 17}], \"switchTo\": 15}]}"}, "out": {"problem": "value", "source": "off"}},
+    {"name": "a switchTo without inputs is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"switchTo\": 15}]}"}, "out": {"problem": "value", "source": "off"}},
+    {"name": "an empty input entry is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"inputs\": [null]}]}"}, "out": {"problem": "value", "source": "off"}}
   ]
 }

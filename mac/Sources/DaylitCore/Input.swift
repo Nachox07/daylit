@@ -2,9 +2,9 @@
 // windows/Input.cs is the twin; tests/parity/inputs.json holds the shared cases.
 //
 // An input value is only ever sent when it is on the list `InputRule.choices` builds:
-//  - the inputs the monitor itself lists in its capabilities string, when Daylit can read that string
-//    (Windows), in the monitor's order; config.json only gives them names; or
-//  - when it cannot be read (macOS: m1ddc has no command for it), only the inputs written in config.json.
+//  - a monitor is opt-in: only the inputs written in its `inputs` in config.json are ever offered;
+//  - on Windows each must also be in the list the monitor reports in its capabilities string (and nothing is
+//    offered until that was read); macOS cannot read it (m1ddc has no command for it), so the config is trusted.
 import Foundation
 
 /// One entry of a monitor's `inputs` in config.json: the VCP 0x60 value and the name to show.
@@ -25,23 +25,82 @@ public enum InputRule {
     public static let valid = 1...255
 
     /// The inputs a monitor lists for VCP 0x60 in its capabilities string, in its order. nil when the string
-    /// cannot be read (empty, or its brackets do not match: a cut-off answer). An empty list when it reads
-    /// fine but the monitor has no input control, so nothing may be sent.
+    /// cannot be read: empty, brackets that do not match (a cut-off answer), a code that is not hex, or a list
+    /// with brackets inside it. An empty list when it reads fine but the monitor has no input control, so
+    /// nothing may be sent. Inside `vcp(...)` codes are two hex digits each, with or without spaces between
+    /// them (some monitors run them together: `16181A5260(...)`), and a group may follow after a space.
     public static func capabilities(_ text: String) -> [Int]? {
-        let t = text.replacingOccurrences(of: "\0", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = text.replacingOccurrences(of: "\0", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, let top = groups(Array(t.utf8)), top.count == 1, top[0].name.isEmpty, let body = top[0].body,
               let parts = groups(body) else { return nil }
-        guard let vcp = parts.first(where: { $0.name.lowercased() == "vcp" })?.body else { return [] }
-        guard let features = groups(vcp) else { return nil }
-        guard let input = features.first(where: { hex($0.name) == 0x60 })?.body else { return [] }
         var out: [Int] = []
-        for token in String(decoding: input, as: UTF8.self).split(whereSeparator: { $0.isWhitespace }) {
-            if let v = hex(String(token)), valid.contains(v), !out.contains(v) { out.append(v) }
+        for p in parts where p.name.lowercased() == "vcp" {
+            guard let b = p.body, let v = inputs(inVCP: b) else { return nil }
+            for x in v where !out.contains(x) { out.append(x) }
         }
         return out
     }
 
     private static func isSpace(_ c: UInt8) -> Bool { c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D }
+
+    private static func nibble(_ c: UInt8) -> Int? {
+        switch c {
+        case 0x30...0x39: return Int(c) - 0x30
+        case 0x41...0x46: return Int(c) - 0x41 + 10
+        case 0x61...0x66: return Int(c) - 0x61 + 10
+        default: return nil
+        }
+    }
+
+    /// The byte written as two hex digits at `i`, or nil.
+    private static func byte(_ b: [UInt8], _ i: Int) -> Int? {
+        guard i + 1 < b.count, let h = nibble(b[i]), let l = nibble(b[i + 1]) else { return nil }
+        return h * 16 + l
+    }
+
+    /// The index of the bracket that closes the one at `open`, or nil.
+    private static func close(_ b: [UInt8], _ open: Int) -> Int? {
+        var depth = 0, k = open
+        while k < b.count {
+            if b[k] == 0x28 { depth += 1 } else if b[k] == 0x29 { depth -= 1; if depth == 0 { return k } }
+            k += 1
+        }
+        return nil
+    }
+
+    /// The values of every feature 0x60 in a `vcp(...)` body; nil when the body cannot be read.
+    private static func inputs(inVCP b: [UInt8]) -> [Int]? {
+        var out: [Int] = []
+        var i = 0
+        while i < b.count {
+            if isSpace(b[i]) { i += 1; continue }
+            guard let code = byte(b, i) else { return nil }
+            i += 2
+            var j = i
+            while j < b.count, isSpace(b[j]) { j += 1 }
+            guard j < b.count, b[j] == 0x28 else { continue }
+            guard let k = close(b, j) else { return nil }
+            if code == 0x60 {
+                guard let v = values(Array(b[(j + 1)..<k])) else { return nil }
+                for x in v where !out.contains(x) { out.append(x) }
+            }
+            i = k + 1
+        }
+        return out
+    }
+
+    /// The input values in the brackets of feature 0x60: bytes, 0 skipped; nil for anything else (a nested group too).
+    private static func values(_ b: [UInt8]) -> [Int]? {
+        var out: [Int] = []
+        var i = 0
+        while i < b.count {
+            if isSpace(b[i]) { i += 1; continue }
+            guard let v = byte(b, i) else { return nil }
+            i += 2
+            if valid.contains(v), !out.contains(v) { out.append(v) }
+        }
+        return out
+    }
 
     /// Words and bracketed bodies in a row: `name(body) other name2(body)`. nil when brackets do not match.
     private static func groups(_ b: [UInt8]) -> [(name: String, body: [UInt8]?)]? {
@@ -54,12 +113,7 @@ public enum InputRule {
             let name = String(decoding: b[i..<j], as: UTF8.self)
             if j < b.count, b[j] == 0x29 { return nil }
             if j < b.count, b[j] == 0x28 {
-                var depth = 0, k = j
-                while k < b.count {
-                    if b[k] == 0x28 { depth += 1 } else if b[k] == 0x29 { depth -= 1; if depth == 0 { break } }
-                    k += 1
-                }
-                guard depth == 0, k < b.count else { return nil }
+                guard let k = close(b, j) else { return nil }
                 out.append((name, Array(b[(j + 1)..<k])))
                 i = k + 1
             } else {
@@ -68,12 +122,6 @@ public enum InputRule {
             }
         }
         return out
-    }
-
-    /// One or two hex digits, as a capabilities string writes a byte.
-    private static func hex(_ s: String) -> Int? {
-        guard (1...2).contains(s.count), s.allSatisfy({ $0.isHexDigit }) else { return nil }
-        return Int(s, radix: 16)
     }
 
     /// The usual name of a VCP 0x60 value (MCCS 2.2; 27 is what USB-C monitors commonly use).
@@ -102,20 +150,18 @@ public enum InputRule {
         }
     }
 
-    /// The inputs Daylit may offer and send. `listed`: what the monitor reports (nil: unknown). A name from the
-    /// config wins over the standard one; a configured input the monitor does not list is dropped.
-    public static func choices(listed: [Int]?, configured: [InputConfig]) -> [InputChoice] {
+    /// The inputs Daylit may offer and send, in the config's order: only what the config lists (a monitor with no
+    /// `inputs` gets none), and, when `listed` is known, only what the monitor also lists. `listed` nil means it
+    /// cannot be checked (macOS). A config name wins over the standard one.
+    public static func choices(listed: [Int]?, configured: [InputConfig?]) -> [InputChoice] {
         var names: [Int: String] = [:]
-        for c in configured {
-            guard let v = c.value, valid.contains(v), names[v] == nil else { continue }
-            if let n = c.name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { names[v] = n }
+        var values: [Int] = []
+        for case let c? in configured {
+            guard let v = c.value, valid.contains(v) else { continue }
+            if !values.contains(v) { values.append(v) }
+            if names[v] == nil, let n = c.name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { names[v] = n }
         }
-        let values: [Int] = listed ?? configured.compactMap(\.value)
-        var out: [InputChoice] = []
-        for v in values where valid.contains(v) && !out.contains(where: { $0.value == v }) {
-            out.append(InputChoice(value: v, name: names[v] ?? standardName(v)))
-        }
-        return out
+        return values.filter { listed?.contains($0) ?? true }.map { InputChoice(value: $0, name: names[$0] ?? standardName($0)) }
     }
 
     /// What the hotkey sends: `switchTo`, only when it is one of the choices.
@@ -124,12 +170,27 @@ public enum InputRule {
         return v
     }
 
-    /// The first problem in a monitor's input settings, or nil.
-    public static func validate(inputs: [InputConfig]?, switchTo: Int?, match: String) -> String? {
-        for (i, c) in (inputs ?? []).enumerated() {
-            guard let v = c.value, valid.contains(v) else { return "config.json: monitor \"\(match)\" inputs[\(i)] needs a value from 1 to 255" }
+    /// Menu labels for monitors: the same name twice gets its place in the list, `Dell U2723QE (2)`.
+    public static func menuLabels(_ labels: [String]) -> [String] {
+        var seen: [String: Int] = [:]
+        return labels.map { l in
+            guard labels.filter({ $0 == l }).count > 1 else { return l }
+            seen[l, default: 0] += 1
+            return "\(l) (\(seen[l]!))"
         }
-        if let s = switchTo, !valid.contains(s) { return "config.json: monitor \"\(match)\" switchTo is 1 to 255" }
+    }
+
+    /// The first problem in a monitor's input settings, or nil.
+    public static func validate(inputs: [InputConfig?]?, switchTo: Int?, match: String) -> String? {
+        var values: [Int] = []
+        for (i, c) in (inputs ?? []).enumerated() {
+            guard let v = c?.value, valid.contains(v) else { return "config.json: monitor \"\(match)\" inputs[\(i)] needs a value from 1 to 255" }
+            values.append(v)
+        }
+        if let s = switchTo {
+            if !valid.contains(s) { return "config.json: monitor \"\(match)\" switchTo is 1 to 255" }
+            if !values.contains(s) { return "config.json: monitor \"\(match)\" switchTo must be one of its inputs" }
+        }
         return nil
     }
 }

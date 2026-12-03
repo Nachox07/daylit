@@ -181,7 +181,8 @@ sealed partial class Controller {
             // The old helpers' row must not stand in for the new ones during an outage.
             if (HaCacheRule.Stale(was?.Url, now?.Url, LevelsKey(before), LevelsKey(after))) m.HaLevels = null;
         }
-        UpdateInputKey();
+        foreach (var m in Mons) m.EnsureInputs(() => UpdateInputKey());
+        UpdateInputKey(force: true);
         Log.Write($"config: source {Source}" + (ConfigError != null ? $" — {ConfigError}" : ""));
     }
 
@@ -353,42 +354,65 @@ sealed partial class Controller {
         osd.Flash(m.Label, v, m.D.Gdi);
     }
 
-    /// "Switch to HDMI 1" for each monitor with inputs to offer; with several monitors the monitor's name goes first.
+    /// Two monitors sharing one screen name (Duplicate mode) are one target for DDC: none of them is offered inputs.
+    bool SharesGdi(Mon m) => Mons.Count(x => x.D.Gdi == m.D.Gdi) > 1;
+    List<InputChoice> InputsOf(Mon m) => SharesGdi(m) ? [] : m.Inputs;
+
+    /// "Switch to HDMI 1" for each monitor with inputs to offer; with several monitors the monitor's name goes first
+    /// (and a place number when two have the same name).
     public List<(string Text, Action Run)> InputActions() {
-        var shown = Mons.Where(m => m.Inputs.Count > 0).ToList();
-        return shown.SelectMany(m => m.Inputs.Select(c => ((shown.Count > 1 ? $"{m.Label}: " : "") + $"Switch to {c.Name}",
+        var shown = Mons.Where(m => InputsOf(m).Count > 0).ToList();
+        var labels = InputRule.MenuLabels(shown.Select(m => m.Label).ToList());
+        return shown.SelectMany((m, n) => InputsOf(m).Select(c => ((shown.Count > 1 ? $"{labels[n]}: " : "") + $"Switch to {c.Name}",
             (Action)(() => SwitchInput(m, c.Value))))).ToList();
     }
 
-    /// Sends the monitor to `value` over DDC, only when it is one of its choices. Off the UI thread: DDC is slow.
+    /// Sends the monitor to `value` over DDC, only when it is one of its choices. Off the UI thread: DDC is slow. The
+    /// screen name can change between the click and the send (a dock reconnecting), so the monitor is found again by
+    /// its identity right before the write; if it is gone or shares its name with another one, nothing is sent.
     public void SwitchInput(Mon m, int value) {
-        if (m.Inputs.FirstOrDefault(c => c.Value == value) is not { Name: { } name }) return;
-        var gdi = m.D.Gdi; var label = m.Label;
+        if (InputsOf(m).FirstOrDefault(c => c.Value == value) is not { Name: { } name }) return;
+        var key = m.Key; var label = m.Label;
         _ = Task.Run(() => {
-            bool ok; try { ok = Ddc.SetInput(gdi, value); } catch { ok = false; }
-            Log.Write(ok ? $"input: {label} switched to {name} ({value})" : $"input: {label} did not take {name} ({value})");
+            bool ok = false; string why = "did not take";
+            try {
+                var now = Native.ActiveDisplays().Where(d => !d.Internal).ToList();
+                var cur = now.FirstOrDefault(d => d.Key == key);
+                if (cur == null) why = "was not switched, it is no longer connected:";
+                else if (now.Count(d => d.Gdi == cur.Gdi) > 1) why = "was not switched, it shares its screen name with another monitor:";
+                else ok = Ddc.SetInput(cur.Gdi, value);
+            } catch { }
+            Log.Write(ok ? $"input: {label} switched to {name} ({value})" : $"input: {label} {why} {name} ({value})");
         });
     }
 
     /// The input hotkey: the monitor with the active window (else the first with a target) goes to its `switchTo`.
     void InputHotkey() {
-        int? Target(Mon x) => InputRule.Target(x.Spec?.SwitchTo, x.Inputs);
+        int? Target(Mon x) => InputRule.Target(x.Spec?.SwitchTo, InputsOf(x));
         var gdi = Win.ForegroundScreen();
         var m = Mons.FirstOrDefault(x => x.D.Gdi == gdi && Target(x) != null) ?? Mons.FirstOrDefault(x => Target(x) != null);
         if (m != null && Target(m) is int v) SwitchInput(m, v);
     }
 
-    bool inputKeyOn;
+    enum InputKeyState { Off, On, Taken }
+    InputKeyState inputKey;
+    bool editingShortcuts;
     /// Registers the input hotkey while some monitor has a `switchTo` it may be sent to, and releases it otherwise,
-    /// so it never takes the combination from another app for nothing. `force` after something unregistered it.
+    /// so it never takes the combination from another app for nothing. A combination another app owns is logged
+    /// once and tried again only on `force` (start, config reload, a display change, the shortcuts dialog closing).
+    /// Not while the shortcuts dialog is open: every hotkey is released then so pressing one records it.
     void UpdateInputKey(bool force = false) {
-        bool want = Mons.Any(x => InputRule.Target(x.Spec?.SwitchTo, x.Inputs) != null);
-        if (want == inputKeyOn && !force) return;
-        inputKeyOn = false;
-        keys.UnregisterInput();
+        if (editingShortcuts || keys is null) return;
+        bool want = Mons.Any(x => InputRule.Target(x.Spec?.SwitchTo, InputsOf(x)) != null);
+        if (want == (inputKey != InputKeyState.Off) && !force) return;
+        var before = inputKey;
+        keys.UnregisterInput(); inputKey = InputKeyState.Off;
         if (!want) return;
-        if (keys.RegisterInput(Shortcut.InputKey)) inputKeyOn = true;
-        else Log.Write($"hotkeys: {Shortcut.InputKey} (switch input) is taken by another app");
+        if (keys.RegisterInput(Shortcut.InputKey)) inputKey = InputKeyState.On;
+        else {
+            inputKey = InputKeyState.Taken;
+            if (before != InputKeyState.Taken) Log.Write($"hotkeys: {Shortcut.InputKey} (switch input) is taken by another app");
+        }
     }
 
     void RegisterShortcuts() {
@@ -403,6 +427,7 @@ sealed partial class Controller {
     /// The dialog tries each choice live; Cancel (or a failed try) puts the saved keys back.
     public void EditShortcuts() {
         panel.Hide();
+        editingShortcuts = true;
         keys.Unregister();   // so pressing the current keys in the dialog records them instead of firing
         ShortcutDialog.Edit(Settings.Up, Settings.Down, Settings.ThemeKey, (up, down, theme) => {
             bool brightnessOk = keys.Register(up, down);
@@ -414,6 +439,7 @@ sealed partial class Controller {
             Settings.Up = up; Settings.Down = down; Settings.ThemeKey = theme;
             return null;
         });
+        editingShortcuts = false;
         RegisterShortcuts();
     }
 
@@ -535,8 +561,8 @@ sealed partial class Controller {
         }).ToList();
         bool changed = next.Count != Mons.Count || next.Where((m, i) => !ReferenceEquals(m, Mons[i])).Any();
         Mons = next;
-        foreach (var m in next) m.EnsureInputs(() => UpdateInputKey());
-        UpdateInputKey();
+        foreach (var m in next) if (!SharesGdi(m)) m.EnsureInputs(() => UpdateInputKey());
+        UpdateInputKey(force: changed);
         foreach (var k in recorder.Pending.Keys.Where(k => !next.Any(m => m.Key == k)).ToList()) recorder.Drop(k);   // an unplugged monitor's change did not hold
         if (changed) {
             Log.Write("monitors: " + (ext.Count == 0 ? "none" : string.Join(", ", ext.Select(d => $"{d.Friendly} [{d.Gdi}{(d.Hdr ? ", HDR" : "")}]"))));

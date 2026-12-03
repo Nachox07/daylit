@@ -121,13 +121,16 @@ static class Ddc {
     }, false);
     public const byte Brightness = 0x10, Contrast = 0x12, Input = 0x60;
 
-    /// The monitor's MCCS capabilities string, or null when it does not answer. Slow (often seconds), and it holds the
-    /// same lock as every other DDC call, so it runs on a background thread and only once in a while.
-    public static string? CapabilitiesString(string gdi) => With<string?>(gdi, h => {
-        if (!GetCapabilitiesStringLength(h, out uint len) || len == 0 || len > 16384) return null;
-        var buf = new byte[len];
-        return CapabilitiesRequestAndCapabilitiesReply(h, buf, len) ? System.Text.Encoding.ASCII.GetString(buf).TrimEnd('\0') : null;
-    }, null);
+    /// The monitor's MCCS capabilities string, or null when it does not answer. Slow (often seconds), so it runs on a
+    /// background thread, and the lock is taken for each of the two calls apart, so a brightness write can go between.
+    public static string? CapabilitiesString(string gdi) {
+        uint len = With<uint>(gdi, h => GetCapabilitiesStringLength(h, out uint n) ? n : 0, 0);
+        if (len == 0 || len > 16384) return null;
+        return With<string?>(gdi, h => {
+            var buf = new byte[len];
+            return CapabilitiesRequestAndCapabilitiesReply(h, buf, len) ? System.Text.Encoding.ASCII.GetString(buf).TrimEnd('\0') : null;
+        }, null);
+    }
 
     /// Switches the monitor's input (VCP 0x60). Callers send only values from `InputRule.Choices`: nothing here may
     /// guess one. True when the monitor acknowledged the write.
@@ -165,23 +168,37 @@ sealed class Mon {
     public string Label => !string.IsNullOrWhiteSpace(Spec?.Label) ? Spec!.Label! : D.Friendly != "" ? D.Friendly : D.Gdi.Replace(@"\\.\", "");
     public bool On => Cur != null;
 
-    // Inputs (VCP 0x60): what the monitor lists in its capabilities string, read in the background. Until a read has
-    // finished nothing is offered, so no value is ever sent that the monitor was not seen to list.
-    List<int>? listedInputs; bool inputsRead, inputsBusy; DateTime inputsAt;
-    /// The inputs to offer and send (InputRule): the monitor's own list, named from config; its config entries only when it can't be read.
-    public List<InputChoice> Inputs => inputsRead ? InputRule.Choices(listedInputs, Spec?.Inputs) : [];
-    /// Reads the capabilities once (again after 30 minutes when the monitor never answered), then calls `done` on the UI thread.
+    // Inputs (VCP 0x60), opt-in: only a monitor whose config has `inputs` is asked for its capabilities string (in the
+    // background, a few seconds after it is seen). Until that read succeeded nothing is offered, so no value is ever
+    // sent that the monitor was not seen to list. The answer is kept by the monitor's identity (its device path), so a
+    // reconnect does not lose it; a failed read is tried again after 10 s, 60 s, then every 5 minutes.
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (List<int>? Listed, DateTime At, int Fails)> inputLists = new();
+    static readonly TimeSpan[] inputRetry = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(60), TimeSpan.FromMinutes(5)];
+    bool inputsBusy;
+    bool WantsInputs => Spec?.Inputs?.Any(c => c?.Value != null) == true;
+    /// The inputs to offer and send (InputRule): the configured ones the monitor also lists; none for a monitor that
+    /// refused DDC or whose list is not known yet.
+    public List<InputChoice> Inputs =>
+        WantsInputs && Reads != ReadState.Silent && inputLists.TryGetValue(Key, out var e) && e.Listed != null ? InputRule.Choices(e.Listed, Spec!.Inputs) : [];
+    /// Reads the capabilities when they are wanted and not known (or a retry is due), then calls `done` on the UI thread.
     public void EnsureInputs(Action done) {
-        if (inputsBusy || (inputsRead && (listedInputs != null || (DateTime.UtcNow - inputsAt).TotalMinutes < 30))) return;
+        if (!WantsInputs || inputsBusy) return;
+        if (inputLists.TryGetValue(Key, out var e)) {
+            if (e.Listed != null) return;
+            if (DateTime.UtcNow - e.At < inputRetry[Math.Clamp(e.Fails, 1, inputRetry.Length) - 1]) return;
+        }
         inputsBusy = true;
-        var gdi = D.Gdi; var ui = SynchronizationContext.Current;
-        Task.Run(() => {
+        var key = Key; var gdi = D.Gdi; var label = Label; var ui = SynchronizationContext.Current;
+        Task.Run(async () => {
+            await Task.Delay(3000);
             List<int>? listed = null;
             try { if (Ddc.CapabilitiesString(gdi) is { } text) listed = InputRule.Capabilities(text); } catch { }
             void Finish(object? _) {
-                listedInputs = listed; inputsRead = true; inputsBusy = false; inputsAt = DateTime.UtcNow;
-                Log.Write(listed == null ? $"display: {Label} did not report its inputs; only inputs from config are offered"
-                                         : $"display: {Label} lists inputs " + (listed.Count == 0 ? "none" : string.Join(", ", listed)));
+                int fails = listed != null ? 0 : (inputLists.TryGetValue(key, out var old) ? old.Fails : 0) + 1;
+                inputLists[key] = (listed, DateTime.UtcNow, fails);
+                inputsBusy = false;
+                if (listed != null || fails == 1) Log.Write(listed == null ? $"display: {label} did not report its inputs; none are offered until it does"
+                                                                          : $"display: {label} lists inputs " + (listed.Count == 0 ? "none" : string.Join(", ", listed)));
                 done();
             }
             if (ui != null) ui.Post(Finish, null); else Finish(null);

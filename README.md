@@ -143,10 +143,10 @@ and when night starts, and shows each step with the numbers right now
 - **Contrast**, optional: a fixed value per monitor (Settings → Displays, or `"contrast": 60` in the config), set over DDC/CI
   at start and after a display change, wake or config reload. It is never automated
   ([details](docs/setup.md#contrast)).
-- **Input switching**, optional: when two computers share a monitor, the gear menu gets *Switch to HDMI 1*-style items
-  and a hotkey sends the monitor to the input you set, over DDC/CI. Windows reads the inputs the monitor lists and
-  never sends another one; macOS (`m1ddc` cannot read that list) offers only the inputs you write in the config
-  ([details](docs/setup.md#switching-the-monitors-input)).
+- **Input switching**, optional per monitor (`inputs` and `switchTo` in its config entry): when two computers share a
+  monitor, the gear menu gets *Switch to HDMI 1*-style items and a hotkey sends the monitor to the input you set, over
+  DDC/CI. Only inputs you list are offered; Windows also requires the monitor to report them in its capabilities, and
+  macOS (`m1ddc` cannot read that list) trusts your list ([details](docs/setup.md#switching-the-monitors-input)).
 - **TV mode (macOS)** for streaming the Mac to a 16:9 TV: `Daylit --tv on` adds a 16:9 virtual screen,
   makes it the main screen, mirrors and dims the monitors and pauses automatic brightness; `--tv off`
   (or the program that asked quitting, or 90 s with no streaming client) puts everything back ([details](docs/setup.md#tv-mode-for-streaming-macos)).
