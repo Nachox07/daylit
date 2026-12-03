@@ -139,7 +139,7 @@ and when night starts, and shows each step with the numbers right now
   ([details](docs/setup.md#contrast)).
 - **TV mode (macOS)** for streaming the Mac to a 16:9 TV: `Daylit --tv on` adds a 16:9 virtual screen,
   makes it the main screen, mirrors and dims the monitors and pauses automatic brightness; `--tv off`
-  (or the program that asked quitting) puts everything back ([details](docs/setup.md#tv-mode-for-streaming-macos)).
+  (or the program that asked quitting, or 90 s with no streaming client) puts everything back ([details](docs/setup.md#tv-mode-for-streaming-macos)).
 
 ## Settings on more than one Mac
 

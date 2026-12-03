@@ -64,8 +64,13 @@ Windows has nothing to do: streaming hosts there ship their own virtual display.
   ancestor that is not a shell (`sh`, `bash`, `zsh`, `env`); for a prep command that is the streaming
   host. The app watches that process with a kernel exit event (no polling) and turns TV mode off when
   it exits. A watch it cannot set up (process already gone) fails `on`.
-  - Why not "no client for N minutes": a client disconnect keeps the host's session alive so the
-    client can resume. TV mode must survive it.
+  - **A client leaves without quitting the app.** The host keeps its session and runs no undo, so the
+    exit watch alone would leave TV mode on all night. While TV mode is on (and only then), the app
+    follows the log the watched host has open for writing (`sunshine.log`, found among its open files),
+    from its end, with a kernel file event: `CLIENT DISCONNECTED` or `[active sessions: 0]` starts a
+    90 s countdown, `CLIENT CONNECTED` or a new session cancels it, and at 0 TV mode turns off. A short
+    drop and reconnect survives. A moved or deleted log ends the log watch (the exit watch stays); no
+    log found: the exit watch alone, logged.
 - **Daylit quits or crashes.** macOS undoes the mirror and main screen; the virtual screen goes away.
   The saved levels are written back when Daylit starts again.
 - **Screens change underneath.** A display change that removes the virtual screen turns TV mode off.
