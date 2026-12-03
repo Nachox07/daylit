@@ -326,4 +326,32 @@ final class DisplayModesTests: XCTestCase {
         _ = t.tick(now: 31)
         XCTAssertEqual(t.due(present: ["A", "B"]), [ModeTrials.Restore(uuid: "B", mode: other)])
     }
+
+    func testANewTrialOverAPendingRollbackGoesBackToTheModeThatWorked() {
+        var t = ModeTrials()
+        t.started("A", from: good, now: 0)
+        t.revert("A")                                   // rollback to `good` is queued, screen still shows another mode
+        XCTAssertTrue(t.started("A", from: other, now: 5))   // `other` is only what the screen shows now
+        _ = t.tick(now: 20)
+        XCTAssertEqual(t.due(present: ["A"]).first?.mode, good)
+    }
+
+    func testARollbackForAnAbsentDisplayIsDroppedSoItNeverBlocksTheOthers() {
+        var t = ModeTrials()
+        t.started("A", from: good, now: 0)
+        _ = t.tick(now: 15)
+        XCTAssertFalse(t.canChange("B"))
+        XCTAssertEqual(t.dropAbsent(present: ["B"]), ["A"])
+        XCTAssertTrue(t.canChange("B"))
+        XCTAssertFalse(t.needsTimer)
+        XCTAssertTrue(t.dropAbsent(present: ["B"]).isEmpty)
+    }
+
+    func testAPresentDisplaysRollbackIsNotDropped() {
+        var t = ModeTrials()
+        t.started("A", from: good, now: 0)
+        t.revert("A")
+        XCTAssertTrue(t.dropAbsent(present: ["A"]).isEmpty)
+        XCTAssertFalse(t.canChange("B"))
+    }
 }

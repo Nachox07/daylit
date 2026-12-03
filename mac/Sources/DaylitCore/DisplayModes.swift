@@ -214,7 +214,9 @@ public struct ModeTrials: Equatable, Sendable {
     @discardableResult public mutating func started(_ uuid: String, from current: DisplayMode, now: Double) -> Bool {
         guard canChange(uuid) else { return false }
         var s = session(uuid)
-        s.applied(from: current, now: now)
+        // A rollback still waiting means the screen shows an unconfirmed mode: the new trial goes back to
+        // the mode that worked, not to that one.
+        s.applied(from: pending[uuid] ?? current, now: now)
         sessions[uuid] = s
         pending[uuid] = nil
         return true
@@ -251,6 +253,13 @@ public struct ModeTrials: Equatable, Sendable {
         pending.keys.sorted().filter { present.contains($0) }.map { Restore(uuid: $0, mode: pending[$0]!) }
     }
     public mutating func restored(_ uuid: String) { pending[uuid] = nil }
+    /// Rollbacks for displays that are gone: dropped, so they cannot block the others forever. The trial was
+    /// for this app only, so macOS puts the old mode back by itself. The uuids dropped.
+    public mutating func dropAbsent(present: Set<String>) -> [String] {
+        let gone = pending.keys.filter { !present.contains($0) }.sorted()
+        for u in gone { pending[u] = nil }
+        return gone
+    }
 
     /// What Undo goes back to, and the call that drops it from the history once the switch worked.
     public func undoTarget(_ uuid: String) -> DisplayMode? { canUndo(uuid) ? session(uuid).undoTarget : nil }

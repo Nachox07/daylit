@@ -67,6 +67,11 @@ import DaylitCore
         guard trials.canChange(uuid), let e = entries.first(where: { $0.id == uuid }),
               let want = DisplayModes.pick(e.modes, size: size, hiDPI: hiDPI, refresh: refresh),
               !e.current.same(as: want) else { return }
+        // A trial can only be rolled back to a mode macOS lists exactly: refuse to start one otherwise.
+        guard DisplayModes.exact(e.modes, e.current) != nil else {
+            message = "\(e.name) is in a mode macOS does not list, so Daylit could not go back from a change. Pick its size in System Settings → Displays."
+            return
+        }
         message = nil
         if !preview {
             guard let id = live()[uuid], Self.apply(id, want, permanently: false) else {
@@ -127,6 +132,7 @@ import DaylitCore
     /// queued and is tried again every second and at every screen change.
     private func rollBack() {
         let present = preview ? Set(entries.map(\.id)) : Set(live().keys)
+        for u in trials.dropAbsent(present: present) { Log.write("screen: \(u) is gone; its pending rollback is dropped (the change was for Daylit only)") }
         for r in trials.due(present: present) {
             let name = entries.first(where: { $0.id == r.uuid })?.name ?? "A screen"
             if !preview {
@@ -257,8 +263,8 @@ private struct ScreenSection: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("Keep this screen setting? Going back in \(left) s.", systemImage: "timer").font(.callout.weight(.semibold))
                     HStack {
-                        Button("Keep") { dropSlider(); c.keep(e.id) }.keyboardShortcut(.defaultAction)
-                        Button("Go Back") { c.revert(e.id) }
+                        Button("Keep") { dropSlider(); c.keep(e.id) }   // not the default button: Return must not confirm by accident
+                        Button("Go Back") { dropSlider(); c.revert(e.id) }.keyboardShortcut(.defaultAction)
                     }
                 }
             }
@@ -316,7 +322,7 @@ private struct ScreenSection: View {
         let rate = e.current.knownRefresh ? ", \(DisplayModes.rateText(e.current.refresh))" : ""
         let now = "Now \(e.current.width) × \(e.current.height) points, \(e.current.pixelWidth) × \(e.current.pixelHeight) pixels\(rate)."
         let note = hasSharp ? "" : " This monitor offers no sharp (double density) modes in macOS."
-        let other = locked && !session.isTrying ? " Another screen is waiting for Keep." : ""
+        let other = locked && !session.isTrying ? " Another screen is waiting for Keep or to go back." : ""
         return now + note + other + " A change goes back by itself in \(Int(ModeSession.window)) seconds unless you keep it."
     }
 }
