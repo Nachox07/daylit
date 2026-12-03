@@ -60,6 +60,10 @@ import VirtualDisplay
             Log.write("screen: \(VirtualScreen.name(number: number)) is not at the wanted mode: \(TVMode.describe(vid))")
             return .failure(.init("The virtual screen did not switch to \(spec.width)x\(spec.height)."))
         }
+        // With nothing but Daylit's own screens online (a Mac with no monitor), macOS may keep this screen after it is released.
+        if !onlineDisplays().contains(where: { !DLVirtualScreen.isDaylitScreen($0) }) {
+            Log.write("screen: no physical display is online; macOS may keep this screen online after Daylit releases it")
+        }
         let entry = Entry(id: number, spec: spec, screen: s)
         entries.append(entry)
         entries.sort { $0.id < $1.id }
@@ -84,14 +88,26 @@ import VirtualDisplay
         while !entries.isEmpty { drop(entries.count - 1, why: "released on quit") }
         let end = Date().addingTimeInterval(1.5)
         while Date() < end, onlineDisplays().contains(where: ids.contains) { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
+        for id in ids { Self.logRelease(name: "screen", id: id, gone: CGDisplayIsOnline(id) == 0) }
     }
 
     private func drop(_ i: Int, why: String) {
         let e = entries.remove(at: i)
-        PictureWindows.closeAll(showing: e.displayID)   // stops their capture before the screen is gone
-        Log.write("screen: \(e.name) \(why)")
+        let id = e.displayID, name = e.name
+        PictureWindows.closeAll(showing: id)   // stops their capture before the screen is gone
+        Log.write("screen: \(name) \(why)")
         if entries.isEmpty { stopWatchingDisplays() }
-        // `e` goes out of scope here: releasing its DLVirtualScreen removes the screen.
+        // `e` goes out of scope here: releasing its DLVirtualScreen asks macOS to remove the screen. Releasing is not
+        // proof it went: say what happened, so a screen macOS keeps shows up in the log.
+        Task { @MainActor in
+            let gone = await waitFor(seconds: 2) { CGDisplayIsOnline(id) == 0 }
+            Self.logRelease(name: name, id: id, gone: gone)
+        }
+    }
+
+    private static func logRelease(name: String, id: CGDirectDisplayID, gone: Bool) {
+        Log.write(gone ? "screen: \(name) (display \(id)) is offline after the release"
+            : "screen: \(name) (display \(id)) is STILL ONLINE 2 s after the release; macOS keeps it (seen on a Mac with no physical monitor); it goes at the next restart")
     }
 
     /// The new screen takes macOS's usual place in the arrangement (to the right); the mode is switched for this app only.

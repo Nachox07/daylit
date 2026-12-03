@@ -576,8 +576,10 @@ programs; a program running as you can already do whatever the command can.
 
 **Ending, and a Mac with no monitor.** Quitting Daylit, or ending it with `kill` (SIGTERM, SIGINT or SIGHUP, which Daylit turns
 into a normal quit), releases every screen and waits a moment until macOS has removed it. A force kill (`kill -9`) or a crash
-cannot do that: macOS should drop the screens when the process dies, but on a Mac with no monitor attached (macOS shows a
-placeholder "Display 1") a live test once found two virtual screens still online after the process had been killed. Daylit
+cannot do that: macOS drops the screens when the process dies, except, as live tests found, on a Mac with no monitor attached
+(macOS shows a placeholder "Display 1" until a virtual screen exists): there every virtual screen stayed online after its
+owner exited or released it, also for a bare test program that uses none of Daylit's code. The log then says "STILL ONLINE"
+after a release (and "offline after the release" when it worked). Daylit
 cannot remove a screen it no longer owns, and a new screen picks a serial number the leftover one does not hold (a failed
 creation is logged with the settings tried and the reason macOS gave); if the log (`~/Library/Logs/Daylit/daylit.log`) says at start that displays "from an
 earlier Daylit are still online", log out or restart the Mac. On such a Mac, a virtual screen can become the only real display,

@@ -261,7 +261,7 @@ struct ScreensView: View {
                     Button("Add Virtual Screen") { add() }.disabled(making || screens.entries.count >= VirtualScreen.maxScreens)
                 }
             } header: { Text("New virtual screen") } footer: {
-                Text("For screen sharing, recordings or a Mac with no monitor. Virtual screens disappear when Daylit quits, and Daylit does not bring them back.")
+                Text("For screen sharing, recordings or a Mac with no monitor. Virtual screens disappear when Daylit quits, and Daylit does not bring them back. On a Mac with no monitor attached, macOS may keep a screen online after it is removed until the Mac restarts.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if !screens.entries.isEmpty {
