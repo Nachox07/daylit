@@ -135,6 +135,9 @@ struct MonitorDraft: Identifiable {
     var contrastLoaded = ""        // what the box showed on load: unchanged text keeps the file's value, decimals included
     var nightLights = ""           // "Lights on": empty = not set (night + the room-lights boost)
     var nightLightsLoaded = ""
+    let dimApplies: Bool           // the monitor has a brightness control: "Dim below minimum" is shown
+    var dimBelow = ""              // empty = not set (off)
+    var dimBelowLoaded = ""
 }
 
 struct SettingsView: View {
@@ -279,6 +282,16 @@ struct SettingsView: View {
                                 Text("%").foregroundStyle(.secondary).frame(width: 16, alignment: .leading)
                             }
                         } label: { Row("Contrast", "circle.lefthalf.filled") }
+                    }
+                    if d.dimApplies {
+                        LabeledContent {
+                            HStack(spacing: 6) {
+                                TextField("Dim below minimum", text: $d.dimBelow, prompt: Text("Off"))
+                                    .labelsHidden().multilineTextAlignment(.trailing).frame(width: 64)
+                                    .help(Self.dimBelowHelp)
+                                Text("%").foregroundStyle(.secondary).frame(width: 16, alignment: .leading)
+                            }
+                        } label: { Row("Dim below minimum", "light.min") }
                     }
                     if let now = rightNow(d) {
                         LabeledContent("Right now") {
@@ -625,6 +638,8 @@ struct SettingsView: View {
     }
     static let nightLightsHelp = "After sunset with the room lights on. Empty keeps Night plus the room-lights boost."
 
+    static let dimBelowHelp = "How far the picture may go darker than the monitor's own lowest level, 0 to 90. 60 lets it fall to 40% of that light. Empty is off."
+
     func caption(_ d: MonitorDraft) -> String {
         var s = coords == nil ? "Set a location to see the level right now."
             : previewLive == nil ? "Right now is a preview with the blind open; nothing changes until you save."
@@ -632,6 +647,7 @@ struct SettingsView: View {
         if showsNightLights { s += " Lights on: after sunset with the room lights on; empty keeps Night plus the room-lights boost." }
         if d.haLevels { s += " Home Assistant helpers set these levels; these apply only when it cannot be reached." }
         if d.contrastApplies { s += " Contrast is set when the monitor is detected; empty leaves it to the monitor." }
+        if d.dimApplies { s += " With Dim below minimum on, the levels above are positions on one scale that continues below the monitor's lowest level; it is off while the display is in HDR." }
         return s
     }
 
@@ -661,7 +677,9 @@ struct SettingsView: View {
                                 contrastApplies: mon.control == .ddc, contrast: cfg?.contrast.map { Self.fmt($0) } ?? "",
                                 contrastLoaded: cfg?.contrast.map { Self.fmt($0) } ?? "",
                                 nightLights: cfg?.nightLights.map { Self.fmt($0) } ?? "",
-                                nightLightsLoaded: cfg?.nightLights.map { Self.fmt($0) } ?? "")
+                                nightLightsLoaded: cfg?.nightLights.map { Self.fmt($0) } ?? "",
+                                dimApplies: mon.control != .none, dimBelow: cfg?.dimBelow.map { Self.fmt($0) } ?? "",
+                                dimBelowLoaded: cfg?.dimBelow.map { Self.fmt($0) } ?? "")
         }
         error = opened.blockedReason   // an evicted or unreadable file shows defaults here; save() refuses until it reads
         note = opened.data.map(ConfigText.hasComments) == true ? "Saving removes the comments in config.json." : nil
@@ -688,6 +706,11 @@ struct SettingsView: View {
                 let (ok, v, keep) = ContrastRule.parseField(d.contrast, unchangedFrom: d.contrastLoaded)
                 if !ok { error = "Contrast for \(d.label) is 0 to 100, or empty to leave it unset."; return nil }
                 me.contrastEditable = !keep; me.contrast = v
+            }
+            if d.dimApplies {
+                let (ok, v, keep) = DimBelow.parseField(d.dimBelow, unchangedFrom: d.dimBelowLoaded)
+                if !ok { error = "Dim below minimum for \(d.label) is 0 to \(Int(DimBelow.maxDim)), or empty for off."; return nil }
+                me.dimBelowEditable = !keep; me.dimBelow = v
             }
             if showsNightLights {
                 // The same rule as contrast: 0 to 100, or empty for none.

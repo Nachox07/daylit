@@ -11,7 +11,7 @@ final class ParityTests: XCTestCase {
     static let runners: [String: (String, [String: Any]) throws -> Any] = [
         "update.json": update, "ha-numbers.json": haNumbers, "levels.json": levels, "hold.json": hold,
         "config-load.json": config, "config-edit.json": configEdit, "suggest.json": suggest, "ha-cache.json": haCache, "read-state.json": readState,
-        "write-commit.json": writeCommitCase,
+        "write-commit.json": writeCommitCase, "dim-below.json": dimBelow,
     ]
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -100,6 +100,28 @@ final class ParityTests: XCTestCase {
         case "levelToDecideOn": return levelToDecideOn(read: int(i["read"]), atRead: optInt(i["atRead"]), model: optInt(i["model"]), held: bool(i["held"]))
         case "levelAfterWrite":
             return nullable(levelAfterWrite(new: optInt(i["new"]), ok: bool(i["ok"]), atStart: optInt(i["atStart"]), now: optInt(i["now"]), held: bool(i["held"])))
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
+
+    static func dimBelow(_ fn: String, _ i: [String: Any]) throws -> Any {
+        switch fn {
+        case "split":
+            let r = DimBelow.split(scale: num(i["scale"]), dimBelow: num(i["dimBelow"]))
+            return ["hardware": r.hardware, "factor": r.factor]
+        case "scale": return DimBelow.scale(hardware: int(i["hardware"]), factor: num(i["factor"]), dimBelow: num(i["dimBelow"]))
+        case "roundTrip":
+            return nums(i["dimBelows"]).allSatisfy { d in
+                (0...100).allSatisfy { s in
+                    let r = DimBelow.split(scale: Double(s), dimBelow: d)
+                    return DimBelow.scale(hardware: r.hardware, factor: r.factor, dimBelow: d) == s
+                }
+            }
+        case "effective": return DimBelow.effective(optNum(i["v"]))
+        case "nextAfterRefusal": return DimBelow.nextAfterRefusal(num(i["dimBelow"]))
+        case "parseField":
+            let r = DimBelow.parseField(str(i["text"]))
+            return ["ok": r.ok, "value": r.value.map { $0 as Any } ?? NSNull()]
         default: throw UnknownFunction(fn: fn)
         }
     }

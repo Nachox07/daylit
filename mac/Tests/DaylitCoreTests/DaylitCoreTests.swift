@@ -940,6 +940,24 @@ final class ConfigEditTests: XCTestCase {
     func json(_ d: Data) -> [String: Any] { try! JSONSerialization.jsonObject(with: d) as! [String: Any] }
     let dell = SettingsEdit.Monitor(name: "DELL U2723QE", suggestedMatch: "U2723QE", label: "Left", day: 80, blindDown: 45, night: 15)
 
+    func testDimBelowBoxWritesAndRemovesTheKeyAndKeepsTheRest() throws {
+        let original = #"{ "monitors": [ { "match": "U2723QE", "dimBelow": 40, "future": 1 } ] }"#
+        var e = SettingsEdit(source: "off", monitors: [dell])
+        e.monitors[0].dimBelowEditable = true; e.monitors[0].dimBelow = 60
+        var m = (json(try ConfigPatch.apply(e, to: Data(original.utf8)))["monitors"] as! [[String: Any]])[0]
+        XCTAssertEqual(m["dimBelow"] as? Int, 60); XCTAssertEqual(m["future"] as? Int, 1)
+        e.monitors[0].dimBelow = nil
+        m = (json(try ConfigPatch.apply(e, to: Data(original.utf8)))["monitors"] as! [[String: Any]])[0]
+        XCTAssertNil(m["dimBelow"], "an empty box removes the key")
+        // No box (unchanged text, or no brightness control): the file's value stays, a decimal included.
+        let kept = (json(try ConfigPatch.apply(SettingsEdit(source: "off", monitors: [dell]), to: Data(#"{ "monitors": [ { "match": "U2723QE", "dimBelow": 42.5 } ] }"#.utf8)))["monitors"] as! [[String: Any]])[0]
+        XCTAssertEqual(kept["dimBelow"] as? Double, 42.5)
+    }
+    func testDimBelowIsReadFromAMonitorEntry() throws {
+        let c = try JSONDecoder().decode(Config.self, from: Data(#"{"monitors":[{"match":"U2723QE","dimBelow":55}]}"#.utf8))
+        XCTAssertEqual(c.monitors?.first?.dimBelow, 55)
+    }
+
     func testContrastBoxWritesAndRemovesTheKeyAndKeepsTheRest() throws {
         let original = #"{ "monitors": [ { "match": "U2723QE", "control": "ddc", "contrast": 40, "future": 1 } ] }"#
         var e = SettingsEdit(source: "off", monitors: [dell])
@@ -1158,5 +1176,38 @@ final class AuditLogicTests: XCTestCase {
             XCTAssertFalse(lightHistoryDue(elapsed: now + 30 - stamp, hasReference: has, young: young), "30 s later, \(has) \(young)")
             XCTAssertTrue(lightHistoryDue(elapsed: now + 3600 - stamp, hasReference: has, young: young), "an hour later, \(has) \(young)")
         }
+    }
+}
+
+final class DimBelowTests: XCTestCase {
+    func testTheWorkedExample() {
+        // dimBelow 60: the scale's bottom is 40% of the light at hardware 0, the hardware starts to rise at 38.
+        let at = { (s: Double) in DimBelow.split(scale: s, dimBelow: 60) }
+        XCTAssertEqual(at(0).hardware, 0); XCTAssertEqual(at(0).factor, 0.4)
+        XCTAssertEqual(at(25).factor, 0.8)
+        XCTAssertEqual(at(38).hardware, 1); XCTAssertEqual(at(38).factor, 1)
+        XCTAssertEqual(at(50).hardware, 20); XCTAssertEqual(at(100).hardware, 100)
+    }
+    func testOffChangesNothing() {
+        for s in 0...100 {
+            let r = DimBelow.split(scale: Double(s), dimBelow: 0)
+            XCTAssertEqual(r.hardware, s); XCTAssertEqual(r.factor, 1)
+            XCTAssertEqual(DimBelow.scale(hardware: s, factor: 1, dimBelow: 0), s)
+        }
+    }
+    func testTheFactorFallsAsTheScaleFallsAndHardwareIsZeroWhileItDoes() {
+        var last = 2.0
+        for s in stride(from: 100.0, through: 0, by: -1) {
+            let r = DimBelow.split(scale: s, dimBelow: 70)
+            XCTAssertLessThanOrEqual(r.factor, last); last = r.factor
+            if r.factor < 1 { XCTAssertEqual(r.hardware, 0) }
+        }
+        XCTAssertEqual(last, 0.3)
+    }
+    func testNeverBlackAndGarbageIsSafe() {
+        XCTAssertEqual(DimBelow.split(scale: 0, dimBelow: 100).factor, 0.1)
+        XCTAssertEqual(DimBelow.split(scale: .nan, dimBelow: 60).factor, 0.4)
+        XCTAssertEqual(DimBelow.effective(.infinity), 0)
+        XCTAssertEqual(DimBelow.scale(hardware: 0, factor: .nan, dimBelow: 60), 38)
     }
 }
