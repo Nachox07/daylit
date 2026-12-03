@@ -5,7 +5,8 @@ import AppKit
 
 /// One line of the gear menu.
 enum GearEntry {
-    case button(String, () -> Void)
+    /// `opensPanel`: its only feedback is shown in the panel, so the icon menu opens the panel after it.
+    case button(String, opensPanel: Bool = false, () -> Void)
     case toggle(String, isOn: Bool, enabled: Bool = true, set: (Bool) -> Void)
     case divider
 }
@@ -17,7 +18,7 @@ enum GearEntry {
         if m.tvOn { e.append(.button("Turn Off TV Mode") { TVMode.shared.stop("turned off from the menu") }) }
         else { e.append(.button("Turn On TV Mode") { TVMode.shared.turnOnFromMenu() }) }
         e.append(.divider)
-        e.append(.button(m.dark ? "Switch to Light Mode" : "Switch to Dark Mode") { m.toggleDark() })
+        e.append(.button(m.dark ? "Switch to Light Mode" : "Switch to Dark Mode", opensPanel: true) { m.toggleDark() })
         e.append(.toggle("Light or Dark Mode from Daylight", isOn: m.lookOn, enabled: m.source != .off) { m.setLook($0) })
         if m.hasBattery { e.append(.toggle("Pause on Battery", isOn: m.pauseOnBattery) { m.setPause($0) }) }
         e.append(.toggle("Open at Login", isOn: m.login) { m.setLogin($0) })
@@ -26,7 +27,7 @@ enum GearEntry {
         if m.source == .homeAssistant { e.append(.button("Home Assistant Token…") { TokenWindow.show(m) }) }
         e.append(.button("Open Config File…") { m.openConfig() })
         e.append(.button("Reload Config") { m.reload() })
-        e.append(.button("Check for Updates…") { Task { await m.checkForUpdates(manual: true) } })
+        e.append(.button("Check for Updates…", opensPanel: true) { Task { await m.checkForUpdates(manual: true) } })
         e.append(.divider)
         e.append(.button("Quit Daylit") { NSApp.terminate(nil) })
         return e
@@ -40,8 +41,11 @@ enum GearEntry {
             switch e {
             case .divider:
                 menu.addItem(.separator())
-            case .button(let title, let run):
-                menu.addItem(item(title, state: nil, enabled: true, run: run))
+            case .button(let title, let opensPanel, let run):
+                menu.addItem(item(title, state: nil, enabled: true) {
+                    run()
+                    if opensPanel { StatusController.shared?.show() }
+                })
             case .toggle(let title, let isOn, let enabled, let set):
                 menu.addItem(item(title, state: isOn, enabled: enabled) { set(!isOn) })
             }
@@ -73,7 +77,7 @@ struct GearMenuContent: View {
         ForEach(entries.indices, id: \.self) { i in
             switch entries[i] {
             case .divider: Divider()
-            case .button(let title, let run): Button(title, action: run)
+            case .button(let title, _, let run): Button(title, action: run)
             case .toggle(let title, let isOn, let enabled, let set):
                 Toggle(title, isOn: Binding(get: { isOn }, set: set)).disabled(!enabled)
             }
