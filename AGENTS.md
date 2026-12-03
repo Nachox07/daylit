@@ -150,6 +150,11 @@ computer right now, or no token stored yet) and which config entry matched which
   shows the installed version; `--version` prints it.
 - macOS only: `--tv on|off|status` is TV mode for streaming to a 16:9 TV ([docs/setup.md → TV mode](docs/setup.md#tv-mode-for-streaming-macos)).
   It takes over the screens, so run it only when the user asks, never during their stream.
+- macOS only: gear menu → *Screens…* makes extra virtual screens and opens any screen in a floating window;
+  `--screen add <width>x<height> [--hidpi] [--refresh <Hz>]`, `--screen list`, `--screen remove <number>` do the screens
+  from a script ([docs/setup.md → Extra screens](docs/setup.md#extra-screens-and-picture-in-picture-macos)). Virtual screens vanish when
+  Daylit quits. Run `add` only when the user asks: it changes their display arrangement. Never open a window or start a
+  capture yourself: it needs the user's Screen Recording permission.
 - On macOS, right-click or control-click on the menu-bar icon shows the gear menu's items (one list in
   `GearMenu.swift` feeds both); a left click opens the panel.
 - The gear menu's *Settings…* window lets the user change the source, location, levels, contrast (DDC

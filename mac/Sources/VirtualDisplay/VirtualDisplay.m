@@ -36,7 +36,8 @@
 }
 
 - (nullable instancetype)initWithName:(NSString *)name width:(unsigned int)width height:(unsigned int)height
-                          refreshRate:(double)refreshRate hiDPI:(BOOL)hiDPI {
+                          refreshRate:(double)refreshRate hiDPI:(BOOL)hiDPI serial:(unsigned int)serial
+                     sizeInMillimeters:(CGSize)millimeters modeSizes:(NSArray<NSValue *> *)modeSizes {
     if (!(self = [super init]) || ![DLVirtualScreen available]) return nil;
     unsigned int scale = hiDPI ? 2 : 1;
     CGVirtualDisplayDescriptor *d = [[NSClassFromString(@"CGVirtualDisplayDescriptor") alloc] init];
@@ -44,18 +45,20 @@
     d.name = name;
     d.maxPixelsWide = width * scale;
     d.maxPixelsHigh = height * scale;
-    d.sizeInMillimeters = CGSizeMake(1210, 680);   // a 55" 16:9 panel; only used for the reported size
-    d.vendorID = 0x4459; d.productID = 0x5456; d.serialNum = 1;   // fixed, so macOS remembers its settings
+    d.sizeInMillimeters = millimeters;   // only used for the reported size
+    d.vendorID = 0x4459; d.productID = 0x5456; d.serialNum = serial;   // fixed per screen, so macOS remembers its settings
     CGVirtualDisplay *v = [[NSClassFromString(@"CGVirtualDisplay") alloc] initWithDescriptor:d];
     if (!v || v.displayID == kCGNullDirectDisplay) return nil;
     CGVirtualDisplaySettings *s = [[NSClassFromString(@"CGVirtualDisplaySettings") alloc] init];
     s.hiDPI = hiDPI ? 1 : 0;
-    // The first mode in the list decides whether macOS brings the screen online: measured on macOS 27,
-    // a list that starts with the full-size HiDPI mode leaves it created but offline, never added to the
-    // arrangement. Starting with a smaller mode brings it online; the app then switches to the wanted mode.
+    // The caller's list order matters: the first mode decides whether macOS brings the screen online (the
+    // list is built in DaylitCore, VirtualScreen.modeList, which explains why it starts smaller).
     Class mode = NSClassFromString(@"CGVirtualDisplayMode");
-    s.modes = @[[[mode alloc] initWithWidth:width * 2 / 3 height:height * 2 / 3 refreshRate:refreshRate],
-                [[mode alloc] initWithWidth:width height:height refreshRate:refreshRate]];
+    NSMutableArray *modes = [NSMutableArray array];
+    for (NSValue *size in modeSizes) {
+        [modes addObject:[[mode alloc] initWithWidth:(unsigned int)size.sizeValue.width height:(unsigned int)size.sizeValue.height refreshRate:refreshRate]];
+    }
+    s.modes = modes;
     if (![v applySettings:s]) return nil;
     _display = v;
     return self;

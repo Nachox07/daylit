@@ -12,6 +12,7 @@ import DaylitCore
           Daylit --check-config   validate \(Config.path.path)
           Daylit --version        the installed version
           Daylit --tv on|off|status   TV mode for streaming: a 16:9 main screen, monitors mirrored and dimmed
+          Daylit --screen add <width>x<height> [--hidpi] [--refresh <Hz>] | list | remove <number>   extra virtual screens
           Daylit --render-snapshots <dir>               UI snapshots for the visual tests
           Daylit --compare-snapshots <baseline> <dir>   compare them; exit 1 on a change
           Daylit --render-chart-frames <dir> [dark]     frames of the brightness chart animation (docs)
@@ -20,8 +21,9 @@ import DaylitCore
 
     static func run(_ args: [String]) -> Int32? {
         // Launch Services may pass -psn_… or -NSDocumentRevisionsDebugMode; only our flags count.
-        guard let cmd = args.first?.lowercased(), ["--list-monitors", "--check-config", "--render-snapshots", "--compare-snapshots", "--render-chart-frames", "--version", "--tv", "--help", "-h"].contains(cmd) else { return nil }
+        guard let cmd = args.first?.lowercased(), ["--list-monitors", "--check-config", "--render-snapshots", "--compare-snapshots", "--render-chart-frames", "--version", "--tv", "--screen", "--help", "-h"].contains(cmd) else { return nil }
         if cmd == "--tv" { return TVClient.run(Array(args.dropFirst())) }   // talks to the running app; needs no app object
+        if cmd == "--screen" { return ScreenClient.run(Array(args.dropFirst())) }   // like --tv: talks to the running app
         if cmd == "--version" { print(UpdateCheck.versionLine(Daylit.appVersion)); return 0 }   // no app object needed
         _ = NSApplication.shared   // NSScreen needs the app object
         switch cmd {

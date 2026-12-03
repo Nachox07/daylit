@@ -148,8 +148,9 @@ import VirtualDisplay
         await model?.tvStart(level: settings.dim)
         if let c = cancelStart { return fail(c) }
         let want = settings.mode
-        guard let s = DLVirtualScreen(name: TV.screenName, width: UInt32(want.width), height: UInt32(want.height),
-                                      refreshRate: want.refresh, hiDPI: want.hiDPI) else { return fail("macOS did not create the virtual screen") }
+        // A 55" 16:9 panel; only used for the size macOS reports. Serial 1 is TV mode's, the extra screens use 100+.
+        guard let s = makeVirtualScreen(name: TV.screenName, spec: want, serial: 1, millimeters: CGSize(width: 1210, height: 680))
+        else { return fail("macOS did not create the virtual screen") }
         screen = s
         let vid = s.displayID
         let up = await waitFor(seconds: 3) { activeDisplays().contains(vid) }
@@ -317,15 +318,6 @@ import VirtualDisplay
         return CGCompleteDisplayConfiguration(cfg, .forAppOnly) == .success
     }
 
-    private func waitFor(seconds: Double, _ done: () -> Bool) async -> Bool {
-        let end = Date().addingTimeInterval(seconds)
-        while Date() < end {
-            if done() { return true }
-            try? await Task.sleep(nanoseconds: 100_000_000)
-        }
-        return done()
-    }
-
     static func modeIsRight(_ id: CGDirectDisplayID, _ want: TV.Mode) -> Bool {
         guard let m = CGDisplayCopyDisplayMode(id) else { return false }
         return TV.modeIsRight(width: m.width, height: m.height, pixelWidth: m.pixelWidth, pixelHeight: m.pixelHeight, refresh: m.refreshRate, want: want)
@@ -335,6 +327,24 @@ import VirtualDisplay
         guard let m = CGDisplayCopyDisplayMode(id) else { return "no mode" }
         return "\(m.width)x\(m.height) points, \(m.pixelWidth)x\(m.pixelHeight) pixels, \(Int(m.refreshRate.rounded())) Hz, main: \(CGDisplayIsMain(id) != 0)"
     }
+}
+
+/// Waits up to `seconds` for `done`, checking every 0.1 s. Shared by TV mode and the extra virtual screens.
+func waitFor(seconds: Double, _ done: () -> Bool) async -> Bool {
+    let end = Date().addingTimeInterval(seconds)
+    while Date() < end {
+        if done() { return true }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+    return done()
+}
+
+/// The one place a virtual screen is made, for TV mode and the extra screens: the mode list (with the
+/// start-smaller rule) comes from DaylitCore, the CoreGraphics calls from VirtualDisplay.m.
+func makeVirtualScreen(name: String, spec: VirtualScreen.Spec, serial: UInt32, millimeters: CGSize) -> DLVirtualScreen? {
+    let modes = VirtualScreen.modeList(width: spec.width, height: spec.height).map { NSValue(size: NSSize(width: $0.width, height: $0.height)) }
+    return DLVirtualScreen(name: name, width: UInt32(spec.width), height: UInt32(spec.height), refreshRate: spec.refresh,
+                           hiDPI: spec.hiDPI, serial: serial, sizeInMillimeters: millimeters, modeSizes: modes)
 }
 
 /// Paths of the files a process has open (same user only; empty if it is gone or not ours).
@@ -395,19 +405,21 @@ enum TVClient {
         fail(a.message); return 1
     }
 
-    private final class Box: @unchecked Sendable { var answer: TV.Answer?; var started: Bool? }
+    final class Box<T>: @unchecked Sendable { var answer: T?; var started: Bool? }
 
     /// Posts the request every half second (the app may still be starting) until its answer arrives.
-    private static func ask(_ req: TV.Request, deadline: Date) -> TV.Answer? {
-        let box = Box(), center = DistributedNotificationCenter.default()
-        let obs = center.addObserver(forName: Notification.Name(TV.answerName), object: nil, queue: .main) { n in
-            if let a = n.userInfo.flatMap(TV.Answer.init), a.id == req.id { box.answer = a }
+    /// `match` picks this request's answer out of the answer notification's user info. Shared with `--screen`.
+    static func ask<T>(post requestName: String, info: [String: String], answerName: String, deadline: Date,
+                       match: @escaping ([AnyHashable: Any]) -> T?) -> T? {
+        let box = Box<T>(), center = DistributedNotificationCenter.default()
+        let obs = center.addObserver(forName: Notification.Name(answerName), object: nil, queue: .main) { n in
+            if let a = n.userInfo.flatMap(match) { box.answer = a }
         }
         defer { center.removeObserver(obs) }
         var nextPost = Date.distantPast
         while box.answer == nil && Date() < deadline {
             if Date() >= nextPost {
-                center.postNotificationName(Notification.Name(TV.requestName), object: nil, userInfo: req.userInfo, deliverImmediately: true)
+                center.postNotificationName(Notification.Name(requestName), object: nil, userInfo: info, deliverImmediately: true)
                 nextPost = Date().addingTimeInterval(0.5)
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
@@ -415,17 +427,23 @@ enum TVClient {
         return box.answer
     }
 
-    private static func appRunning() -> Bool {
+    private static func ask(_ req: TV.Request, deadline: Date) -> TV.Answer? {
+        ask(post: TV.requestName, info: req.userInfo, answerName: TV.answerName, deadline: deadline) { info in
+            TV.Answer(info).flatMap { $0.id == req.id ? $0 : nil }
+        }
+    }
+
+    static func appRunning() -> Bool {
         guard let id = Bundle.main.bundleIdentifier else { return false }
         let me = ProcessInfo.processInfo.processIdentifier
         return NSRunningApplication.runningApplications(withBundleIdentifier: id).contains { $0.processIdentifier != me }
     }
 
     /// Starts the app bundle this binary belongs to, in the background.
-    private static func launchApp(until end: Date) -> Bool {
+    static func launchApp(until end: Date) -> Bool {
         let url = Bundle.main.bundleURL
         guard url.pathExtension == "app" else { return false }
-        let box = Box(), cfg = NSWorkspace.OpenConfiguration()
+        let box = Box<Bool>(), cfg = NSWorkspace.OpenConfiguration()
         cfg.activates = false
         cfg.createsNewApplicationInstance = true   // never "reuse" this command-line process: no app is running
         NSWorkspace.shared.openApplication(at: url, configuration: cfg) { app, _ in
@@ -452,5 +470,5 @@ enum TVClient {
         return out
     }
 
-    private static func fail(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+    static func fail(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
 }

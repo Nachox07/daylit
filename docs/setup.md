@@ -543,6 +543,37 @@ The pixels (twice the points with `hiDPI`) stay within 7680x4320. A value outsid
 to the config applies the next time TV mode turns on, not while it is on. Not every size is one the
 streaming client or the TV can show: if `--tv on` fails with "no ... mode", pick a size the TV supports.
 
+## Extra screens and picture in picture (macOS)
+
+Gear menu → *Screens…* opens one window with two jobs. It is built on the virtual screen code TV mode uses.
+
+**Virtual screens.** Pick a width and height in points (320x240 up to 7680x4320; with HiDPI the pixels are
+doubled, so up to 3840x2160 points), a refresh rate (24–240 Hz) and whether to double the pixels for sharp text, then
+*Add Virtual Screen*. It appears in System Settings → Displays like a monitor named "Daylit Screen 1", ready for
+screen sharing, a recording or a Mac with no monitor attached. Up to four at a time. **They vanish when
+Daylit quits** (that is how macOS virtual screens work) and Daylit does not bring them back, so the window says so.
+Virtual screens get no brightness slider.
+
+The command line asks the running app (starting it for `add`), like `--tv`:
+
+```sh
+~/Applications/Daylit.app/Contents/MacOS/Daylit --screen add 1920x1080 --hidpi --refresh 60
+~/Applications/Daylit.app/Contents/MacOS/Daylit --screen list      # number, name, size, display id
+~/Applications/Daylit.app/Contents/MacOS/Daylit --screen remove 1
+```
+
+`add` prints the new screen's line and exits 1 with the reason if macOS refuses (size out of range, no virtual
+screen support, the screen did not come up). It answers within 10 seconds.
+
+**A screen in a window.** *Open in Window* next to any screen shows it live in a resizable window that stays above
+other windows. It uses ScreenCaptureKit, so macOS needs the **Screen Recording** permission: Daylit explains this and
+asks only when you open the first window. After you allow it in System Settings → Privacy & Security → Screen
+Recording, open the window again (macOS may ask you to quit and reopen Daylit first). The window leaves itself out of
+the picture, so a window on the screen it shows does not repeat itself. Frames are never saved or sent anywhere.
+
+Nothing runs while there is no virtual screen and no window: no timers, no capture. Closing a window stops its
+capture; removing a screen closes the windows showing it.
+
 ## Permissions (macOS)
 
 | Permission | Asked when | Needed for |
@@ -550,8 +581,9 @@ streaming client or the TV can show: if `--tv on` fails with "no ... mode", pick
 | Accessibility | first start | the keyboard's brightness keys |
 | Local Network | first contact with Home Assistant | reaching Home Assistant on your network |
 | Automation (System Events) | first light/dark switch | light/dark mode |
+| Screen Recording | opening a screen in a window (Screens…) | the live picture in the window; nothing else records |
 
-All three are in System Settings → Privacy & Security. Without Local Network access Daylit cannot
+All of them are in System Settings → Privacy & Security. Without Local Network access Daylit cannot
 reach Home Assistant; it holds the current levels for a minute, then uses the sun if a location is
 set.
 
