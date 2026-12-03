@@ -60,6 +60,46 @@ public enum TV {
         return nil
     }
 
+    // MARK: the streaming host's log (Sunshine)
+
+    /// A client that leaves without quitting the app keeps the host's session, and the host runs no "undo"
+    /// command, so the TV screen would stay up all night. While TV mode is on, the host's log is read for
+    /// connects and disconnects; with no client for this long, TV mode ends. Long enough for a reconnect.
+    public static let grace: TimeInterval = 90
+
+    public enum Client: Equatable, Sendable { case connected, disconnected }
+
+    /// What one log line says about clients, if anything. Sunshine writes `CLIENT CONNECTED`,
+    /// `CLIENT DISCONNECTED` and `New streaming session started [active sessions: N]`.
+    public static func client(_ line: Substring) -> Client? {
+        if line.contains("CLIENT DISCONNECTED") { return .disconnected }
+        if line.contains("CLIENT CONNECTED") { return .connected }
+        if let r = line.range(of: "[active sessions: ") {
+            let n = Int(line[r.upperBound...].prefix { $0.isNumber }) ?? 0
+            return n > 0 ? .connected : .disconnected
+        }
+        return nil
+    }
+
+    /// Splits newly read bytes into complete lines; the unfinished end stays in `rest` for the next read.
+    /// A line longer than `maxLine` is dropped, so a log without newlines cannot grow memory.
+    public static func lines(_ rest: inout [UInt8], adding new: [UInt8], maxLine: Int = 65_536) -> [Substring] {
+        rest += new
+        guard let last = rest.lastIndex(of: 10) else {
+            if rest.count > maxLine { rest.removeAll() }
+            return []
+        }
+        let done = String(decoding: rest[..<last], as: UTF8.self)
+        rest.removeSubrange(...last)
+        if rest.count > maxLine { rest.removeAll() }
+        return done.split(separator: "\n", omittingEmptySubsequences: true)
+    }
+
+    /// The log the host has open for writing, picked from its open files.
+    public static func hostLog(_ openFiles: [String]) -> String? {
+        openFiles.first { ($0 as NSString).lastPathComponent.lowercased() == "sunshine.log" }
+    }
+
     // MARK: messages between the command line and the running app (distributed notifications)
 
     public static let requestName = "app.daylit.mac.tv"

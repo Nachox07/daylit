@@ -28,6 +28,11 @@ import VirtualDisplay
     /// Each screen's place before TV mode, so ending puts back exactly that layout.
     private struct Place { let origin: CGPoint; let mirrorOf: CGDirectDisplayID }
     private var before: [CGDirectDisplayID: Place] = [:]
+    /// The streaming host's log, read only while TV mode is on (TV.client), and the no-client countdown.
+    private var hostLog: DispatchSourceFileSystemObject?
+    private var hostLogRead: FileHandle?
+    private var hostLogRest: [UInt8] = []
+    private var grace: DispatchSourceTimer?
 
     var isOn: Bool { screen != nil }
     var displayID: CGDirectDisplayID? { screen?.displayID }
@@ -96,6 +101,7 @@ import VirtualDisplay
         if let c = cancelStart { return fail(c) }
         guard right else { return fail("the virtual screen is not main at \(want.width)x\(want.height) HiDPI: \(Self.describe(vid))") }
         Log.write("tv: on — \(TV.screenName) \(Self.describe(vid)), mirrored: \(TV.mirrorTargets(active: activeDisplays(), virtual: vid).count) screen(s)" + (pid.map { ", until pid \($0) exits" } ?? ""))
+        if let pid { watchHostLog(pid) }
         return nil
     }
 
@@ -107,6 +113,7 @@ import VirtualDisplay
 
     private func undo() {
         watch?.cancel(); watch = nil
+        stopHostLog()
         if screen != nil { putBack() }
         screen = nil   // releasing it removes the virtual screen
         active = false
@@ -158,6 +165,64 @@ import VirtualDisplay
         return true
     }
 
+    /// Reads the log the host has open for writing, from its current end, while TV mode is on. A client
+    /// disconnect starts the grace countdown, a connect cancels it. No log: the exit watch alone.
+    private func watchHostLog(_ pid: Int32) {
+        stopHostLog()
+        guard let path = TV.hostLog(openFiles(pid)) else { Log.write("tv: pid \(pid) has no sunshine.log open; ends only when it exits"); return }
+        let ev = open(path, O_EVTONLY)
+        guard ev >= 0, let read = FileHandle(forReadingAtPath: path) else {
+            if ev >= 0 { close(ev) }
+            Log.write("tv: cannot read \(path); ends only when pid \(pid) exits"); return
+        }
+        read.seekToEndOfFile()
+        let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: ev, eventMask: [.extend, .write, .rename, .delete], queue: .main)
+        src.setEventHandler { [weak src] in
+            MainActor.assumeIsolated {
+                guard let src, let t = Optional(TVMode.shared), t.hostLog === src else { return }
+                if !src.data.isDisjoint(with: [.rename, .delete]) {
+                    Log.write("tv: the host's log was moved; ends only when the host exits")
+                    t.stopHostLog(); return
+                }
+                t.readHostLog()
+            }
+        }
+        src.setCancelHandler { close(ev) }
+        src.resume()
+        hostLog = src; hostLogRead = read; hostLogRest = []
+        Log.write("tv: following \((path as NSString).lastPathComponent) for client disconnects (\(Int(TV.grace)) s grace)")
+    }
+
+    private func readHostLog() {
+        guard let h = hostLogRead else { return }
+        // Read what was appended, in pieces, and look only at whole lines.
+        while let d = try? h.read(upToCount: 1 << 16), !d.isEmpty {
+            for line in TV.lines(&hostLogRest, adding: [UInt8](d)) {
+                switch TV.client(line) {
+                case .disconnected?: startGrace()
+                case .connected?: grace?.cancel(); grace = nil
+                case nil: break
+                }
+            }
+        }
+    }
+
+    private func startGrace() {
+        guard grace == nil else { return }
+        let g = DispatchSource.makeTimerSource(queue: .main)
+        g.schedule(deadline: .now() + TV.grace)
+        g.setEventHandler { MainActor.assumeIsolated { TVMode.shared.grace = nil; TVMode.shared.stop("no client for \(Int(TV.grace)) s") } }
+        g.resume()
+        grace = g
+    }
+
+    private func stopHostLog() {
+        grace?.cancel(); grace = nil
+        hostLog?.cancel(); hostLog = nil
+        try? hostLogRead?.close(); hostLogRead = nil
+        hostLogRest = []
+    }
+
     private func configure(_ vid: CGDirectDisplayID) -> Bool {
         var cfg: CGDisplayConfigRef?
         guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { return false }
@@ -187,6 +252,23 @@ import VirtualDisplay
     static func describe(_ id: CGDirectDisplayID) -> String {
         guard let m = CGDisplayCopyDisplayMode(id) else { return "no mode" }
         return "\(m.width)x\(m.height) points, \(m.pixelWidth)x\(m.pixelHeight) pixels, \(Int(m.refreshRate.rounded())) Hz, main: \(CGDisplayIsMain(id) != 0)"
+    }
+}
+
+/// Paths of the files a process has open (same user only; empty if it is gone or not ours).
+func openFiles(_ pid: Int32) -> [String] {
+    let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
+    guard size > 0 else { return [] }
+    let stride = MemoryLayout<proc_fdinfo>.stride
+    var fds = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(size) / stride + 8)
+    let got = fds.withUnsafeMutableBytes { proc_pidinfo(pid, PROC_PIDLISTFDS, 0, $0.baseAddress, Int32($0.count)) }
+    guard got > 0 else { return [] }
+    return fds.prefix(Int(got) / stride).compactMap { fd in
+        guard fd.proc_fdtype == PROX_FDTYPE_VNODE else { return nil }
+        var info = vnode_fdinfowithpath()
+        let n = proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDVNODEPATHINFO, &info, Int32(MemoryLayout<vnode_fdinfowithpath>.size))
+        guard n == Int32(MemoryLayout<vnode_fdinfowithpath>.size) else { return nil }
+        return withUnsafeBytes(of: info.pvip.vip_path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
     }
 }
 

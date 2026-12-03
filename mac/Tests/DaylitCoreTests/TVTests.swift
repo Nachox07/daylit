@@ -63,4 +63,31 @@ final class TVTests: XCTestCase {
         XCTAssertNil(TV.Request(["id": "a", "command": "on", "watch": "lots"])?.watch)
         XCTAssertEqual(TV.Request(["id": "a", "command": "on", "watch": "42"])?.watch, 42)
     }
+
+    func testReadsConnectsAndDisconnectsFromTheHostLog() {
+        XCTAssertEqual(TV.client("[2026-01-01 20:17:58.653]: Info: CLIENT CONNECTED"), .connected)
+        XCTAssertEqual(TV.client("[2026-01-01 21:27:35.590]: Info: CLIENT DISCONNECTED"), .disconnected)
+        XCTAssertEqual(TV.client("[2026-01-01 21:28:47.465]: Info: New streaming session started [active sessions: 1]"), .connected)
+        XCTAssertEqual(TV.client("Info: something ended [active sessions: 0]"), .disconnected)
+        XCTAssertNil(TV.client("[2026-01-01 21:27:35.558]: Warning: sendmsg() failed: 49"))
+        XCTAssertNil(TV.client("Info: Executing Do Cmd: [/bin/true]"))
+    }
+
+    func testKeepsAnUnfinishedLineForTheNextRead() {
+        var rest: [UInt8] = []
+        XCTAssertEqual(TV.lines(&rest, adding: Array("one\ntw".utf8)), ["one"])
+        XCTAssertEqual(TV.lines(&rest, adding: Array("o\n\nthree".utf8)), ["two"])
+        XCTAssertEqual(rest, Array("three".utf8))
+    }
+
+    func testDropsALineThatNeverEnds() {
+        var rest: [UInt8] = []
+        XCTAssertEqual(TV.lines(&rest, adding: [UInt8](repeating: 65, count: 20), maxLine: 10), [])
+        XCTAssertEqual(rest, [])
+    }
+
+    func testFindsTheHostLogAmongItsOpenFiles() {
+        XCTAssertEqual(TV.hostLog(["/dev/null", "/x/.config/sunshine/sunshine.log", "/x/a.log"]), "/x/.config/sunshine/sunshine.log")
+        XCTAssertNil(TV.hostLog(["/dev/null", "/x/sunshine.log.1"]))
+    }
 }
