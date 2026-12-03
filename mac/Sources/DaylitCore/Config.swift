@@ -41,6 +41,7 @@ public struct MonitorConfig: Decodable {
     public var night: Double?           // night level (default 20)
     public var nightLights: Double?     // optional: after sunset with the room lights on (none: night + the lights boost)
     public var contrast: Double?        // fixed contrast 0–100 over DDC (VCP 0x12), set at start and after a display change
+    public var dimBelow: Double?        // 0–90: how far software dimming may go below hardware 0 (DimBelow); missing or 0 = off
     public var homeAssistant: MonitorHA?
 }
 
@@ -144,6 +145,9 @@ public struct Config: Decodable {
             }
             if let v = m.nightLights, !(v.isFinite && (0...100).contains(v)) {
                 return "config.json: monitor \"\(m.match)\" nightLights is 0 to 100"
+            }
+            if let v = m.dimBelow, !(v.isFinite && (0...DimBelow.maxDim).contains(v)) {
+                return "config.json: monitor \"\(m.match)\" dimBelow is 0 to \(Int(DimBelow.maxDim))"
             }
         }
         for (key, v) in ids { if let v, !Self.isEntityId(v) { return "config.json: \(key) is not an entity id like light.office" } }

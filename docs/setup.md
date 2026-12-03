@@ -5,7 +5,7 @@ This page covers everything else: automatic mode, Home Assistant, permissions an
 
 ## Settings window
 
-Gear menu → **Settings…** (on Windows also in the tray icon's menu) sets the common things without
+Gear menu → **Settings…** (also in the menu you get by right-clicking the menu-bar icon on macOS, or the tray icon on Windows) sets the common things without
 editing a file: what brightness follows (nothing, the sun or Home Assistant), your location (typed,
 or **Locate me** asks the system once), the day / blind closed / night levels and name of each
 connected monitor, and Home Assistant's URL, token and room entities, with a connection test.
@@ -127,7 +127,7 @@ in the same menu. On macOS Daylit also notices the change within a few seconds.
 |---|---|
 | `source` | `off`, `sun` or `homeAssistant`. Default: `homeAssistant` when a `homeAssistant.url` is set, else `sun` when a `location` is set, else `off`. |
 | `location` | `latitude` and `longitude` (city level is enough). Needed for `sun`; with Home Assistant it is the fallback. |
-| `monitors` | Per-monitor overrides, matched by `match` (any case-insensitive part of the monitor's name). `label`, the levels `day`, `blindDown`, `night` (0–100, defaults 70/40/20; a value outside that range is a config problem, and a Home Assistant value above 100 counts as 100), an optional `nightLights` (0–100, [Lights on level](#lights-on-level)), an optional fixed `contrast` (0–100, [details](#contrast)) and, on macOS, `control` (`native` or `ddc`). |
+| `monitors` | Per-monitor overrides, matched by `match` (any case-insensitive part of the monitor's name). `label`, the levels `day`, `blindDown`, `night` (0–100, defaults 70/40/20; a value outside that range is a config problem, and a Home Assistant value above 100 counts as 100), an optional `nightLights` (0–100, [Lights on level](#lights-on-level)), an optional fixed `contrast` (0–100, [details](#contrast)), an optional `dimBelow` (0–90, [details](#dim-below-minimum)) and, on macOS, `control` (`native` or `ddc`). |
 | `homeAssistant` | `url`, `tokenName` (default `daylit-home-assistant`) and the entities `autoSwitch`, `sun`, `cover`, `lights` and `light` (a daylight sensor, see [Clouds](#clouds-a-daylight-sensor)), each optional. |
 | `checkUpdates` | `false` stops the daily check for a newer version and its line in the panel (default `true`; also Settings → App, [details](#updates)). |
 | `pauseOnBattery` | Starting value of *Pause on battery* in the gear menu (default `true`); the menu remembers your choice. |
@@ -157,7 +157,7 @@ into another computer right now) and which config entry matched which monitor.
    is a ready package. The blind and the lights are optional.
 2. Create a long-lived access token: your Home Assistant profile → Security.
 3. Store the token (it never goes in the config file):
-   - macOS: the app asks on first start and saves it in the keychain. Gear menu → *Home Assistant
+   - macOS: the app asks on first start and saves it in the keychain. Gear menu (or right-click on the menu-bar icon) → *Home Assistant
      token…* changes it. From Terminal instead:
      `security add-generic-password -s daylit-home-assistant -a homeassistant -w` (it prompts).
      The next time Daylit reads it, it moves the token to a keychain item only Daylit can read
@@ -294,6 +294,35 @@ over DDC/CI; leaving it empty removes the key.
   last contrast it was given; set it in the monitor's menu or type the value you want.
 - An idle computer leaves it for when you are back, like brightness, in case the monitor is showing
   another computer. A monitor that refuses it is noted in the log (`display: … did not take contrast`).
+
+## Dim below minimum
+
+Some monitors are still too bright at night with their own brightness at 0. `"dimBelow": 60` in a monitor's
+entry (or the *Dim below minimum* box under it in Settings → Displays; empty is off) adds a software layer: the
+picture is darkened further, with the monitor's own brightness held at 0, so one scale per monitor goes from
+the brightest setting down to darker than the hardware allows. Without the key nothing changes.
+
+- **The scale.** `dimBelow` is how many points of software dimming sit below hardware 0, 0–90 (above 90 is
+  refused, so the picture never goes black). The slider, the keys, `day` / `blindDown` / `night` and the
+  Home Assistant levels are all positions on this one 0–100 scale. With `dimBelow` 60 the scale covers
+  60 points of dimming and then the 100 hardware points, so position 0 is 40 % of the light the monitor gives at hardware 0, 25 is 80 %,
+  38 is hardware 0 with the picture untouched, 50 is hardware 20 and 100 is hardware 100. Turning it on
+  therefore moves where a given number sits: `night: 20` is now below the hardware's lowest level.
+- **Automatic levels and hand changes** both use it, and the monitor's reading goes back through the same
+  mapping, so a level Daylit set is not mistaken for a change by hand.
+- **macOS.** The display's colour tables are multiplied by the factor (the curve in force is saved the first
+  time and put back when the level returns to the hardware range, on a display change, and on quit; macOS also
+  restores them when the process ends, a crash included). Colour tables are ignored while a display is in
+  HDR, so there `dimBelow` is off and the scale is the hardware level only; the Settings box stays and the log says so.
+- **Windows.** The display's gamma ramp is scaled (`SetDeviceGammaRamp`). Windows refuses a ramp that darkens
+  the picture by much more than half unless the policy value `GdiIcmGammaRange` (a `DWORD`, 256) is set under
+  `HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ICM`: Daylit tries the configured
+  value, and when Windows refuses it takes 50 and then 5 less each time, logging each step
+  (`display: … refused software dimming`), down to off. A refused write counts as not applied. The ramp is put back
+  on quit and at every other exit; a copy of it is kept in `%LOCALAPPDATA%\Daylit\gamma.json` while it is dimmed, so a Daylit
+  that was killed puts it back at the next start (until then a sign-out or restart also resets it). No box and no dimming while the display is in HDR.
+- A display or program that sets its own colour tables (a colour profile loader, night-light features
+  on some systems) may undo it; a display change or a wake applies the dimming again.
 
 ## Light and dark mode
 
@@ -434,6 +463,24 @@ The same hashes are in the release notes, and Homebrew and winget check theirs o
 is also always signed with the same Daylit certificate: `codesign -dv Daylit.app` shows its name
 (today `Authority=Daylit Signing`). Neither replaces Apple notarization or a Windows code signature, which
 Daylit does not have; building from source is the way to trust only what you have read.
+
+## Resolution, sharp text and refresh rate (macOS)
+
+Settings → *Resolution* has, for each external monitor: a slider over the sizes macOS offers for it
+(*Looks like 2560 × 1440*), a *Sharp text* switch (double-density modes, where macOS lists any), and
+the refresh rates that size offers. The slider applies when you let go.
+
+- Every change starts as a trial: it is applied for Daylit only, so macOS puts the old mode back by itself
+  if Daylit quits or crashes. The pane shows *Keep* and *Go Back*; with no answer in 15 seconds the screen
+  goes back on its own (the case of a mode that leaves no picture), also while the menu is open or the slider
+  is held. Going back is for Daylit only, so it never changes the saved setting; *Keep* saves it, and
+  *Undo Last Change* steps back through the kept ones (10 per monitor, until Daylit quits). Only one monitor
+  can wait for *Keep* at a time, because keeping one saves the whole layout. If a monitor drops out during
+  the countdown, the trial goes on; a revert that macOS refuses stays queued and is retried every second and at each screen change until it works, you choose something else on that monitor, or Daylit quits. If the monitor is gone the queued revert is dropped (the change was for Daylit only, so macOS restores it itself). A change is refused when the monitor's current mode is not one macOS lists, because it could not be undone. *Go Back*, not *Keep*, answers Return. Other monitors cannot change meanwhile. Going back and *Undo* only use the exact saved mode, never a near one.
+- Only modes macOS lists are offered. A monitor with no double-density mode shows the switch off: making
+  one needs a virtual screen, which Daylit does not create for a real monitor. Rotation is not offered
+  (macOS has no public API for it). The built-in screen is not listed.
+- Nothing is written to `config.json`; macOS remembers the mode itself.
 
 ## TV mode for streaming (macOS)
 

@@ -136,7 +136,7 @@ and when night starts, and shows each step with the numbers right now
 - **A short panel.** It holds what you touch every day: a card per monitor with its slider and one line saying what
   Daylit is doing with it (*Mirrored to …*, *Dimmed for TV mode*, *Paused on battery*, *Automatic is off*), and *Automatic*.
   On a Mac a folded *More* row has the TV mode switch.
-  Everything set once is in the gear menu: **Settings…** (source, location, levels per monitor, Home
+  Everything set once is in the gear menu (on macOS, right-click or control-click the menu-bar icon for the same menu): **Settings…** (source, location, levels per monitor, Home
   Assistant), light/dark from daylight, pause on battery, open at login and shortcuts (including one that switches light and dark mode). Levels you set by hand survive a restart.
 - **The built-in screen is left to the system**, whose light sensor does a better job than any
   schedule. On a Mac with the lid open, the panel still shows its slider for quick manual changes
@@ -145,9 +145,14 @@ and when night starts, and shows each step with the numbers right now
 - **Contrast**, optional: a fixed value per monitor (Settings → Displays, or `"contrast": 60` in the config), set over DDC/CI
   at start and after a display change, wake or config reload. It is never automated
   ([details](docs/setup.md#contrast)).
+- **Dim below the monitor's lowest level**, optional: a per-monitor `dimBelow` (Settings → Displays, or `"dimBelow": 60` in the
+  config) extends the one scale downwards. The slider and the automatic levels then run from a darkened picture
+  (the display's gamma, with the monitor's own brightness held at 0) up through the monitor's own range, and
+  nothing changes without the key. It is off while a display is in HDR ([details](docs/setup.md#dim-below-minimum)).
 - **TV mode (macOS)** for streaming the Mac to a 16:9 TV: `Daylit --tv on` adds a 16:9 virtual screen,
   makes it the main screen, mirrors and dims the monitors and pauses automatic brightness; `--tv off`
   (or the program that asked quitting, or 90 s with no streaming client) puts everything back ([details](docs/setup.md#tv-mode-for-streaming-macos)).
+- **Resolution, sharp text and refresh rate (macOS)** per monitor in Settings → Resolution. A change goes back by itself after 15 seconds unless you press *Keep* ([details](docs/setup.md#resolution-sharp-text-and-refresh-rate-macos)).
 
 ## Settings on more than one Mac
 

@@ -28,7 +28,9 @@ static class Program {
         app.ThemeMode = ThemeMode.System;   // Windows 11 Fluent controls, following the system light/dark setting
 #pragma warning restore WPF0001
         app.DispatcherUnhandledException += (_, e) => { Log.Write("error: " + e.Exception); e.Handled = true; };
-        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log.Write("fatal: " + e.ExceptionObject);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => { Log.Write("fatal: " + e.ExceptionObject); Gamma.RestoreAll(); };
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => Gamma.RestoreAll();   // Windows keeps a gamma ramp after its process ends
+        Gamma.RecoverAfterCrash();
         TaskScheduler.UnobservedTaskException += (_, e) => { Log.Write("task: " + e.Exception); e.SetObserved(); };
         var v = typeof(Controller).Assembly.GetName().Version?.ToString(3);
         Log.Write($"start: Daylit {(v is null or "0.0.0" ? "dev" : v)}");
@@ -166,6 +168,8 @@ sealed partial class Controller {
         foreach (var m in Mons) {
             var before = m.Spec?.HomeAssistant;
             m.Spec = Mon.Match(m.D, Cfg.Monitors); m.LastSet = m.LastTarget = m.Published = null; m.ContrastSet = null;
+            // The scale means something else with another dimBelow; the old picture factor goes with it (the next write sets the right one).
+            Gamma.Restore(m.D.Gdi);
             var after = m.Spec?.HomeAssistant;
             // Another "set" helper, or another Home Assistant: its current value is not a command (HaCacheRule).
             if (HaCacheRule.Stale(was?.Url, now?.Url, before?.Set, after?.Set)) { m.RemoteSeen = null; m.RemoteValue = null; }
@@ -230,6 +234,7 @@ sealed partial class Controller {
         SystemEvents.DisplaySettingsChanged -= OnDisplays;
         SystemEvents.UserPreferenceChanged -= OnPrefs;
         keys.Dispose();
+        Gamma.RestoreAll();
         tray.Visible = false; tray.Dispose();
         app.Shutdown();
     }
@@ -302,7 +307,7 @@ sealed partial class Controller {
     void OnDisplays(object? s, EventArgs e) => ui.BeginInvoke(() => _ = Later(1500, "displays changed", ForgetContrast));
     /// The configured contrast is written again on the next tick. Called when the delayed tick after a
     /// display change or wake runs, so a tick in between can't use up the write before DDC is ready.
-    void ForgetContrast() { foreach (var m in Mons) m.ContrastSet = null; }
+    void ForgetContrast() { foreach (var m in Mons) m.ContrastSet = null; Gamma.Reapply(); }   // a wake or display change may have reset the gamma ramps
     void OnPrefs(object? s, UserPreferenceChangedEventArgs e) => ui.BeginInvoke(() => {
         if (e.Category is UserPreferenceCategory.General or UserPreferenceCategory.Color or UserPreferenceCategory.VisualStyle) {
             tray.Icon = Theme.SunIcon();
@@ -480,11 +485,15 @@ sealed partial class Controller {
                 m.ContrastSet = null;   // back on DDC: write the configured contrast again
                 m.Reads = ReadState.Unknown;   // a DDC refusal says nothing about the other control (as on macOS)
                 m.Applied = null;              // nor does the level the other control last took
+                Gamma.Restore(d.Gdi);          // gamma ramps do nothing in HDR, and the scale is the SDR level there
             }
+            // The same monitor under another device name (or a new dimBelow below): the ramp of the old one goes back.
+            if (m.D.Gdi != d.Gdi) { Gamma.Restore(m.D.Gdi); m.LastSet = null; }
             m.D = d; m.Spec = Mon.Match(d, Cfg.Monitors);
             return m;
         }).ToList();
         bool changed = next.Count != Mons.Count || next.Where((m, i) => !ReferenceEquals(m, Mons[i])).Any();
+        foreach (var gone in Mons.Where(m => !next.Contains(m))) Gamma.Restore(gone.D.Gdi);   // an unplugged monitor's ramp must not stay for the next one on that name
         Mons = next;
         foreach (var k in recorder.Pending.Keys.Where(k => !next.Any(m => m.Key == k)).ToList()) recorder.Drop(k);   // an unplugged monitor's change did not hold
         if (changed) {
@@ -646,6 +655,7 @@ sealed partial class Controller {
             }
             // A slider drag or key press during the read (or just before it, while the monitor may still show the old level) is newer than the reading.
             mons[i].Cur = Rules.LevelToDecideOn(r, beforeRead[i], mons[i].Cur, mons[i].Dragging || (DateTime.UtcNow - mons[i].UserTouched).TotalSeconds < 1.5);
+            if (mons[i].CapChanged) { mons[i].CapChanged = false; mons[i].LastSet = null; }   // Windows took less dimming: what was held on the old scale is void
         }
         Error = ConfigError;
 

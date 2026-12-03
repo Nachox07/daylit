@@ -46,11 +46,40 @@ import AppKit
         if let b = item.button {
             b.image = NSImage(systemSymbolName: "sun.max", accessibilityDescription: "Daylit")
             b.setAccessibilityLabel("Daylit")
-            b.target = self; b.action = #selector(toggle)
+            b.target = self; b.action = #selector(clicked)
+            b.sendAction(on: [.leftMouseDown, .leftMouseUp, .rightMouseUp])
         }
     }
 
-    @objc func toggle() {
+    private var controlAtDown = false
+    private var showingMenu = false
+
+    /// Left click toggles the panel; right click and control-click show the gear menu's items as a menu.
+    /// Control is read when the button goes down, so letting go of it first still counts. The event must be a
+    /// fresh mouse event: an Accessibility press has none (or a stale one) and just toggles the panel.
+    @objc func clicked() {
+        guard let e = NSApp.currentEvent, ProcessInfo.processInfo.systemUptime - e.timestamp < 1 else { toggle(); return }
+        switch e.type {
+        case .leftMouseDown: controlAtDown = e.modifierFlags.contains(.control)
+        case .rightMouseUp: showMenu()
+        case .leftMouseUp:
+            let control = controlAtDown || e.modifierFlags.contains(.control)
+            controlAtDown = false
+            if control { showMenu() } else { toggle() }
+        default: toggle()
+        }
+    }
+
+    func showMenu() {
+        guard !showingMenu, let b = item.button else { return }
+        showingMenu = true; defer { showingMenu = false }
+        close()
+        item.menu = GearMenu.nsMenu(model)
+        b.performClick(nil)   // pops the menu under the icon and returns when it closes
+        item.menu = nil       // so the next left click opens the panel again
+    }
+
+    func toggle() {
         if panel.isVisible { close(); return }
         if Date().timeIntervalSince(closedAt) < 0.3 { return }   // this click just closed it
         show()

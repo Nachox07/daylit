@@ -26,6 +26,15 @@ import DaylitCore
             if sync { d.syncOffsets = SyncOffsets(levels: mons.map { (key: $0.uuid, level: Int($0.level)) }) }
             return d
         }
+        // Made-up displays for the Resolution pane: one with sharp modes, one without.
+        func dm(_ w: Int, _ h: Int, hi: Bool = false, _ hz: Double = 60) -> DisplayMode {
+            DisplayMode(id: Int32(w + h), width: w, height: h, pixelWidth: hi ? w * 2 : w, pixelHeight: hi ? h * 2 : h, refresh: hz)
+        }
+        let lgModes = [dm(3840, 2160, 60), dm(2560, 1440, 60), dm(1920, 1080, 60), dm(1920, 1080, 30),
+                       dm(1920, 1080, hi: true, 60), dm(1600, 900, hi: true, 60), dm(1280, 720, hi: true, 60)]
+        let dellModes = [dm(2560, 1440, 75), dm(2560, 1440, 60), dm(1920, 1080, 75), dm(1920, 1080, 60), dm(1600, 900, 60)]
+        let screenEntries = [ScreenModes.Entry(id: "uuid-1", displayID: 1, name: "LG 27UP850", modes: lgModes, current: dm(1920, 1080, hi: true, 60)),
+                             ScreenModes.Entry(id: "uuid-2", displayID: 2, name: "Dell U2723QE", modes: dellModes, current: dm(2560, 1440, 75))]
         let two = [mon(1, "LG 27UP850", 72), mon(2, "Dell U2723QE", 48)]
         let three = two + [mon(3, "LG 27UK850", 60)]
         let settingsMons = [mon(1, "LG 27UP850", 72), mon(2, "Dell U2723QE", 48, control: .ddc)]   // the Dell over DDC: its contrast box shows
@@ -83,6 +92,8 @@ import DaylitCore
             ("settings-automatic", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .automatic))),
             ("settings-homeassistant", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .homeAssistant))),
             ("settings-appearance", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .appearance))),
+            ("settings-resolution", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), screens: ScreenModes(preview: screenEntries), locator: Locator(), initialPane: .resolution))),
+            ("settings-resolution-keep", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), screens: ScreenModes(preview: screenEntries, waiting: "uuid-1"), locator: Locator(), initialPane: .resolution))),
             ("settings-app", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .app))),
         ] + chartScenes()
     }
