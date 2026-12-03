@@ -28,6 +28,7 @@ import DaylitCore
     @Published var message: String?
     private var timer: Timer?
     private var observer: NSObjectProtocol?
+    private var rollingBack = false
     /// Snapshots and tests: made-up displays, and nothing is ever applied.
     private let preview: Bool
 
@@ -131,6 +132,10 @@ import DaylitCore
     /// only: a rejected trial must not change what is saved. A rollback that macOS does not take stays
     /// queued and is tried again every second and at every screen change.
     private func rollBack() {
+        // Applying a mode can run the run loop, so the screen-change observer may call this again before the
+        // first pass has marked its rollback done: one pass at a time, or the revert runs and logs twice.
+        guard !rollingBack else { return }
+        rollingBack = true; defer { rollingBack = false }
         let present = preview ? Set(entries.map(\.id)) : Set(live().keys)
         for u in trials.dropAbsent(present: present) { Log.write("screen: \(u) is gone; its pending rollback is dropped (the change was for Daylit only)") }
         for r in trials.due(present: present) {
