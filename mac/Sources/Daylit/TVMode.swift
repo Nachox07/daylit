@@ -226,7 +226,14 @@ import VirtualDisplay
     private func configure(_ vid: CGDirectDisplayID) -> Bool {
         var cfg: CGDisplayConfigRef?
         guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { return false }
-        var ok = CGConfigureDisplayOrigin(cfg, vid, 0, 0) == .success
+        // The screen comes up in a smaller mode (see VirtualDisplay.m); switch it to the TV mode here.
+        let opts = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
+        let modes = (CGDisplayCopyAllDisplayModes(vid, opts) as? [CGDisplayMode]) ?? []
+        let want = TV.Mode.tv
+        guard let mode = modes.first(where: { TV.modeIsRight(width: $0.width, height: $0.height, pixelWidth: $0.pixelWidth, pixelHeight: $0.pixelHeight, refresh: $0.refreshRate, want: want) })
+        else { CGCancelDisplayConfiguration(cfg); Log.write("tv: no \(want.width)x\(want.height) HiDPI mode among \(modes.count)"); return false }
+        var ok = CGConfigureDisplayWithDisplayMode(cfg, vid, mode, nil) == .success
+            && CGConfigureDisplayOrigin(cfg, vid, 0, 0) == .success
         for p in TV.mirrorTargets(active: activeDisplays(), virtual: vid) where ok {
             ok = CGConfigureDisplayMirrorOfDisplay(cfg, p, vid) == .success
         }

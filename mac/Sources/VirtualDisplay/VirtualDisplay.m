@@ -50,7 +50,12 @@
     if (!v || v.displayID == kCGNullDirectDisplay) return nil;
     CGVirtualDisplaySettings *s = [[NSClassFromString(@"CGVirtualDisplaySettings") alloc] init];
     s.hiDPI = hiDPI ? 1 : 0;
-    s.modes = @[[[NSClassFromString(@"CGVirtualDisplayMode") alloc] initWithWidth:width height:height refreshRate:refreshRate]];
+    // The first mode in the list decides whether macOS brings the screen online: measured on macOS 27,
+    // a list that starts with the full-size HiDPI mode leaves it created but offline, never added to the
+    // arrangement. Starting with a smaller mode brings it online; the app then switches to the wanted mode.
+    Class mode = NSClassFromString(@"CGVirtualDisplayMode");
+    s.modes = @[[[mode alloc] initWithWidth:width * 2 / 3 height:height * 2 / 3 refreshRate:refreshRate],
+                [[mode alloc] initWithWidth:width height:height refreshRate:refreshRate]];
     if (![v applySettings:s]) return nil;
     _display = v;
     return self;
