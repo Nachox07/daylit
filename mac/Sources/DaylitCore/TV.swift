@@ -22,6 +22,90 @@ public enum TV {
         public static let tv = Mode(width: 1920, height: 1080, refresh: 60, hiDPI: true)
     }
 
+    /// What the user can change, from config.json's optional "tv" block (macOS only). Every key is optional;
+    /// a missing one keeps the value TV mode has always used. Numbers are read as Doubles so that a
+    /// fractional width is reported as a problem instead of failing the whole file.
+    public struct Config: Equatable, Decodable, Sendable {
+        public var width: Double?       // points, whole, 640–3840 (default 1920)
+        public var height: Double?      // points, whole, 480–2160 (default 1080)
+        public var refresh: Double?     // Hz, 24–240 (default 60)
+        public var hiDPI: Bool?         // twice the pixels (default true)
+        public var dim: Double?         // level the monitors get while TV mode is on, 0–100 (default 0)
+        public var grace: Double?       // seconds with no streaming client before TV mode ends, 10–3600 (default 90)
+        public init(width: Double? = nil, height: Double? = nil, refresh: Double? = nil, hiDPI: Bool? = nil, dim: Double? = nil, grace: Double? = nil) {
+            self.width = width; self.height = height; self.refresh = refresh; self.hiDPI = hiDPI; self.dim = dim; self.grace = grace
+        }
+    }
+
+    /// The values in use for one run of TV mode: the config's, with a default for every key that is missing or out of range.
+    public struct Settings: Equatable, Sendable {
+        public var mode: Mode
+        public var dim: Int
+        public var grace: TimeInterval
+        public static let standard = Settings(mode: .tv, dim: 0, grace: 90)
+    }
+
+    /// The largest screen in pixels (8K): a bigger one is refused before macOS is asked for it.
+    public static let maxPixelsWide = 7680, maxPixelsHigh = 4320
+
+    /// Why `value` is not allowed for `key` ("width", "height", "refresh", "dim", "grace"), or nil. The text names the key
+    /// like the rest of the config checks do.
+    public static func problem(_ key: String, _ value: Double) -> String? {
+        func whole(_ lo: Int, _ hi: Int, _ unit: String) -> String? {
+            value.isFinite && value == value.rounded() && value >= Double(lo) && value <= Double(hi) ? nil
+                : "config.json: tv.\(key) must be a whole number \(lo)–\(hi)\(unit)"
+        }
+        func range(_ lo: Double, _ hi: Double, _ unit: String) -> String? {
+            value.isFinite && value >= lo && value <= hi ? nil : "config.json: tv.\(key) must be \(Int(lo))–\(Int(hi))\(unit)"
+        }
+        switch key {
+        case "width": return whole(640, 3840, " points")
+        case "height": return whole(480, 2160, " points")
+        case "refresh": return range(24, 240, " Hz")
+        case "dim": return range(0, 100, " (a brightness level)")
+        case "grace": return range(10, 3600, " seconds")
+        default: return nil
+        }
+    }
+
+    /// The settings to use and every problem found. A key with a problem falls back to its own default; the others stay.
+    public static func settings(_ c: Config?) -> (settings: Settings, problems: [String]) {
+        var s = Settings.standard
+        var problems: [String] = []
+        func pick(_ key: String, _ v: Double?) -> Double? {
+            guard let v else { return nil }
+            if let p = problem(key, v) { problems.append(p); return nil }
+            return v
+        }
+        let w = pick("width", c?.width), h = pick("height", c?.height)
+        let refresh = pick("refresh", c?.refresh), dim = pick("dim", c?.dim), grace = pick("grace", c?.grace)
+        s.mode = Mode(width: w.map { Int($0) } ?? s.mode.width, height: h.map { Int($0) } ?? s.mode.height,
+                      refresh: refresh ?? s.mode.refresh, hiDPI: c?.hiDPI ?? s.mode.hiDPI)
+        // The pixels must fit what macOS can drive: the width and height bounds already stay within it with
+        // doubled pixels, so this only guards a later change of those bounds.
+        let scale = s.mode.hiDPI ? 2 : 1
+        if s.mode.width * scale > maxPixelsWide || s.mode.height * scale > maxPixelsHigh {
+            problems.append("config.json: tv.width and tv.height give more than \(maxPixelsWide)x\(maxPixelsHigh) pixels")
+            s.mode = Mode(width: Mode.tv.width, height: Mode.tv.height, refresh: s.mode.refresh, hiDPI: s.mode.hiDPI)
+        }
+        if let dim { s.dim = Int(dim.rounded()) }
+        if let grace { s.grace = grace }
+        return (s, problems)
+    }
+
+    /// One key's change from the settings window: keep the file's value, remove the key (the default), or write a value.
+    public enum Change<T: Equatable & Sendable>: Equatable, Sendable { case keep, remove, set(T) }
+
+    /// What the settings window changes in the "tv" block. Keys it leaves at `keep`, and keys it does not know, stay as they are.
+    public struct Edit: Equatable, Sendable {
+        public var width: Change<Double> = .keep, height: Change<Double> = .keep, refresh: Change<Double> = .keep
+        public var dim: Change<Double> = .keep, grace: Change<Double> = .keep
+        public var hiDPI: Change<Bool> = .keep
+        public init() {}
+        var numbers: [(String, Change<Double>)] { [("width", width), ("height", height), ("refresh", refresh), ("dim", dim), ("grace", grace)] }
+        public var changesAnything: Bool { numbers.contains { $0.1 != .keep } || hiDPI != .keep }
+    }
+
     /// The name shown in System Settings and in the streaming host's log.
     public static let screenName = "Daylit TV"
     /// `--tv on` must answer within this: a prep command that hangs delays the stream.
@@ -65,7 +149,7 @@ public enum TV {
     /// A client that leaves without quitting the app keeps the host's session, and the host runs no "undo"
     /// command, so the TV screen would stay up all night. While TV mode is on, the host's log is read for
     /// connects and disconnects; with no client for this long, TV mode ends. Long enough for a reconnect.
-    public static let grace: TimeInterval = 90
+    public static let grace: TimeInterval = 90   // the default; the config's tv.grace replaces it
 
     public enum Client: Equatable, Sendable {
         case connected, disconnected

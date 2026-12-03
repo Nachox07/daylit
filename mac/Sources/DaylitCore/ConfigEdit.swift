@@ -88,6 +88,8 @@ public struct SettingsEdit: Equatable {
     public var tuning: [String: Double] = [:]
     /// tuning.theme.room; nil or true removes the key (true is the default).
     public var themeRoom: Bool? = nil
+    /// The window shows the TV mode section (macOS): nil leaves the "tv" block as it is.
+    public var tv: TV.Edit? = nil
     public init(source: String, latitude: Double? = nil, longitude: Double? = nil, monitors: [Monitor] = [],
                 haURL: String = "", autoSwitch: String = "", sun: String = "", cover: String = "", lights: String = "") {
         self.source = source; self.latitude = latitude; self.longitude = longitude; self.monitors = monitors
@@ -161,10 +163,37 @@ public enum ConfigPatch {
         tune["theme"] = theme.isEmpty ? nil : theme
         root["tuning"] = tune.isEmpty ? nil : tune
 
+        if let t = e.tv, t.changesAnything { try applyTV(t, to: &root) }
+
         let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         let c = try JSONDecoder().decode(Config.self, from: out)
         if let err = c.validate() { throw ConfigEditError.invalid(err) }
         return out
+    }
+
+    /// The "tv" block with the window's changes: only the keys it changed, written as typed; unknown keys and
+    /// untouched values (a refresh of 59.94 stays 59.94) are kept. A value out of range is refused.
+    static func applyTV(_ t: TV.Edit, to root: inout [String: Any]) throws {
+        var tv: [String: Any] = [:]
+        if let raw = root["tv"], !(raw is NSNull) {
+            guard let d = raw as? [String: Any] else { throw ConfigEditError.invalid("tv must be an object; fix it with Open Config File") }
+            tv = asTyped(d) as? [String: Any] ?? d
+        }
+        for (key, change) in t.numbers {
+            switch change {
+            case .keep: break
+            case .remove: tv[key] = nil
+            case .set(let v):
+                if let p = TV.problem(key, v) { throw ConfigEditError.invalid(p) }
+                tv[key] = number(v)
+            }
+        }
+        switch t.hiDPI {
+        case .keep: break
+        case .remove: tv["hiDPI"] = nil
+        case .set(let v): tv["hiDPI"] = v
+        }
+        root["tv"] = tv.isEmpty ? nil : tv
     }
 
     /// Two decimals, written as typed: a Double would serialize 51.48 as 51.479999999999997. A half rounds away

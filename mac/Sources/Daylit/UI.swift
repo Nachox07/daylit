@@ -79,6 +79,7 @@ struct Panel: View {
         Menu {
             Button("Settings…") { SettingsWindow.show(m) }
             if m.tvOn { Button("Turn Off TV Mode") { TVMode.shared.stop("turned off from the menu") } }
+            else { Button("Turn On TV Mode") { TVMode.shared.turnOnFromMenu() } }
             Divider()
             Button(m.dark ? "Switch to Light Mode" : "Switch to Dark Mode") { m.toggleDark() }
             Toggle("Light or Dark Mode from Daylight", isOn: Binding(get: { m.lookOn }, set: { m.setLook($0) }))

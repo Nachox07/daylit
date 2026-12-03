@@ -40,6 +40,8 @@ import VirtualDisplay
     /// comes back on its own when the session starts again.
     private var resumable = false
     private var watchedPid: Int32?
+    /// The config's values for this run, read when TV mode turns on: a reload while it is on applies at the next `on`.
+    private var settings = TV.Settings.standard
 
     var isOn: Bool { screen != nil }
     var displayID: CGDirectDisplayID? { screen?.displayID }
@@ -74,6 +76,21 @@ import VirtualDisplay
         DistributedNotificationCenter.default().postNotificationName(Notification.Name(TV.answerName), object: nil, userInfo: a.userInfo, deliverImmediately: true)
     }
 
+    /// The gear menu's *Turn On TV Mode*: no watched program, so it ends only from the menu, `--tv off` or the
+    /// screen going away. A failure is shown, since nobody is reading a command's exit code.
+    func turnOnFromMenu() {
+        guard !starting, !isOn else { return }
+        starting = true; cancelStart = nil
+        Task { @MainActor in
+            let problem = await on(watch: nil)
+            starting = false
+            guard let problem else { return }
+            let a = NSAlert()
+            a.messageText = "TV mode did not start"; a.informativeText = problem
+            a.runModal()
+        }
+    }
+
     /// Ends TV mode: asked, the menu, the watched program exiting, the screen going away.
     func stop(_ why: String) {
         if starting { cancelStart = cancelStart ?? why; return }
@@ -93,7 +110,7 @@ import VirtualDisplay
         undo(keepFollowing: true)
         resumable = keep != nil && hostLog != nil
         if !resumable { stopFollowing() }
-        Log.write("tv: off (no client for \(Int(TV.grace)) s)" + (resumable ? "; back on if the session resumes" : ""))
+        Log.write("tv: off (no client for \(Int(settings.grace)) s)" + (resumable ? "; back on if the session resumes" : ""))
     }
 
     private func resume() {
@@ -121,12 +138,15 @@ import VirtualDisplay
         resumable = false   // started again (asked or resuming): the log is followed for disconnects from here
         guard DLVirtualScreen.available() else { return "this macOS has no virtual screen support" }
         if let pid, !setWatch(pid) { return "the program that asked (pid \(pid)) has already exited" }
+        let (chosen, problems) = TV.settings(model?.config.tv)
+        settings = chosen
+        for p in problems { Log.write("tv: \(p); using its default") }
         active = true
         before = Dictionary(uniqueKeysWithValues: activeDisplays().map { ($0, Place(origin: CGDisplayBounds($0).origin, mirrorOf: CGDisplayMirrorsDisplay($0))) })
         // Dim first: once mirrored, the monitors are no longer screens of their own.
-        await model?.tvStart()
+        await model?.tvStart(level: settings.dim)
         if let c = cancelStart { return fail(c) }
-        let want = TV.Mode.tv
+        let want = settings.mode
         guard let s = DLVirtualScreen(name: TV.screenName, width: UInt32(want.width), height: UInt32(want.height),
                                       refreshRate: want.refresh, hiDPI: want.hiDPI) else { return fail("macOS did not create the virtual screen") }
         screen = s
@@ -140,7 +160,7 @@ import VirtualDisplay
         guard configure(vid) else { return fail("macOS refused to make the virtual screen main") }
         let right = await waitFor(seconds: 3) { CGDisplayIsMain(vid) != 0 && Self.modeIsRight(vid, want) }
         if let c = cancelStart { return fail(c) }
-        guard right else { return fail("the virtual screen is not main at \(want.width)x\(want.height) HiDPI: \(Self.describe(vid))") }
+        guard right else { return fail("the virtual screen is not main at \(want.width)x\(want.height)\(want.hiDPI ? " HiDPI" : ""): \(Self.describe(vid))") }
         Log.write("tv: on — \(TV.screenName) \(Self.describe(vid)), mirrored: \(mirrored) screen(s)" + (pid.map { ", until pid \($0) exits" } ?? ""))
         if let pid { watchHostLog(pid) }
         return nil
@@ -233,7 +253,7 @@ import VirtualDisplay
         src.setCancelHandler { close(ev) }
         src.resume()
         hostLog = src; hostLogRead = read; hostLogRest = []
-        Log.write("tv: following \((path as NSString).lastPathComponent) for client disconnects (\(Int(TV.grace)) s grace)")
+        Log.write("tv: following \((path as NSString).lastPathComponent) for client disconnects (\(Int(settings.grace)) s grace)")
     }
 
     private func readHostLog() {
@@ -262,7 +282,7 @@ import VirtualDisplay
     private func startGrace() {
         guard grace == nil else { return }
         let g = DispatchSource.makeTimerSource(queue: .main)
-        g.schedule(deadline: .now() + TV.grace)
+        g.schedule(deadline: .now() + settings.grace)
         g.setEventHandler { MainActor.assumeIsolated { TVMode.shared.grace = nil; TVMode.shared.endForNoClient() } }
         g.resume()
         grace = g
@@ -278,12 +298,12 @@ import VirtualDisplay
     private func configure(_ vid: CGDirectDisplayID) -> Bool {
         var cfg: CGDisplayConfigRef?
         guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { return false }
-        // The screen comes up in a smaller mode (see VirtualDisplay.m); switch it to the TV mode here.
+        // The screen comes up in a smaller mode (see VirtualDisplay.m); switch it to the wanted mode here.
         let opts = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
         let modes = (CGDisplayCopyAllDisplayModes(vid, opts) as? [CGDisplayMode]) ?? []
-        let want = TV.Mode.tv
+        let want = settings.mode
         guard let mode = modes.first(where: { TV.modeIsRight(width: $0.width, height: $0.height, pixelWidth: $0.pixelWidth, pixelHeight: $0.pixelHeight, refresh: $0.refreshRate, want: want) })
-        else { CGCancelDisplayConfiguration(cfg); Log.write("tv: no \(want.width)x\(want.height) HiDPI mode among \(modes.count)"); return false }
+        else { CGCancelDisplayConfiguration(cfg); Log.write("tv: no \(want.width)x\(want.height)\(want.hiDPI ? " HiDPI" : "") mode among \(modes.count)"); return false }
         var ok = CGConfigureDisplayWithDisplayMode(cfg, vid, mode, nil) == .success
             && CGConfigureDisplayOrigin(cfg, vid, 0, 0) == .success
         let targets = TV.mirrorTargets(active: activeDisplays(), virtual: vid)

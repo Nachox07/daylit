@@ -117,6 +117,17 @@ Windows has nothing to do: streaming hosts there ship their own virtual display.
 
 ## Out of scope
 
-Other resolutions or refresh rates, HDR, a config key or Settings toggle, Windows, switching the
+HDR, Windows (other resolutions, refresh rates, the dim level and the grace time became config keys in
+the follow-up: see "Settings" below), switching the
 physical monitor fully off (needs a second undocumented call and can leave no picture if restoring
 fails).
+
+## Settings (follow-up)
+
+The values above are the defaults of an optional `tv` block in `config.json` (macOS only): `width`, `height`
+(points, 640–3840 by 480–2160), `refresh` (24–240 Hz), `hiDPI` (default true), `dim` (0–100, the level the
+monitors get, default 0) and `grace` (10–3600 s, default 90). The checks are pure code in `TV.swift`; a key
+out of range is reported by `--check-config` and falls back to its own default. The values are read when TV mode
+turns on, so a reload applies at the next `on`. The virtual screen's mode list is still `[2/3 size, full size]`
+for any size, and the app switches to the wanted mode afterwards. The gear menu item toggles
+(*Turn On TV Mode* starts it with no watched process); Settings → App has a *TV mode* section.
