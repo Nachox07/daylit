@@ -71,11 +71,15 @@ static class Native {
     /// The most Daylit asks above the slider's top (raw units; 1000 = 80 nits).
     public const int MaxExtraRaw = 20000;
     // SDR content brightness: level 1000..6000 (80..480 nits) = Settings slider 0..100.
-    public static int? GetSdr(Display d) {
+    public static int? GetSdr(Display d) => GetSdrRaw(d) is uint raw ? LevelOf(raw) : null;
+    /// The raw SDR white level, as Windows reports it (above PlainTopRaw only while a boost is in force).
+    public static uint? GetSdrRaw(Display d) {
         var w = new WhiteGet { H = H<WhiteGet>(GET_SDR_WHITE, d.Adapter, d.TargetId) };
-        if (Get(ref w) != 0 || w.Level < 1000) return null;
-        return Math.Min(100, (int)Math.Round((w.Level - 1000) / 50.0, MidpointRounding.AwayFromZero));   // a boosted level reads as the top
+        return Get(ref w) == 0 && w.Level >= 1000 ? w.Level : null;
     }
+    /// The raw level of the slider's top (100), and the position a raw level shows on the slider: a boosted level reads as the top.
+    public const int PlainTopRaw = 6000;
+    public static int LevelOf(uint raw) => Math.Min(100, (int)Math.Round((raw - 1000) / 50.0, MidpointRounding.AwayFromZero));
     /// True when Windows accepted the change. `extraRaw` (HdrBoost.ExtraRaw) goes above the slider's top, 1000 per 80 nits.
     public static bool SetSdr(Display d, int v, int extraRaw = 0) {
         int level = 1000 + Math.Clamp(v, 0, 100) * 50 + (v >= 100 ? Math.Clamp(extraRaw, 0, MaxExtraRaw) : 0);
@@ -279,37 +283,68 @@ static class Gamma {
 static class BoostRecord {
     static readonly object gate = new();
     static readonly Dictionary<string, Display> active = new();   // by Display.Key: what to write the plain level to
+    static readonly HashSet<string> pending = new();              // boosted monitors that are not here (unplugged, or HDR off): put right when they return
+    static bool closed;                                           // RestoreAll ran: nothing is boosted any more
     static readonly string File_ = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Daylit", "hdrboost.json");
 
-    public static bool Has(string key) { lock (gate) return active.ContainsKey(key); }
-    public static void Mark(Display d) { lock (gate) { bool added = active.TryAdd(d.Key, d); active[d.Key] = d; if (added) Persist(); } }
-    public static void Clear(string key) { lock (gate) if (active.Remove(key)) Persist(); }
+    public static bool Has(string key) { lock (gate) return active.ContainsKey(key) || pending.Contains(key); }
+    /// Notes a boost that is in force (not after RestoreAll).
+    public static void Note(Display d) { lock (gate) { if (closed) return; bool added = active.TryAdd(d.Key, d) && !pending.Contains(d.Key); active[d.Key] = d; if (added) Persist(); } }
+    public static void Clear(string key) { lock (gate) if (active.Remove(key) | pending.Remove(key)) Persist(); }
+    /// Boosts: true when Windows took it, false when it refused, null when the app is quitting. The record is written before the level.
+    public static bool? TryBoost(Display d, int v, int extra) {
+        lock (gate) {
+            if (closed) return null;
+            Note(d);
+            return Native.SetSdr(d, v, extra);
+        }
+    }
+    /// A monitor that left while boosted: its record stays, until the plain level is written on its return.
+    public static void Unplugged(string key) {
+        lock (gate) { if (active.Remove(key)) pending.Add(key); }
+    }
+    /// A monitor is back (or HDR came on): a boost recorded for it goes back to the plain level. Kept while HDR is off.
+    public static void RetryPending(IEnumerable<Display> found) {
+        lock (gate) {
+            bool changed = false;
+            foreach (var d in found.Where(d => d.Hdr && pending.Contains(d.Key)).ToList()) {
+                if (!Native.SetSdr(d, 100)) continue;
+                pending.Remove(d.Key); changed = true;
+                Log.Write($"hdr boost: {d.Friendly} is back; plain level restored after an earlier boost");
+            }
+            if (changed) Persist();
+        }
+    }
 
     /// Every boosted monitor back to the plain level: quit, crash and every other way out.
     public static void RestoreAll() {
         lock (gate) {
+            closed = true;
             foreach (var (key, d) in active.ToList()) if (Native.SetSdr(d, 100)) active.Remove(key);
             Persist();
         }
     }
 
     /// At start: a record left by a Daylit that did not exit cleanly means a monitor may still be boosted. The plain level goes first,
-    /// before anything else is decided; the record is dropped after one try (a display that is gone or refuses cannot be helped later).
+    /// before anything else is decided. A monitor that is absent, or has HDR off, keeps its record and is put right when it returns
+    /// (RetryPending); a refusal on a present HDR display keeps it too.
     public static void RecoverAfterCrash() {
         try {
             if (!File.Exists(File_)) return;
-            var keys = System.Text.Json.JsonSerializer.Deserialize<List<string>>(File.ReadAllText(File_)) ?? new();
-            foreach (var d in Native.ActiveDisplays().Where(d => keys.Contains(d.Key)))
-                Log.Write($"hdr boost: {d.Friendly} was left boosted by an earlier run; plain level {(Native.SetSdr(d, 100) ? "restored" : "refused")}");
+            lock (gate) {
+                foreach (var k in System.Text.Json.JsonSerializer.Deserialize<List<string>>(File.ReadAllText(File_)) ?? new()) pending.Add(k);
+                Persist();
+            }
+            RetryPending(Native.ActiveDisplays());
         } catch { }
-        try { File.Delete(File_); } catch { }
     }
 
     static void Persist() {
         try {
-            if (active.Count == 0) { File.Delete(File_); return; }
+            var keys = active.Keys.Concat(pending).Distinct().ToList();
+            if (keys.Count == 0) { File.Delete(File_); return; }
             Directory.CreateDirectory(Path.GetDirectoryName(File_)!);
-            File.WriteAllText(File_, System.Text.Json.JsonSerializer.Serialize(active.Keys.ToList()));
+            File.WriteAllText(File_, System.Text.Json.JsonSerializer.Serialize(keys));
         } catch { }   // the boost still works; only the crash recovery is lost
     }
 }
@@ -372,7 +407,15 @@ sealed class Mon {
     }
 
     /// The monitor's level as a position on its scale: DDC or SDR white level, with the picture factor in force.
-    public int? Read() => D.Hdr ? Native.GetSdr(D) : Ddc.Get(D.Gdi) is int h ? DimBelow.Scale(h, Gamma.Applied(D.Gdi), Dim) : null;
+    public int? Read() {
+        if (!D.Hdr) return Ddc.Get(D.Gdi) is int h ? DimBelow.Scale(h, Gamma.Applied(D.Gdi), Dim) : null;
+        if (Native.GetSdrRaw(D) is not uint raw) return null;
+        // What Windows really holds decides: above the slider's top is a boost (kept on record so it can be undone, and ended
+        // by the tick when none is wanted); at or below it there is none, whatever was thought.
+        BoostRaw = (int)Math.Max(0, (long)raw - Native.PlainTopRaw);
+        if (BoostRaw > 0) BoostRecord.Note(D); else BoostRecord.Clear(Key);
+        return Native.LevelOf(raw);
+    }
     /// An automatic level; false when the monitor did not take it. `extraRaw` (HdrBoost.ExtraRaw) is the HDR boost above
     /// the slider's top: only a level of 100 takes it. A refused boost is replaced by the plain level and not tried again
     /// for this monitor until a display change or a config reload.
@@ -384,14 +427,19 @@ sealed class Mon {
         }
         int extra = v >= 100 && !BoostRefused ? Math.Clamp(extraRaw, 0, Native.MaxExtraRaw) : 0;
         if (extra > 0) {
-            BoostRecord.Mark(D);   // before the write: a crash after it can still be undone at the next start
-            if (Native.SetSdr(D, v, extra)) {
-                if (extra != BoostRaw) Log.Write($"hdr boost: {Label} asks for +{extra / 1000.0 * 80:0} nits above the slider's top (SDR white level {1000 + 100 * 50 + extra})");
-                BoostRaw = extra;
-                return true;
+            // Marked before the write, under the same lock as quit's restore: a crash after it can be undone at the next
+            // start, and nothing is boosted once the app is quitting.
+            switch (BoostRecord.TryBoost(D, v, extra)) {
+                case true:
+                    if (extra != BoostRaw) Log.Write($"hdr boost: {Label} asks for +{extra / 1000.0 * 80:0} nits above the slider's top (SDR white level {Native.PlainTopRaw + extra})");
+                    BoostRaw = extra;
+                    return true;
+                case null: return false;   // quitting
+                default:
+                    BoostRefused = true;
+                    Log.Write($"hdr boost: Windows refused SDR white level {Native.PlainTopRaw + extra} for {Label}; keeping the slider's top and not trying the boost again until a display change or reload");
+                    break;
             }
-            BoostRefused = true;
-            Log.Write($"hdr boost: Windows refused SDR white level {1000 + 100 * 50 + extra} for {Label}; keeping the slider's top and not trying the boost again until a display change or reload");
         }
         bool ok = Native.SetSdr(D, v);
         if (ok) {
@@ -403,6 +451,7 @@ sealed class Mon {
     /// The HDR boost Daylit last put above the slider's top (HdrBoost.ExtraRaw units); 0 = none.
     public int BoostRaw;
     public bool BoostRefused;          // Windows refused a boosted level: no more boost for this monitor until ResetBoost
+    public bool BoostHeldFirst = true; // a new monitor object (start, replug): a level set by hand before cannot be told apart, so no boost until the target changes
     public bool HandSet;               // moved with the slider, keys or a link since the last tick (the tick turns it into BoostHeldAt)
     public int? BoostHeldAt;           // a hand-set level: no boost until the automatic target is no longer this one (HdrBoost.StillHeld)
     double? peak; bool peakFailed;
@@ -423,7 +472,7 @@ sealed class Mon {
         if (BoostRaw == 0 && !BoostRecord.Has(Key)) return;
         bool ok = Native.SetSdr(D, 100);
         BoostRaw = 0;
-        if (ok || !D.Hdr) BoostRecord.Clear(Key);
+        if (ok) BoostRecord.Clear(Key); else BoostRecord.Unplugged(Key);   // refused (or HDR off): kept, and put right when it can be
     }
     /// `v` is a position on the scale: the hardware level over DDC, plus a picture factor below the hardware's lowest.
     /// Darker: the picture first, then the hardware; brighter: the other way round. A refused picture step is a failed

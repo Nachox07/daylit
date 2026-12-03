@@ -169,7 +169,7 @@ sealed partial class Controller {
             m.Spec = Mon.Match(m.D, Cfg.Monitors); m.LastSet = m.LastTarget = m.Published = null; m.ContrastSet = null;
             // The scale means something else with another dimBelow; the old picture factor goes with it (the next write sets the right one).
             Gamma.Restore(m.D.Gdi);
-            m.RestoreBoost(); m.ResetBoost(); m.BoostHeldAt = null;   // any reload: the plain level first; the tick boosts again if the new config still wants it
+            m.RestoreBoost(); m.ResetBoost();   // any reload (a level held by hand stays held): the plain level first; the tick boosts again if the new config still wants it
             var after = m.Spec?.HomeAssistant;
             // Another "set" helper, or another Home Assistant: its current value is not a command (HaCacheRule).
             if (HaCacheRule.Stale(was?.Url, now?.Url, before?.Set, after?.Set)) { m.RemoteSeen = null; m.RemoteValue = null; }
@@ -472,6 +472,7 @@ sealed partial class Controller {
 
     void RefreshDisplays(List<Display> found) {
         var ext = found.Where(d => !d.Internal).ToList();
+        BoostRecord.RetryPending(ext);
         var next = ext.Select(d => {
             var m = Mons.FirstOrDefault(x => x.Key == d.Key);
             if (m == null) {
@@ -498,7 +499,7 @@ sealed partial class Controller {
         }).ToList();
         bool changed = next.Count != Mons.Count || next.Where((m, i) => !ReferenceEquals(m, Mons[i])).Any();
         if (changed) foreach (var m in next) m.ResetBoost();   // a display change: ask again what was refused or unknown
-        foreach (var gone in Mons.Where(m => !next.Contains(m))) { Gamma.Restore(gone.D.Gdi); BoostRecord.Clear(gone.Key); }   // an unplugged monitor's ramp must not stay for the next one on that name
+        foreach (var gone in Mons.Where(m => !next.Contains(m))) { Gamma.Restore(gone.D.Gdi); BoostRecord.Unplugged(gone.Key); }   // a boosted monitor that left keeps its record until it is put right on return   // an unplugged monitor's ramp must not stay for the next one on that name
         Mons = next;
         foreach (var k in recorder.Pending.Keys.Where(k => !next.Any(m => m.Key == k)).ToList()) recorder.Drop(k);   // an unplugged monitor's change did not hold
         if (changed) {
@@ -590,6 +591,10 @@ sealed partial class Controller {
     }
 
     /// The light scale for this tick (1: clear sky or no sensor). `fromHa`: `s` is a fresh Home Assistant answer.
+    /// Whether the boost wanted is not the one in force. Windows may snap a level a little, so a few raw units are the same boost.
+    static bool BoostDiffers(int ask, int inForce) => (ask == 0) != (inForce == 0) || Math.Abs(ask - inForce) > 50;
+    /// Ends every boost in force: for the early returns of a tick (battery pause, source off, waiting for Home Assistant).
+    static void EndBoosts(IEnumerable<Mon> ms) { foreach (var m in ms) if (m.D.Hdr && m.BoostRaw > 0) m.RestoreBoost(); }
     bool blindFresh;   // the blind's position came from Home Assistant this tick (HDR boost counts a stale one as unknown)
     Inputs ApplyLight(Inputs s, bool fromHa, out double light) {
         light = 1;
@@ -665,10 +670,10 @@ sealed partial class Controller {
         }
         Error = ConfigError;
 
-        if (Source == Source.Off) { Subtitle = ""; foreach (var m in mons) m.Manual = false; ClearLive(); return; }
+        if (Source == Source.Off) { Subtitle = ""; EndBoosts(mons); foreach (var m in mons) m.Manual = false; ClearLive(); return; }
         // Nothing to drive: no polling until a monitor appears (DisplaySettingsChanged ticks again).
         if (mons.Length == 0) { Subtitle = ""; ClearLive(); return; }
-        if (Paused) { Subtitle = "Paused on battery"; recorder.DropAll(); foreach (var m in mons) m.Manual = false; ClearLive(); return; }
+        if (Paused) { Subtitle = "Paused on battery"; EndBoosts(mons); recorder.DropAll(); foreach (var m in mons) m.Manual = false; ClearLive(); return; }
 
         Inputs? s; bool haDown = false;
         if (Source == Source.HomeAssistant) {
@@ -700,7 +705,7 @@ sealed partial class Controller {
             }
         } else s = SunInputs(mons);
         // On battery since the wait for Home Assistant began: nothing automatic from this answer.
-        if (Paused) { Subtitle = "Paused on battery"; recorder.DropAll(); foreach (var m in mons) m.Manual = false; ClearLive(); return; }
+        if (Paused) { Subtitle = "Paused on battery"; EndBoosts(mons); recorder.DropAll(); foreach (var m in mons) m.Manual = false; ClearLive(); return; }
         var downFor = haDownSince is { } since ? (int)(DateTime.UtcNow - since).TotalMinutes : 0;
         if (!haDown) { haDownSince = null; haLoggedAt = null; }
         if (!haDown && Source == Source.HomeAssistant && s != null) {
@@ -720,7 +725,7 @@ sealed partial class Controller {
         }
         if (!haDown && lastHaError != null) { Log.Write("home assistant: ok" + (downFor > 0 ? $" again after {downFor} min" : "")); lastHaError = null; }
         Error ??= push?.Problem;   // after the REST errors, like the Mac
-        if (s == null) { Subtitle = "Waiting for Home Assistant"; return; }
+        if (s == null) { Subtitle = "Waiting for Home Assistant"; EndBoosts(mons); return; }
 
         s = ApplyLight(s, !haDown && Source == Source.HomeAssistant, out double light);
         // A switch Home Assistant has no value for leaves Automatic as it was, as in an outage.
@@ -751,7 +756,7 @@ sealed partial class Controller {
             if (gen != generation) return;
             if (Paused) {
                 if (holdsChanged) Settings.Holds = holds;   // what the monitors before this one did is kept
-                Subtitle = "Paused on battery"; recorder.DropAll(); foreach (var pm in mons) pm.Manual = false; ClearLive(); return;
+                Subtitle = "Paused on battery"; EndBoosts(mons); recorder.DropAll(); foreach (var pm in mons) pm.Manual = false; ClearLive(); return;
             }
             var m = mons[i];
             m.Manual = false;
@@ -786,7 +791,7 @@ sealed partial class Controller {
             // HDR boost (Rules.cs HdrBoost): above the slider's top only in automatic mode, never on a hand-set level
             // (slider, keys or a Home Assistant "set" hold it until the automatic target changes), and never on a guess:
             // a blind or daylight sensor that is set up but has no fresh reading counts as 0.
-            if (m.HandSet || step.Remote != null) { m.BoostHeldAt = target; m.HandSet = false; }
+            if (m.HandSet || m.BoostHeldFirst || step.Remote != null) { m.BoostHeldAt = target; m.HandSet = false; m.BoostHeldFirst = false; }
             if (m.BoostHeldAt is int heldAt && !HdrBoost.StillHeld(heldAt, target)) m.BoostHeldAt = null;
             int boostAsk = 0;
             if (AutoOn && here && !step.Manual && !dragging && m.BoostHeldAt == null && m.Spec?.HdrBoost is > 0 && m.PeakNits() is double peakNits) {
@@ -794,7 +799,7 @@ sealed partial class Controller {
                 bool needBlind = Source == Source.HomeAssistant && !string.IsNullOrWhiteSpace(Cfg.HomeAssistant?.Cover);
                 bool needSky = Source == Source.HomeAssistant && Cfg.HomeAssistant?.Light is { } le && Config.IsEntityId(le) && Cfg.Location != null;
                 double strength = HdrBoost.Strength(s.Elev, ha && blindFresh ? s.Pos : null, needBlind, ha ? s.LightRatio : null, needSky);
-                boostAsk = HdrBoost.ExtraRaw(peakNits, m.Spec.HdrBoost, 100, Math.Round(strength * 10) / 10);
+                boostAsk = Math.Min(HdrBoost.ExtraRaw(peakNits, m.Spec.HdrBoost, 100, Math.Round(strength * 10) / 10), Native.MaxExtraRaw);   // the same ceiling Mon.Write applies
             }
             if (step.Write is int v) {
                 ok = await Task.Run(() => m.Write(v, boostAsk));
@@ -807,7 +812,7 @@ sealed partial class Controller {
                 // Reloaded during the write: Load already reset this monitor's hold, and the new config's tick
                 // decides again from the level it reads; publishing this old decision there would be wrong.
                 if (gen != generation) return;
-            } else if (m.D.Hdr && c >= 100 && boostAsk != m.BoostRaw && !dragging && (boostAsk == 0 && m.BoostRaw > 0 || here && !step.Manual)) {
+            } else if (m.D.Hdr && c >= 100 && BoostDiffers(boostAsk, m.BoostRaw) && !dragging && (boostAsk == 0 && m.BoostRaw > 0 || BoostDiffers(boostAsk, m.BoostRaw) && here && !step.Manual)) {
                 // The level stays at the top, but the boost above it changed, or has to go (hand-set level, Automatic off, boost disabled).
                 await Task.Run(() => m.Write(100, boostAsk));   // Mon.Write logs it and falls back to the plain level when the boost is refused
                 if (gen != generation) return;

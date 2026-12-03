@@ -345,11 +345,17 @@ reports. There is no box in Settings; it is a config key only.
   the automatic level has cleared. The reading never goes above 100.
 - **Refusal.** If Windows refuses a boosted level, Daylit writes the plain top level, logs it once and does not
   try the boost again for that monitor until a display change, an HDR toggle or a config reload.
-- **Put back.** The plain top level is written back on quit, on any config reload (the next tick boosts again if
-  the config still asks for it), when the boost is disabled, when Automatic goes off, on a hand change and when HDR
-  is switched off. While a boost is in force the monitor's device path is kept in
-  `%LOCALAPPDATA%\Daylit\hdrboost.json`, so a Daylit that was killed or crashed puts the plain level back at the
-  next start, before anything else is decided.
+- **After a start.** A level set by hand before Daylit started cannot be told from an automatic one, so a monitor
+  Daylit has just found gets no boost until its automatic target changes (a config reload does not reset a hold).
+- **Put back.** Daylit reads the raw SDR white level every tick. Above the slider's top (raw 6000) with no boost
+  wanted, it writes the plain top level; at or below it, there is no boost whatever was thought. The plain level
+  is also written on quit, on any config reload (the next tick boosts again if the config still asks for it), when
+  the boost is disabled, when Automatic goes off, on a hand change, when HDR is switched off, and before a tick
+  returns early (paused on battery, source off, waiting for Home Assistant). While a boost is in force the
+  monitor's device path is kept in `%LOCALAPPDATA%\Daylit\hdrboost.json`. A Daylit that was killed or crashed
+  puts the plain level back at the next start, before anything else is decided; a monitor that is unplugged or
+  has HDR off at that moment keeps its record and is put right when it returns with HDR on. Nothing is boosted
+  once quit has begun.
 - **Which display.** DXGI names an output by its GDI source, so a display that shares its source with another
   active one (clone mode) gets no boost. A failed peak lookup is tried again after a display change, an HDR
   toggle or a reload.
