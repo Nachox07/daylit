@@ -692,7 +692,7 @@ sealed class HotkeyWindow : WF.NativeWindow, IDisposable {
     /// The input hotkey: id 6. False if taken.
     public bool RegisterInput(Shortcut s) {
         UnregisterHotKey(Handle, 6);
-        return RegisterHotKey(Handle, 6, (uint)s.Mods, (uint)s.Vk);
+        return RegisterHotKey(Handle, 6, (uint)s.Mods | 0x4000 /* MOD_NOREPEAT */, (uint)s.Vk);
     }
     public void UnregisterInput() => UnregisterHotKey(Handle, 6);
     public void Unregister() { for (int i = 1; i <= 6; i++) UnregisterHotKey(Handle, i); }

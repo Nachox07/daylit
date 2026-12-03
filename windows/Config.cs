@@ -44,8 +44,9 @@ sealed class MonitorConfig {
     public double? Night { get; set; }
     public double? NightLights { get; set; }  // optional: after sunset with the room lights on (none: night + the lights boost)
     public double? Contrast { get; set; }     // fixed contrast 0–100 over DDC/CI (VCP 0x12), set at start and after a display change
+    [JsonIgnore] public int? SwitchToNumber => InputRule.Whole(SwitchTo);
     public InputConfig?[]? Inputs { get; set; }  // VCP 0x60 values and names (InputRule): names for the inputs the monitor lists; the only ones offered when it lists none
-    public int? SwitchTo { get; set; }        // the input the input hotkey sends this monitor to
+    public double? SwitchTo { get; set; }     // the input the input hotkey sends this monitor to
     public MonitorHa? HomeAssistant { get; set; }
 }
 

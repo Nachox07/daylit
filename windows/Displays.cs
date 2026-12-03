@@ -102,14 +102,28 @@ static class Ddc {
         var mi = new MonitorInfoEx { Size = Marshal.SizeOf<MonitorInfoEx>() };
         return GetMonitorInfoW(hMon, ref mi) ? mi.Device : null;
     }
+    /// The physical monitor behind a screen name, or the fallback. The caller holds `gate`.
+    static T OnPhysical<T>(string gdi, bool single, Func<IntPtr, T> f, T fallback) {
+        IntPtr hm = IntPtr.Zero;
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (h, _, _, _) => { if (DeviceOf(h) == gdi) hm = h; return true; }, IntPtr.Zero);
+        if (hm == IntPtr.Zero || !GetNumberOfPhysicalMonitorsFromHMONITOR(hm, out uint n) || n == 0 || (single && n != 1)) return fallback;
+        var a = new Physical[n];
+        if (!GetPhysicalMonitorsFromHMONITOR(hm, n, a)) return fallback;
+        try { return f(a[0].H); } finally { DestroyPhysicalMonitors(n, a); }
+    }
     static T With<T>(string gdi, Func<IntPtr, T> f, T fallback) {
+        lock (gate) return OnPhysical(gdi, false, f, fallback);
+    }
+    /// Runs `f` on the monitor with this device path, with the check and the operation inside one lock: the path is
+    /// looked up now (a screen name can move to another monitor when a dock reconnects), no other display (a laptop
+    /// panel too) may share its screen name and it must be a single physical monitor (Duplicate mode is not), or
+    /// the fallback comes back and nothing was read or written.
+    static T WithIdentity<T>(string key, Func<IntPtr, T> f, T fallback) {
         lock (gate) {
-            IntPtr hm = IntPtr.Zero;
-            EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (h, _, _, _) => { if (DeviceOf(h) == gdi) hm = h; return true; }, IntPtr.Zero);
-            if (hm == IntPtr.Zero || !GetNumberOfPhysicalMonitorsFromHMONITOR(hm, out uint n) || n == 0) return fallback;
-            var a = new Physical[n];
-            if (!GetPhysicalMonitorsFromHMONITOR(hm, n, a)) return fallback;
-            try { return f(a[0].H); } finally { DestroyPhysicalMonitors(n, a); }
+            var all = Native.ActiveDisplays();
+            var cur = all.FirstOrDefault(d => d.Key == key);
+            if (cur == null || all.Count(d => d.Gdi == cur.Gdi) != 1) return fallback;
+            return OnPhysical(cur.Gdi, true, f, fallback);
         }
     }
     public static int? Get(string gdi) => With<int?>(gdi, h =>
@@ -121,20 +135,19 @@ static class Ddc {
     }, false);
     public const byte Brightness = 0x10, Contrast = 0x12, Input = 0x60;
 
-    /// The monitor's MCCS capabilities string, or null when it does not answer. Slow (often seconds), so it runs on a
-    /// background thread, and the lock is taken for each of the two calls apart, so a brightness write can go between.
-    public static string? CapabilitiesString(string gdi) {
-        uint len = With<uint>(gdi, h => GetCapabilitiesStringLength(h, out uint n) ? n : 0, 0);
-        if (len == 0 || len > 16384) return null;
-        return With<string?>(gdi, h => {
-            var buf = new byte[len];
-            return CapabilitiesRequestAndCapabilitiesReply(h, buf, len) ? System.Text.Encoding.ASCII.GetString(buf).TrimEnd('\0') : null;
-        }, null);
-    }
+    /// The monitor's MCCS capabilities string (the raw buffer; InputRule.Capabilities cuts it at the first NUL), or
+    /// null when it does not answer or the monitor is not exactly the one with this device path. The reply takes
+    /// seconds and the lock is held for it, so a brightness write waits; it runs on a background thread, only for
+    /// monitors whose config lists `inputs`, and once per device path per session after it succeeds.
+    public static string? CapabilitiesString(string key) => WithIdentity<string?>(key, h => {
+        if (!GetCapabilitiesStringLength(h, out uint len) || len == 0 || len > 16384) return null;
+        var buf = new byte[len];
+        return CapabilitiesRequestAndCapabilitiesReply(h, buf, len) ? System.Text.Encoding.ASCII.GetString(buf) : null;
+    }, null);
 
     /// Switches the monitor's input (VCP 0x60). Callers send only values from `InputRule.Choices`: nothing here may
     /// guess one. True when the monitor acknowledged the write.
-    public static bool SetInput(string gdi, int v) => InputRule.Valid(v) && With(gdi, h => SetVCPFeature(h, Input, (uint)v), false);
+    public static bool SetInput(string key, int v) => InputRule.Valid(v) && WithIdentity(key, h => SetVCPFeature(h, Input, (uint)v), false);
 }
 
 /// A detected external monitor plus its settings from config.json (if any entry matches).
@@ -180,19 +193,21 @@ sealed class Mon {
     /// refused DDC or whose list is not known yet.
     public List<InputChoice> Inputs =>
         WantsInputs && Reads != ReadState.Silent && inputLists.TryGetValue(Key, out var e) && e.Listed != null ? InputRule.Choices(e.Listed, Spec!.Inputs) : [];
-    /// Reads the capabilities when they are wanted and not known (or a retry is due), then calls `done` on the UI thread.
-    public void EnsureInputs(Action done) {
+    /// Reads the capabilities when they are wanted and not known, then calls `done` on the UI thread. A failed read
+    /// is tried again by its own timer (10 s, 60 s, then every 5 minutes) while `alive` says the monitor is still here,
+    /// so it does not depend on the tick or on Automatic being on.
+    public void EnsureInputs(Action done, Func<bool> alive) {
         if (!WantsInputs || inputsBusy) return;
         if (inputLists.TryGetValue(Key, out var e)) {
             if (e.Listed != null) return;
             if (DateTime.UtcNow - e.At < inputRetry[Math.Clamp(e.Fails, 1, inputRetry.Length) - 1]) return;
         }
         inputsBusy = true;
-        var key = Key; var gdi = D.Gdi; var label = Label; var ui = SynchronizationContext.Current;
+        var key = Key; var label = Label; var ui = SynchronizationContext.Current;
         Task.Run(async () => {
             await Task.Delay(3000);
             List<int>? listed = null;
-            try { if (Ddc.CapabilitiesString(gdi) is { } text) listed = InputRule.Capabilities(text); } catch { }
+            try { if (Ddc.CapabilitiesString(key) is { } text) listed = InputRule.Capabilities(text); } catch { }
             void Finish(object? _) {
                 int fails = listed != null ? 0 : (inputLists.TryGetValue(key, out var old) ? old.Fails : 0) + 1;
                 inputLists[key] = (listed, DateTime.UtcNow, fails);
@@ -200,6 +215,12 @@ sealed class Mon {
                 if (listed != null || fails == 1) Log.Write(listed == null ? $"display: {label} did not report its inputs; none are offered until it does"
                                                                           : $"display: {label} lists inputs " + (listed.Count == 0 ? "none" : string.Join(", ", listed)));
                 done();
+                if (listed != null) return;
+                var wait = inputRetry[Math.Min(fails, inputRetry.Length) - 1] + TimeSpan.FromMilliseconds(200);
+                _ = Task.Delay(wait).ContinueWith(_ => {
+                    void Again(object? __) { if (alive()) EnsureInputs(done, alive); }
+                    if (ui != null) ui.Post(Again, null); else Again(null);
+                });
             }
             if (ui != null) ui.Post(Finish, null); else Finish(null);
         });

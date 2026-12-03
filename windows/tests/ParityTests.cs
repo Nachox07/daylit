@@ -141,7 +141,7 @@ public class ParityTests {
 
     static JsonNode? Inputs(string fn, JsonObject i) {
         var configured = (i["configured"]?.AsArray() ?? new JsonArray())
-            .Select(c => c is JsonObject o ? new InputConfig { Value = OptInt(o["value"]), Name = OptStr(o["name"]) } : null).ToList();
+            .Select(c => c is JsonObject o ? new InputConfig { Value = OptNum(o["value"]), Name = OptStr(o["name"]) } : null).ToList();
         List<int>? listed = IsNull(i["listed"]) ? null : i["listed"]!.AsArray().Select(Int).ToList();
         JsonNode Out(List<InputChoice> l) => new JsonArray(l.Select(c => (JsonNode)new JsonObject { ["value"] = c.Value, ["name"] = c.Name }).ToArray());
         switch (fn) {

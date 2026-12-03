@@ -181,7 +181,7 @@ sealed partial class Controller {
             // The old helpers' row must not stand in for the new ones during an outage.
             if (HaCacheRule.Stale(was?.Url, now?.Url, LevelsKey(before), LevelsKey(after))) m.HaLevels = null;
         }
-        foreach (var m in Mons) m.EnsureInputs(() => UpdateInputKey());
+        foreach (var m in Mons) WantInputs(m);
         UpdateInputKey(force: true);
         Log.Write($"config: source {Source}" + (ConfigError != null ? $" — {ConfigError}" : ""));
     }
@@ -354,41 +354,33 @@ sealed partial class Controller {
         osd.Flash(m.Label, v, m.D.Gdi);
     }
 
-    /// Two monitors sharing one screen name (Duplicate mode) are one target for DDC: none of them is offered inputs.
-    bool SharesGdi(Mon m) => Mons.Count(x => x.D.Gdi == m.D.Gdi) > 1;
-    List<InputChoice> InputsOf(Mon m) => SharesGdi(m) ? [] : m.Inputs;
+    /// Asks the monitor for the inputs it lists when its config wants input switching (see Mon.EnsureInputs).
+    void WantInputs(Mon m) => m.EnsureInputs(() => UpdateInputKey(), () => Mons.Contains(m));
 
     /// "Switch to HDMI 1" for each monitor with inputs to offer; with several monitors the monitor's name goes first
     /// (and a place number when two have the same name).
     public List<(string Text, Action Run)> InputActions() {
-        var shown = Mons.Where(m => InputsOf(m).Count > 0).ToList();
+        var shown = Mons.Where(m => m.Inputs.Count > 0).ToList();
         var labels = InputRule.MenuLabels(shown.Select(m => m.Label).ToList());
-        return shown.SelectMany((m, n) => InputsOf(m).Select(c => ((shown.Count > 1 ? $"{labels[n]}: " : "") + $"Switch to {c.Name}",
+        return shown.SelectMany((m, n) => m.Inputs.Select(c => ((shown.Count > 1 ? $"{labels[n]}: " : "") + $"Switch to {c.Name}",
             (Action)(() => SwitchInput(m, c.Value))))).ToList();
     }
 
     /// Sends the monitor to `value` over DDC, only when it is one of its choices. Off the UI thread: DDC is slow. The
-    /// screen name can change between the click and the send (a dock reconnecting), so the monitor is found again by
-    /// its identity right before the write; if it is gone or shares its name with another one, nothing is sent.
+    /// write finds the monitor again by its device path inside the DDC lock (Ddc.SetInput), so a screen name that moved
+    /// to another monitor since the click, or one that is gone or shares its name, gets nothing.
     public void SwitchInput(Mon m, int value) {
-        if (InputsOf(m).FirstOrDefault(c => c.Value == value) is not { Name: { } name }) return;
+        if (m.Inputs.FirstOrDefault(c => c.Value == value) is not { Name: { } name }) return;
         var key = m.Key; var label = m.Label;
         _ = Task.Run(() => {
-            bool ok = false; string why = "did not take";
-            try {
-                var now = Native.ActiveDisplays().Where(d => !d.Internal).ToList();
-                var cur = now.FirstOrDefault(d => d.Key == key);
-                if (cur == null) why = "was not switched, it is no longer connected:";
-                else if (now.Count(d => d.Gdi == cur.Gdi) > 1) why = "was not switched, it shares its screen name with another monitor:";
-                else ok = Ddc.SetInput(cur.Gdi, value);
-            } catch { }
-            Log.Write(ok ? $"input: {label} switched to {name} ({value})" : $"input: {label} {why} {name} ({value})");
+            bool ok; try { ok = Ddc.SetInput(key, value); } catch { ok = false; }
+            Log.Write(ok ? $"input: {label} switched to {name} ({value})" : $"input: {label} did not take {name} ({value}), or it is not the same single monitor any more");
         });
     }
 
     /// The input hotkey: the monitor with the active window (else the first with a target) goes to its `switchTo`.
     void InputHotkey() {
-        int? Target(Mon x) => InputRule.Target(x.Spec?.SwitchTo, InputsOf(x));
+        int? Target(Mon x) => InputRule.Target(x.Spec?.SwitchToNumber, x.Inputs);
         var gdi = Win.ForegroundScreen();
         var m = Mons.FirstOrDefault(x => x.D.Gdi == gdi && Target(x) != null) ?? Mons.FirstOrDefault(x => Target(x) != null);
         if (m != null && Target(m) is int v) SwitchInput(m, v);
@@ -403,7 +395,7 @@ sealed partial class Controller {
     /// Not while the shortcuts dialog is open: every hotkey is released then so pressing one records it.
     void UpdateInputKey(bool force = false) {
         if (editingShortcuts || keys is null) return;
-        bool want = Mons.Any(x => InputRule.Target(x.Spec?.SwitchTo, InputsOf(x)) != null);
+        bool want = Mons.Any(x => InputRule.Target(x.Spec?.SwitchToNumber, x.Inputs) != null);
         if (want == (inputKey != InputKeyState.Off) && !force) return;
         var before = inputKey;
         keys.UnregisterInput(); inputKey = InputKeyState.Off;
@@ -531,6 +523,7 @@ sealed partial class Controller {
             Log.Write($"tick ({why}): {e}");
         } finally {
             busy = false;
+            UpdateInputKey();   // a monitor that turned silent no longer takes input commands
             SyncPush();   // Automatic (also from Home Assistant) and the monitors may have changed
             var on = Mons.Where(m => m.On).Select(m => $"{m.Label} {m.Cur}%");
             var tip = "Daylit · " + (on.Any() ? string.Join(" · ", on) : "no external monitor");
@@ -561,7 +554,7 @@ sealed partial class Controller {
         }).ToList();
         bool changed = next.Count != Mons.Count || next.Where((m, i) => !ReferenceEquals(m, Mons[i])).Any();
         Mons = next;
-        foreach (var m in next) if (!SharesGdi(m)) m.EnsureInputs(() => UpdateInputKey());
+        foreach (var m in next) WantInputs(m);
         UpdateInputKey(force: changed);
         foreach (var k in recorder.Pending.Keys.Where(k => !next.Any(m => m.Key == k)).ToList()) recorder.Drop(k);   // an unplugged monitor's change did not hold
         if (changed) {

@@ -42,7 +42,7 @@ public struct MonitorConfig: Decodable {
     public var nightLights: Double?     // optional: after sunset with the room lights on (none: night + the lights boost)
     public var contrast: Double?        // fixed contrast 0–100 over DDC (VCP 0x12), set at start and after a display change
     public var inputs: [InputConfig?]?  // VCP 0x60 values and names (InputRule): on macOS the only inputs offered
-    public var switchTo: Int?           // the input the input hotkey sends this monitor to
+    public var switchTo: WholeNumber?  // the input the input hotkey sends this monitor to
     public var homeAssistant: MonitorHA?
 }
 
@@ -149,7 +149,7 @@ public struct Config: Decodable {
             }
         }
         for m in monitors ?? [] {
-            if let e = InputRule.validate(inputs: m.inputs, switchTo: m.switchTo, match: m.match) { return e }
+            if let e = InputRule.validate(inputs: m.inputs, switchTo: m.switchTo.map { $0.value ?? 0 }, match: m.match) { return e }
         }
         for (key, v) in ids { if let v, !Self.isEntityId(v) { return "config.json: \(key) is not an entity id like light.office" } }
         return nil

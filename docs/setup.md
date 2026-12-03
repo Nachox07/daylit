@@ -321,14 +321,18 @@ It is opt-in per monitor: a monitor gets this only when its entry in the config 
   a `switchTo` it may send, and it is fixed: the shortcuts window will not let another action take that combination.
   If another app owns it the log says so once; it is tried again after a config reload or a display change.
 - **Daylit never sends a value the monitor did not list.**
-  - Windows asks the monitor for its capabilities string (in the background, a few seconds after it is seen; a failed read
-    is tried again after 10 s, 60 s, then every 5 minutes) and offers only the entries of `inputs` that the monitor
+  - Windows asks the monitor for its capabilities string (in the background, a few seconds after it is seen, once per
+    monitor per session once it worked; a failed read is tried again by its own timer after 10 s, 60 s, then every 5
+    minutes, also with Automatic off). The reply takes seconds and holds Daylit's DDC lock meanwhile, so a brightness
+    change can wait that long, once and offers only the entries of `inputs` that the monitor
     also lists for `0x60`, named from the config. Until the string has been read, and if it never can be, **nothing**
     is offered for that monitor. The log says `display: <monitor> lists inputs …`.
   - macOS cannot read the list: `m1ddc` has no command for the capabilities string. The entries of `inputs` are trusted,
     so write only values your monitor supports (its manual, or the Windows log line above). It needs `m1ddc`, so Apple silicon.
-- On Windows, two monitors that share one screen name (Duplicate mode) cannot be told apart for DDC, so neither
-  gets input switching. The monitor is found again by its identity right before the value is sent; if it is gone, nothing is sent.
+- On Windows the monitor is identified by its device path, and the check and the DDC call happen together inside the
+  DDC lock: the path is looked up again, and if another display (a laptop panel too) shares its screen name, or it is
+  more than one physical monitor (Duplicate mode), nothing is read or sent. So in Duplicate mode neither monitor
+  gets input switching.
 - It changes only the input. Both computers keep their own Daylit; the one that is not showing sets brightness as
   before (an idle computer leaves it alone).
 - The monitor must accept DDC/CI while showing the other input; some monitors ignore DDC from an input that is not

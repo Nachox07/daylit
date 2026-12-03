@@ -11,8 +11,9 @@ namespace Daylit;
 
 /// One entry of a monitor's `inputs` in config.json: the VCP 0x60 value and the name to show.
 sealed class InputConfig {
-    public int? Value { get; set; }
+    public double? Value { get; set; }   // read as a number so 17 and 17.0 are the same; InputRule.Whole turns it into the int
     public string? Name { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore] public int? Number => InputRule.Whole(Value);
 }
 
 readonly record struct InputChoice(int Value, string Name);
@@ -21,13 +22,18 @@ static class InputRule {
     /// VCP 0x60 values are one byte; 0 is not an input.
     public static bool Valid(int v) => v is >= 1 and <= 255;
 
+    /// A JSON number that is a whole number (17 and 17.0 both are), else null: a fraction is a config problem the
+    /// validation reports, not a file that cannot be read. macOS reads the same numbers the same way.
+    public static int? Whole(double? x) => x is double d && double.IsFinite(d) && d == Math.Round(d) && Math.Abs(d) < 1e9 ? (int)d : null;
+
     /// The inputs a monitor lists for VCP 0x60 in its capabilities string, in its order. null when the string
     /// cannot be read: empty, brackets that do not match (a cut-off answer), a code that is not hex, or a list
     /// with brackets inside it. An empty list when it reads fine but the monitor has no input control, so
     /// nothing may be sent. Inside `vcp(...)` codes are two hex digits each, with or without spaces between
     /// them (some monitors run them together: `16181A5260(...)`), and a group may follow after a space.
     public static List<int>? Capabilities(string text) {
-        var t = text.Replace('\0', ' ').Trim();
+        // The string ends at the first NUL (the real terminator); whatever the buffer holds after it is not part of it.
+        var t = (text.IndexOf('\0') is var nul and >= 0 ? text[..nul] : text).Trim();
         if (t.Length == 0 || Groups(t) is not { Count: 1 } top || top[0].Name.Length != 0 || top[0].Body is not { } body || Groups(body) is not { } parts) return null;
         var list = new List<int>();
         foreach (var p in parts) {
@@ -98,10 +104,12 @@ static class InputRule {
             while (j < b.Length && b[j] != '(' && b[j] != ')' && !IsSpace(b[j])) j++;
             var name = b[i..j];
             if (j < b.Length && b[j] == ')') return null;
-            if (j < b.Length && b[j] == '(') {
-                int k = Closing(b, j);
+            int open = j;
+            while (open < b.Length && IsSpace(b[open])) open++;   // `vcp (` is `vcp(`
+            if (open < b.Length && b[open] == '(') {
+                int k = Closing(b, open);
                 if (k < 0) return null;
-                list.Add((name, b[(j + 1)..k]));
+                list.Add((name, b[(open + 1)..k]));
                 i = k + 1;
             } else {
                 list.Add((name, null));
@@ -126,7 +134,7 @@ static class InputRule {
         var names = new Dictionary<int, string>();
         var values = new List<int>();
         foreach (var c in configured ?? []) {
-            if (c?.Value is not int v || !Valid(v)) continue;
+            if (c?.Number is not int v || !Valid(v)) continue;
             if (!values.Contains(v)) values.Add(v);
             if (!names.ContainsKey(v) && c.Name?.Trim() is { Length: > 0 } n) names[v] = n;
         }
@@ -149,16 +157,16 @@ static class InputRule {
     }
 
     /// The first problem in a monitor's input settings, or null.
-    public static string? Validate(IEnumerable<InputConfig?>? inputs, int? switchTo, string? match) {
+    public static string? Validate(IEnumerable<InputConfig?>? inputs, double? switchTo, string? match) {
         int i = 0;
         var values = new List<int>();
         foreach (var c in inputs ?? []) {
-            if (c?.Value is not int v || !Valid(v)) return $"config.json: monitor \"{match}\" inputs[{i}] needs a value from 1 to 255";
+            if (c?.Number is not int v || !Valid(v)) return $"config.json: monitor \"{match}\" inputs[{i}] needs a value from 1 to 255";
             values.Add(v);
             i++;
         }
-        if (switchTo is int s) {
-            if (!Valid(s)) return $"config.json: monitor \"{match}\" switchTo is 1 to 255";
+        if (switchTo is double sd) {
+            if (Whole(sd) is not int s || !Valid(s)) return $"config.json: monitor \"{match}\" switchTo is 1 to 255";
             if (!values.Contains(s)) return $"config.json: monitor \"{match}\" switchTo must be one of its inputs";
         }
         return null;

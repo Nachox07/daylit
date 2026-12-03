@@ -212,7 +212,7 @@ import DaylitCore
                         day: cfg?.day ?? 70, blindDown: cfg?.blindDown ?? 40, night: cfg?.night ?? 20, ha: cfg?.homeAssistant)
             m.contrast = cfg?.contrast
             m.inputs = cfg?.inputs ?? []
-            m.switchTo = cfg?.switchTo
+            m.switchTo = cfg?.switchTo?.value
             m.nightLights = cfg?.nightLights
             m.haURL = config.homeAssistant?.url
             if control == .ddc { m.level = 50 }   // a starting guess until the monitor reports (or a write sets it)
@@ -430,6 +430,7 @@ import DaylitCore
         mons[i].available = after == .writeOnly
         Log.write(after == .writeOnly ? "display: \(mons[i].label) accepts brightness but doesn't report it (write-only)"
                                       : "display: \(mons[i].label) did not accept a brightness change")
+        syncInputHotkey()
     }
 
     /// The built-in screen's slider: macOS's own brightness, nothing automatic.
@@ -460,6 +461,14 @@ import DaylitCore
             let ok = DDC.setInput(uuid, value)
             Log.write(ok ? "input: \(label) switched to \(name) (\(value))" : "input: \(label) did not take \(name) (\(value))")
         }
+    }
+
+    /// Registers or releases the input hotkey when a monitor's eligibility changed (its DDC state, a reload).
+    func syncInputHotkey() {
+        let want = mons.contains { InputRule.target(switchTo: $0.switchTo, in: inputChoices($0)) != nil }
+        guard want != HotKeys.shared.inputWanted else { return }
+        HotKeys.shared.inputWanted = want
+        HotKeys.shared.registerInput()
     }
 
     /// The input hotkey: the monitor with the active window (else the first with a target) goes to its `switchTo`.
@@ -774,6 +783,7 @@ import DaylitCore
                 cur[i] = mons[i].readState.current(reading: cur[i], slider: Int(mons[i].level))
             }
             mons[i].available = cur[i] != nil
+            syncInputHotkey()   // a monitor that turned silent no longer takes input commands
             if let v = cur[i] {
                 let held = dragging.contains(mons[i].id)
                 cur[i] = levelToDecideOn(read: v, atRead: beforeRead[i], model: Int(mons[i].level), held: held)

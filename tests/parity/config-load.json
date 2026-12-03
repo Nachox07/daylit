@@ -31,6 +31,9 @@
     {"name": "a switchTo above 255 is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"switchTo\": 300}]}"}, "out": {"problem": "value", "source": "off"}},
     {"name": "a switchTo that is not one of the inputs is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"inputs\": [{\"value\": 17}], \"switchTo\": 15}]}"}, "out": {"problem": "value", "source": "off"}},
     {"name": "a switchTo without inputs is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"switchTo\": 15}]}"}, "out": {"problem": "value", "source": "off"}},
-    {"name": "an empty input entry is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"inputs\": [null]}]}"}, "out": {"problem": "value", "source": "off"}}
+    {"name": "an empty input entry is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"inputs\": [null]}]}"}, "out": {"problem": "value", "source": "off"}},
+    {"name": "a whole number written with a decimal point is read as that number", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"inputs\": [{\"value\": 17.0}], \"switchTo\": 17.0}]}"}, "out": {"problem": "none", "source": "off"}},
+    {"name": "an input value with a fraction is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"inputs\": [{\"value\": 17.5}]}]}"}, "out": {"problem": "value", "source": "off"}},
+    {"name": "a switchTo with a fraction is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"inputs\": [{\"value\": 17}], \"switchTo\": 17.5}]}"}, "out": {"problem": "value", "source": "off"}}
   ]
 }

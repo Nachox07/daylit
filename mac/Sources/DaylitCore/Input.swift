@@ -7,11 +7,27 @@
 //    offered until that was read); macOS cannot read it (m1ddc has no command for it), so the config is trusted.
 import Foundation
 
+/// A JSON number that is a whole number (17 and 17.0 both are), else nil: a fraction is a config problem the
+/// validation reports, not a file that cannot be read. Windows reads the same numbers the same way.
+public struct WholeNumber: Decodable, Equatable {
+    public let value: Int?
+    public init(from decoder: Decoder) throws {
+        let x = try decoder.singleValueContainer().decode(Double.self)
+        value = x.isFinite && x == x.rounded() && abs(x) < 1e9 ? Int(x) : nil
+    }
+}
+
 /// One entry of a monitor's `inputs` in config.json: the VCP 0x60 value and the name to show.
 public struct InputConfig: Decodable, Equatable {
     public var value: Int?
     public var name: String?
     public init(value: Int? = nil, name: String? = nil) { self.value = value; self.name = name }
+    enum CodingKeys: String, CodingKey { case value, name }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        value = try c.decodeIfPresent(WholeNumber.self, forKey: .value)?.value
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+    }
 }
 
 public struct InputChoice: Equatable {
@@ -30,7 +46,9 @@ public enum InputRule {
     /// nothing may be sent. Inside `vcp(...)` codes are two hex digits each, with or without spaces between
     /// them (some monitors run them together: `16181A5260(...)`), and a group may follow after a space.
     public static func capabilities(_ text: String) -> [Int]? {
-        let t = text.replacingOccurrences(of: "\0", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        // The string ends at the first NUL (the real terminator); whatever the buffer holds after it is not part of it.
+        let t = (text.split(separator: "\0", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, let top = groups(Array(t.utf8)), top.count == 1, top[0].name.isEmpty, let body = top[0].body,
               let parts = groups(body) else { return nil }
         var out: [Int] = []
@@ -112,9 +130,11 @@ public enum InputRule {
             while j < b.count, b[j] != 0x28, b[j] != 0x29, !isSpace(b[j]) { j += 1 }
             let name = String(decoding: b[i..<j], as: UTF8.self)
             if j < b.count, b[j] == 0x29 { return nil }
-            if j < b.count, b[j] == 0x28 {
-                guard let k = close(b, j) else { return nil }
-                out.append((name, Array(b[(j + 1)..<k])))
+            var open = j
+            while open < b.count, isSpace(b[open]) { open += 1 }   // `vcp (` is `vcp(`
+            if open < b.count, b[open] == 0x28 {
+                guard let k = close(b, open) else { return nil }
+                out.append((name, Array(b[(open + 1)..<k])))
                 i = k + 1
             } else {
                 out.append((name, nil))
