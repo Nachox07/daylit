@@ -10,6 +10,9 @@ NS_ASSUME_NONNULL_BEGIN
 @interface DLVirtualScreen : NSObject
 /// This macOS has the classes.
 + (BOOL)available;
+/// This display was made by Daylit (TV mode or an extra screen), by its vendor and model: true from the moment macOS
+/// lists it, even for a screen left over from an earlier Daylit process.
++ (BOOL)isDaylitScreen:(CGDirectDisplayID)displayID;
 /// A screen of `width` x `height` points at `refreshRate` Hz, twice the pixels when `hiDPI`. `modeSizes` are
 /// NSValue sizes in points, in the order macOS gets them (first = what brings the screen online). `serial`
 /// tells screens apart. Nil on failure.

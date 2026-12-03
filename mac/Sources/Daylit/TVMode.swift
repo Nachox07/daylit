@@ -439,7 +439,7 @@ enum TVClient {
         guard let cmd = TV.Command(args) else { fail("usage: Daylit --tv on|off|status"); return 2 }
         // One budget for everything, cleanup included: a prep command that hangs delays the stream.
         let end = Date().addingTimeInterval(TV.deadline)
-        if !appRunning() {
+        if !isUp() {
             guard cmd == .on else { print("off"); return 0 }   // nothing running, nothing to undo
             guard launchApp(until: Date().addingTimeInterval(5)) else { fail("could not start Daylit"); return 1 }
         }
@@ -475,6 +475,15 @@ enum TVClient {
 
     private static func ask(_ req: TV.Request, deadline: Date) -> TV.Answer? {
         ask(post: TV.requestName, info: req.userInfo, id: req.id, deadline: deadline)
+    }
+
+    /// Is Daylit running and listening? NSRunningApplication can say no for an app that is up (seen live: `--screen list`
+    /// printed nothing and `remove` said "no virtual screen" while the app held the screens), so when it says no the app
+    /// is asked directly: a running one answers a `list` within a moment. Then the command can still start it.
+    static func isUp() -> Bool {
+        if appRunning() { return true }
+        let probe = VirtualScreen.Request(id: UUID().uuidString, action: .list)
+        return ask(post: VirtualScreen.requestName, info: probe.userInfo, id: probe.id, deadline: Date().addingTimeInterval(1)) != nil
     }
 
     static func appRunning() -> Bool {

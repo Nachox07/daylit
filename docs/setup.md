@@ -574,6 +574,14 @@ it to `~/Library/Application Support/Daylit/answers/<request id>.json` (folder 0
 not its own user's or is readable by others. This also applies to `--tv`. The threat model is other users and careless
 programs; a program running as you can already do whatever the command can.
 
+**Ending, and a Mac with no monitor.** Quitting Daylit, or ending it with `kill` (SIGTERM, SIGINT or SIGHUP, which Daylit turns
+into a normal quit), releases every screen and waits a moment until macOS has removed it. A force kill (`kill -9`) or a crash
+cannot do that: macOS should drop the screens when the process dies, but on a Mac with no monitor attached (macOS shows a
+placeholder "Display 1") a live test once found two virtual screens still online after the process had been killed. Daylit
+cannot remove a screen it no longer owns; if the log (`~/Library/Logs/Daylit/daylit.log`) says at start that displays "from an
+earlier Daylit are still online", log out or restart the Mac. On such a Mac, a virtual screen can become the only real display,
+so keep one around only while you need it. Virtual screens never get a brightness slider and are not listed by `--list-monitors`.
+
 **A screen in a window.** *Open in Window* next to any screen shows it live in a resizable window that stays above
 other windows. It uses ScreenCaptureKit, so macOS needs the **Screen Recording** permission: Daylit explains this and
 asks only when you open the first window. After you allow it in System Settings → Privacy & Security → Screen

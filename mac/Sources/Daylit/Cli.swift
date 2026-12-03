@@ -1,5 +1,6 @@
 import AppKit
 import DaylitCore
+import VirtualDisplay
 
 // MARK: command line (see AGENTS.md)
 
@@ -62,6 +63,7 @@ import DaylitCore
             let builtIn = CGDisplayIsBuiltin(id) != 0
             let uuid = CGDisplayCreateUUIDFromDisplayID(id).map { CFUUIDCreateString(nil, $0.takeRetainedValue()) as String } ?? ""
             if uuid.isEmpty && !builtIn { continue }   // like the app: everything is keyed by the UUID
+            if DLVirtualScreen.isDaylitScreen(id) { continue }   // Daylit's own virtual screens have no brightness
             let entry = cfg.monitor(for: s.localizedName)
             var control = "none", level: Int? = nil
             if builtIn { control = "native (manual slider only; automatic mode leaves it to macOS)"; level = Native.get(id) }

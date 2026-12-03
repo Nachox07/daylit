@@ -27,6 +27,7 @@ import VirtualDisplay
     /// Answers by request id: the command line repeats a request until it hears back, and must get the same answer.
     private var answered: [String: TV.Answer] = [:]
     private var observer: NSObjectProtocol?
+    private var signalSources: [DispatchSourceSignal] = []
 
     /// Is this display one of ours (so it gets no brightness slider, like TV mode's screen)?
     func owns(_ id: CGDirectDisplayID) -> Bool { entries.contains { $0.displayID == id } }
@@ -72,6 +73,17 @@ import VirtualDisplay
         guard let i = entries.firstIndex(where: { $0.id == number }) else { return .failure(.init("There is no virtual screen \(number).")) }
         drop(i, why: "removed")
         return .success(())
+    }
+
+    /// The app is ending: end TV mode, then release every screen and wait (briefly) until macOS has taken them off, so a
+    /// quit or a `kill` leaves none behind.
+    private func shutDown() {
+        TVMode.shared.stop("Daylit quit")
+        guard !entries.isEmpty else { return }
+        let ids = entries.map(\.displayID)
+        while !entries.isEmpty { drop(entries.count - 1, why: "released on quit") }
+        let end = Date().addingTimeInterval(1.5)
+        while Date() < end, onlineDisplays().contains(where: ids.contains) { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
     }
 
     private func drop(_ i: Int, why: String) {
@@ -130,8 +142,24 @@ import VirtualDisplay
 
     // MARK: requests from the command line
 
-    /// Listens for `Daylit --screen …`. A distributed-notification observer costs nothing while idle.
+    /// Listens for `Daylit --screen …`, and for the app ending. A distributed-notification observer and signal sources cost nothing while idle.
     func listen() {
+        // A screen left over from an earlier Daylit that did not release it (seen once on a Mac with no monitor): it cannot be
+        // removed from here, so say so in the log.
+        let stale = onlineDisplays().filter { DLVirtualScreen.isDaylitScreen($0) }
+        if !stale.isEmpty { Log.write("screen: display(s) \(stale.map(String.init).joined(separator: ", ")) from an earlier Daylit are still online; log out or restart the Mac to remove them") }
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { VirtualScreens.shared.shutDown() }
+        }
+        // A plain `kill` ends the process without any cleanup unless it is caught: turn it into a normal quit so the
+        // screens are released and TV mode puts the layout back.
+        for sig in [SIGTERM, SIGINT, SIGHUP] {
+            signal(sig, SIG_IGN)
+            let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            src.setEventHandler { MainActor.assumeIsolated { Log.write("quit: signal \(sig)"); NSApp.terminate(nil) } }
+            src.resume()
+            signalSources.append(src)
+        }
         DistributedNotificationCenter.default().addObserver(forName: Notification.Name(VirtualScreen.requestName), object: nil, queue: .main) { n in
             guard let r = n.userInfo.flatMap(VirtualScreen.Request.init) else { return }
             Task { @MainActor in await VirtualScreens.shared.handle(r) }
@@ -178,7 +206,7 @@ enum ScreenClient {
         case .success(let a): action = a
         case .failure(let why): TVClient.fail(why.message); return 2
         }
-        if !TVClient.appRunning() {
+        if !TVClient.isUp() {
             // Screens vanish with the app, so with it not running there is nothing to list or remove.
             guard case .add = action else { if case .remove(let n) = action { TVClient.fail("no virtual screen \(n)"); return 1 }; return 0 }
             guard TVClient.launchApp(until: Date().addingTimeInterval(5)) else { TVClient.fail("could not start Daylit"); return 1 }

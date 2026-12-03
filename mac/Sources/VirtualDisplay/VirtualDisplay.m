@@ -26,8 +26,17 @@
 - (BOOL)applySettings:(CGVirtualDisplaySettings *)settings;
 @end
 
+// Fixed, so macOS remembers each screen's settings, and so Daylit can tell its own screens from any other
+// display by vendor and model, whether or not it has registered them yet (or any more).
+#define DL_VENDOR 0x4459
+#define DL_PRODUCT 0x5456
+
 @implementation DLVirtualScreen {
     id _display;   // the CGVirtualDisplay: the screen lives as long as this reference
+}
+
++ (BOOL)isDaylitScreen:(CGDirectDisplayID)displayID {
+    return CGDisplayVendorNumber(displayID) == DL_VENDOR && CGDisplayModelNumber(displayID) == DL_PRODUCT;
 }
 
 + (BOOL)available {
@@ -46,7 +55,7 @@
     d.maxPixelsWide = width * scale;
     d.maxPixelsHigh = height * scale;
     d.sizeInMillimeters = millimeters;   // only used for the reported size
-    d.vendorID = 0x4459; d.productID = 0x5456; d.serialNum = serial;   // fixed per screen, so macOS remembers its settings
+    d.vendorID = DL_VENDOR; d.productID = DL_PRODUCT; d.serialNum = serial;   // fixed per screen, so macOS remembers its settings
     CGVirtualDisplay *v = [[NSClassFromString(@"CGVirtualDisplay") alloc] initWithDescriptor:d];
     if (!v || v.displayID == kCGNullDirectDisplay) return nil;
     CGVirtualDisplaySettings *s = [[NSClassFromString(@"CGVirtualDisplaySettings") alloc] init];
