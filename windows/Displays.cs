@@ -1,6 +1,7 @@
 // Monitor detection and brightness control.
 //  - HDR on:  Windows "SDR content brightness" (many monitors ignore DDC brightness while HDR is on).
 //  - HDR off: DDC/CI brightness (VCP 0x10).
+using System.IO;
 using System.Runtime.InteropServices;
 
 namespace Daylit;
@@ -120,6 +121,100 @@ static class Ddc {
     public const byte Brightness = 0x10, Contrast = 0x12;
 }
 
+/// Software dimming below the monitor's lowest level (Rules.cs DimBelow): the display's gamma ramp multiplied by a
+/// factor. The ramp in force is saved the first time (also in a small file, so a Daylit that was killed or crashed
+/// puts it back at the next start) and the dimmed ramps are that ramp times the factor.
+/// Windows does not restore a ramp when a process ends, so every exit path calls RestoreAll. It also refuses a
+/// ramp that darkens the picture by much more than half (SetDeviceGammaRamp returns false) unless the policy
+/// value GdiIcmGammaRange is set; a refused ramp is a failed write, never a partial one.
+/// Ramps do nothing while the display is in HDR, so Mon does not use this there.
+static class Gamma {
+    [DllImport("gdi32", CharSet = CharSet.Unicode)] static extern IntPtr CreateDCW(string driver, string device, string? port, IntPtr data);
+    [DllImport("gdi32")] static extern bool DeleteDC(IntPtr dc);
+    [DllImport("gdi32")] static extern bool GetDeviceGammaRamp(IntPtr dc, [Out] ushort[] ramp);
+    [DllImport("gdi32")] static extern bool SetDeviceGammaRamp(IntPtr dc, ushort[] ramp);
+    const int Size = 3 * 256;
+    static readonly object gate = new();
+    static readonly Dictionary<string, ushort[]> saved = new();     // by GDI device name (DISPLAY1 and so on)
+    static readonly Dictionary<string, double> applied = new();
+    static readonly string File_ = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Daylit", "gamma.json");
+
+    static bool Get(string gdi, ushort[] ramp) => With(gdi, dc => GetDeviceGammaRamp(dc, ramp));
+    static bool Set(string gdi, ushort[] ramp) => With(gdi, dc => SetDeviceGammaRamp(dc, ramp));
+    static bool With(string gdi, Func<IntPtr, bool> f) {
+        IntPtr dc = CreateDCW("DISPLAY", gdi, null, IntPtr.Zero);
+        if (dc == IntPtr.Zero) return false;
+        try { return f(dc); } catch { return false; } finally { DeleteDC(dc); }
+    }
+
+    /// The picture factor now in force on this display (1 = none).
+    public static double Applied(string gdi) { lock (gate) return applied.GetValueOrDefault(gdi, 1.0); }
+
+    /// Dims the display to `factor` (1 puts it back). True only when Windows took the ramp.
+    public static bool Apply(string gdi, double factor) {
+        lock (gate) {
+            if (factor >= 1) return Restore(gdi);
+            if (!saved.TryGetValue(gdi, out var orig)) {
+                orig = new ushort[Size];
+                if (!Get(gdi, orig)) return false;
+                saved[gdi] = orig;
+                Persist();   // before the first dim, so a crash after it can be undone
+            }
+            var ramp = new ushort[Size];
+            for (int i = 0; i < Size; i++) ramp[i] = (ushort)Math.Round(orig[i] * Math.Clamp(factor, 0, 1), MidpointRounding.AwayFromZero);
+            if (!Set(gdi, ramp)) { Restore(gdi); return false; }
+            applied[gdi] = factor;
+            return true;
+        }
+    }
+
+    /// Puts one display's ramp back. True when it is back (or was never changed).
+    public static bool Restore(string gdi) {
+        lock (gate) {
+            if (!saved.TryGetValue(gdi, out var orig)) { applied.Remove(gdi); return true; }
+            if (!Set(gdi, orig)) return false;
+            saved.Remove(gdi); applied.Remove(gdi); Persist();
+            return true;
+        }
+    }
+
+    /// Every display Daylit dimmed back to its own ramp: quit, crash and every other way out.
+    public static void RestoreAll() {
+        lock (gate) foreach (var gdi in saved.Keys.ToList()) Restore(gdi);
+    }
+
+    /// The dimming again, after a display change or wake that may have reset the ramps. Not what a refusal may do twice:
+    /// a ramp that fails here is left to the next write.
+    public static void Reapply() {
+        lock (gate) foreach (var (gdi, f) in applied.ToList()) {
+            if (!saved.TryGetValue(gdi, out var orig)) continue;
+            var ramp = new ushort[Size];
+            for (int i = 0; i < Size; i++) ramp[i] = (ushort)Math.Round(orig[i] * Math.Clamp(f, 0, 1), MidpointRounding.AwayFromZero);
+            Set(gdi, ramp);
+        }
+    }
+
+    /// At start: ramps a Daylit that did not exit cleanly left dimmed go back.
+    public static void RecoverAfterCrash() {
+        lock (gate) {
+            try {
+                if (!File.Exists(File_)) return;
+                var left = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, ushort[]>>(File.ReadAllText(File_));
+                foreach (var (gdi, ramp) in left ?? new()) if (ramp.Length == Size && Set(gdi, ramp)) Log.Write($"gamma: put {gdi} back after an unclean exit");
+                File.Delete(File_);
+            } catch (Exception e) { Log.Write("gamma: " + e.Message); }
+        }
+    }
+
+    static void Persist() {
+        try {
+            if (saved.Count == 0) { File.Delete(File_); return; }
+            Directory.CreateDirectory(Path.GetDirectoryName(File_)!);
+            File.WriteAllText(File_, System.Text.Json.JsonSerializer.Serialize(saved));
+        } catch { }   // the dimming still works; only the crash recovery is lost
+    }
+}
+
 /// A detected external monitor plus its settings from config.json (if any entry matches).
 sealed class Mon {
     public Display D;
@@ -138,6 +233,8 @@ sealed class Mon {
     public bool WriteFailing;                  // the last automatic write was refused (logged once, retried each tick)
     public int? Applied;                       // DDC: the level the monitor last took (ReadRules.AppliedAfter)
     public int? ContrastSet;                    // contrast written since the last display change, wake or reload (ContrastRule)
+    public volatile bool CapChanged;            // software dimming was refused and Dim got smaller: the hand-set bookkeeping on the old scale is void
+    double learned = -1, learnedFor;            // the dimBelow Windows took, when it refused the configured one (learnedFor: configured then)
     /// A DDC monitor that has not reported its level yet can still be tried with the slider.
     public bool Untried => !D.Hdr && Reads == ReadState.Unknown && Cur == null;
     public bool Usable => (Cur != null || Untried) && Reads.Usable();
@@ -158,9 +255,43 @@ sealed class Mon {
     /// The local levels: [day, blindDown, night], with nightLights as a fourth when the config sets it.
     public double[] LocalLevels => NightLights is double nl ? new[] { Day, BlindDown, Night, nl } : new[] { Day, BlindDown, Night };
 
-    public int? Read() => D.Hdr ? Native.GetSdr(D) : Ddc.Get(D.Gdi);
+    /// Software dimming below the monitor's lowest level in force for this monitor (DimBelow): the config value, 0 in HDR
+    /// (gamma ramps do nothing there), and less once Windows has refused a ramp that dark.
+    public double Dim {
+        get {
+            if (D.Hdr) return 0;
+            double cfg = DimBelow.Effective(Spec?.DimBelow);
+            return learned >= 0 && learnedFor == cfg ? Math.Min(cfg, learned) : cfg;
+        }
+    }
+    /// Windows refused the ramp: try less next time (DimBelow.NextAfterRefusal).
+    void Refused() {
+        double was = Dim;
+        learnedFor = DimBelow.Effective(Spec?.DimBelow); learned = DimBelow.NextAfterRefusal(was);
+        CapChanged = true;
+        Log.Write($"display: {Label} refused software dimming of {was:0}%; it may go down to {learned:0}% from now on (see docs/setup.md#dim-below-minimum)");
+    }
+
+    /// The monitor's level as a position on its scale: DDC or SDR white level, with the picture factor in force.
+    public int? Read() => D.Hdr ? Native.GetSdr(D) : Ddc.Get(D.Gdi) is int h ? DimBelow.Scale(h, Gamma.Applied(D.Gdi), Dim) : null;
     /// An automatic level; false when the monitor did not take it.
-    public bool Write(int v) => D.Hdr ? Native.SetSdr(D, v) : Ddc.Set(D.Gdi, v);
+    public bool Write(int v) => D.Hdr ? Native.SetSdr(D, v) : WriteScale(v);
+    /// `v` is a position on the scale: the hardware level over DDC, plus a picture factor below the hardware's lowest.
+    /// Darker: the picture first, then the hardware; brighter: the other way round. A refused picture step is a failed
+    /// write, and with the picture first the hardware stays where it was.
+    bool WriteScale(int v) {
+        string gdi = D.Gdi;
+        var (hw, f) = DimBelow.Split(v, Dim);
+        bool darker = f < Gamma.Applied(gdi);
+        bool Picture() {
+            if (f == Gamma.Applied(gdi)) return true;
+            if (Gamma.Apply(gdi, f)) return true;
+            Refused();
+            return false;
+        }
+        if (darker && !Picture()) return false;
+        return Ddc.Set(gdi, hw) && (darker || Picture());
+    }
     /// For sliders and hotkeys: HDR applies at once; DDC is slow, so a value that arrives during a write waits
     /// for it and only the newest waiting value is sent.
     public void WriteSoon(int v, Action? reverted = null) {
@@ -172,7 +303,7 @@ sealed class Mon {
             while (true) {
                 int x, seq;
                 lock (writeLock) { if (want is not int w) { writing = false; return; } x = w; want = null; seq = ++started; }
-                bool ok = Ddc.Set(d.Gdi, x);
+                bool ok = WriteScale(x);
                 if (ui != null) ui.Post(_ => Record(ok, x, seq), null); else Record(ok, x, seq);
             }
         });

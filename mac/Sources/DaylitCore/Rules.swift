@@ -608,6 +608,63 @@ public enum ContrastRule {
     }
 }
 
+/// Dimming below the monitor's own lowest level (config `dimBelow`, 0–90, default 0 = off). One scale per
+/// monitor, 0–100 as the slider and the automatic levels already use it, that continues below hardware 0:
+/// the scale covers `dimBelow` extra points of software dimming, then the 100 points of hardware level.
+///   extended level L = -dimBelow + scale * (100 + dimBelow) / 100       (L runs from -dimBelow to 100)
+///   hardware level   = max(0, L), rounded;   picture factor = 1 + min(0, L) / 100  (1 = untouched)
+/// So dimBelow 60 lets the picture fall to 40 % of the light the monitor has at hardware 0. The factor is only
+/// below 1 while the hardware sits at 0. With dimBelow 0 the scale is the hardware level, as before.
+/// Whole levels survive the round trip scale → hardware/factor → scale: a scale step is at least one hardware step.
+public enum DimBelow {
+    /// The largest `dimBelow`: the picture is never dimmed to black.
+    public static let maxDim: Double = 90
+    /// The configured value as used: unset, not a number or below 0 is off; above the maximum is the maximum.
+    public static func effective(_ configured: Double?) -> Double {
+        guard let c = configured, c.isFinite, c > 0 else { return 0 }
+        return min(c, maxDim)
+    }
+    static func round4(_ x: Double) -> Double { (x * 10000).rounded(.toNearestOrAwayFromZero) / 10000 }
+    /// The Settings window's box: empty = not set (nil), else a whole number 0–90 (a decimal comma is fine, halves
+    /// round up). `ok` is false for anything else. Text equal to what the window loaded (`original`) means "not
+    /// edited": the file keeps its value (`keep`).
+    public static func parseField(_ text: String) -> (ok: Bool, value: Int?) {
+        let t = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+        if t.isEmpty { return (true, nil) }
+        guard let v = Double(t), v.isFinite, (0...maxDim).contains(v) else { return (false, nil) }
+        return (true, Int(v.rounded(.toNearestOrAwayFromZero)))
+    }
+    public static func parseField(_ text: String, unchangedFrom original: String) -> (ok: Bool, value: Int?, keep: Bool) {
+        if text == original { return (true, nil, true) }
+        let r = parseField(text)
+        return (r.ok, r.value, false)
+    }
+    /// What to set for a scale position: the hardware level and the factor to multiply the picture by.
+    public static func split(scale: Double, dimBelow: Double) -> (hardware: Int, factor: Double) {
+        let d = effective(dimBelow)
+        let s = scale.isFinite ? min(100, max(0, scale)) : 0
+        if d == 0 { return (Int(s.rounded(.toNearestOrAwayFromZero)), 1) }
+        let l = -d + s * (100 + d) / 100
+        if l >= 0 { return (Int(l.rounded(.toNearestOrAwayFromZero)), 1) }
+        return (0, round4(1 + l / 100))
+    }
+    /// The scale position for what the monitor shows: its hardware level and the factor in force (1 = none).
+    /// A hardware level above 0 ignores the factor.
+    public static func scale(hardware: Int, factor: Double, dimBelow: Double) -> Int {
+        let d = effective(dimBelow)
+        if d == 0 { return min(100, max(0, hardware)) }
+        let l = hardware > 0 ? Double(hardware) : (factor.isFinite ? min(0, 100 * min(1, factor) - 100) : 0)
+        let s = (l + d) * 100 / (100 + d)
+        return Int(min(100, max(0, s)).rounded(.toNearestOrAwayFromZero))
+    }
+    /// Windows refuses a ramp that darkens the picture by much more than half (unless the GdiIcmGammaRange policy
+    /// is set): the next `dimBelow` to try after a refused write. Above 50 → 50, then 5 less each time, down to 0 (off).
+    public static func nextAfterRefusal(_ dimBelow: Double) -> Double {
+        let d = effective(dimBelow)
+        return d > 50 ? 50 : max(0, d - 5)
+    }
+}
+
 /// Keyboard shortcuts that would fight over the same keys.
 public enum ShortcutRule {
     /// Indices of the first two combinations with the same key and modifiers, or nil.
