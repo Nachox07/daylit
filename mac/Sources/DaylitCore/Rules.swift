@@ -711,10 +711,11 @@ public enum ColorRule {
                                     8: "9300 K", 9: "10000 K", 10: "11500 K", 11: "User 1", 12: "User 2", 13: "User 3"]
         return named[v] ?? "Preset \(v)"
     }
-    /// An ICC profile header (the first 40 bytes are enough) of a display profile: class `mntr`, signature `acsp`.
-    /// Printer and scanner profiles are not offered for a display.
+    /// An ICC profile header (the first 40 bytes are enough) of an RGB display profile: class `mntr`, color space `RGB `,
+    /// signature `acsp`. Printer, scanner, gray and other profiles are not offered for a display.
     public static func isDisplayProfile(header: [UInt8]) -> Bool {
         header.count >= 40 && Array(header[36..<40]) == Array("acsp".utf8) && Array(header[12..<16]) == Array("mntr".utf8)
+            && Array(header[16..<20]) == Array("RGB ".utf8)
     }
 }
 

@@ -17,8 +17,9 @@ enum ColorProfiles {
     private static func read(_ url: URL) -> (name: String, display: Bool)? {
         guard let p = ColorSyncProfileCreateWithURL(url as CFURL, nil)?.takeRetainedValue(),
               let name = ColorSyncProfileCopyDescriptionString(p)?.takeRetainedValue() as String? else { return nil }
-        let header = ColorSyncProfileCopyHeader(p)?.takeRetainedValue() as Data?
-        return (name, ColorRule.isDisplayProfile(header: Array((header ?? Data()).prefix(40))))
+        // The file's own first bytes: ColorSync's copy of the header has its 32-bit words byte-swapped.
+        let header = (try? FileHandle(forReadingFrom: url)).flatMap { h in defer { try? h.close() }; return try? h.read(upToCount: 40) }
+        return (name, ColorRule.isDisplayProfile(header: Array(header ?? Data())))
     }
 
     /// The display profiles installed on this Mac, plus the display's own factory profile, by name. Profiles for

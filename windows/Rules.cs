@@ -646,10 +646,11 @@ static class ColorRule {
         1 => "sRGB", 2 => "Native", 3 => "4000 K", 4 => "5000 K", 5 => "6500 K", 6 => "7500 K", 7 => "8200 K",
         8 => "9300 K", 9 => "10000 K", 10 => "11500 K", 11 => "User 1", 12 => "User 2", 13 => "User 3", _ => $"Preset {v}",
     };
-    /// An ICC profile header (the first 40 bytes are enough) of a display profile: class `mntr`, signature `acsp`.
-    /// Printer and scanner profiles are not offered for a display.
+    /// An ICC profile header (the first 40 bytes are enough) of an RGB display profile: class `mntr`, color space `RGB `,
+    /// signature `acsp`. Printer, scanner, gray and other profiles are not offered for a display.
     public static bool IsDisplayProfile(byte[] header) =>
-        header.Length >= 40 && header.AsSpan(36, 4).SequenceEqual("acsp"u8) && header.AsSpan(12, 4).SequenceEqual("mntr"u8);
+        header.Length >= 40 && header.AsSpan(36, 4).SequenceEqual("acsp"u8) && header.AsSpan(12, 4).SequenceEqual("mntr"u8)
+        && header.AsSpan(16, 4).SequenceEqual("RGB "u8);
 }
 
 static class Layout {
