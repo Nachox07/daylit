@@ -44,6 +44,11 @@ sealed class MonitorConfig {
     public double? Night { get; set; }
     public double? NightLights { get; set; }  // optional: after sunset with the room lights on (none: night + the lights boost)
     public double? Contrast { get; set; }     // fixed contrast 0–100 over DDC/CI (VCP 0x12), set at start and after a display change
+    public string? ColorProfile { get; set; }      // color profile to use (Windows: its file name; macOS: its name in ColorSync); missing = leave it alone
+    public string? ColorProfileDark { get; set; }  // the same in dark mode, with ColorByAppearance
+    public int? ColorPreset { get; set; }          // DDC color preset (VCP 0x14) value, one of those the monitor lists
+    public int? ColorPresetDark { get; set; }      // the same in dark mode, with ColorByAppearance
+    public bool? ColorByAppearance { get; set; }   // true: colorProfile / colorPreset are for light mode and the *Dark ones for dark mode
     public MonitorHa? HomeAssistant { get; set; }
 }
 
@@ -148,6 +153,9 @@ sealed class Config {
         foreach (var m in c.Monitors ?? [])
             if (m?.NightLights is double nlv && !(double.IsFinite(nlv) && nlv >= 0 && nlv <= 100))
                 return $"config.json: monitor \"{m.Match}\" nightLights is 0 to 100";
+        foreach (var m in c.Monitors ?? [])
+            foreach (var (key, pv) in new[] { ("colorPreset", m?.ColorPreset), ("colorPresetDark", m?.ColorPresetDark) })
+                if (pv is int pr && !ColorRule.ValidPreset(pr)) return $"config.json: monitor \"{m!.Match}\" {key} is a whole number 0 to 255";
         foreach (var (key, id) in ids)
             if (id != null && !IsEntityId(id)) return $"config.json: {key} is not an entity id like light.office";
         if (c.Location is { } l && (l.Latitude is < -90 or > 90 || l.Longitude is < -180 or > 180))
@@ -201,7 +209,16 @@ sealed record SettingsEdit(string Source, double? Latitude, double? Longitude, I
     /// otherwise `nightLights` in the file is kept. `NightLights` null = not set: the key is removed.
     public sealed record Monitor(string Name, string SuggestedMatch, string Label, int Day, int BlindDown, int Night,
                                  int? Contrast = null, bool ContrastEditable = false,
-                                 int? NightLights = null, bool NightLightsEditable = false);
+                                 int? NightLights = null, bool NightLightsEditable = false) {
+        /// `ColorEditable`: the window shows the color pickers for it; otherwise the `color*` keys in the file are kept.
+        /// A null choice is not set: the key is removed. `ColorByAppearance` false removes its key (off is the default).
+        public bool ColorEditable { get; init; }
+        public string? ColorProfile { get; init; }
+        public string? ColorProfileDark { get; init; }
+        public int? ColorPreset { get; init; }
+        public int? ColorPresetDark { get; init; }
+        public bool ColorByAppearance { get; init; }
+    }
     /// homeAssistant.light: the daylight sensor.
     public string Light { get; init; } = "";
     /// `PushEditable`: the window shows the Instant updates switch; otherwise homeAssistant.push in the file is kept.
@@ -290,6 +307,13 @@ static class ConfigPatch {
             if (m.NightLightsEditable) {
                 if (m.NightLights is int lit) entry["nightLights"] = Math.Clamp(lit, 0, 100); else entry.Remove("nightLights");
             }
+            if (m.ColorEditable) {
+                SetOrRemove(entry, "colorProfile", m.ColorProfile);
+                SetOrRemove(entry, "colorProfileDark", m.ColorProfileDark);
+                SetOrRemove(entry, "colorPreset", m.ColorPreset is int cp ? (int?)Math.Clamp(cp, 0, 255) : null);
+                SetOrRemove(entry, "colorPresetDark", m.ColorPresetDark is int cd ? (int?)Math.Clamp(cd, 0, 255) : null);
+                if (m.ColorByAppearance) entry["colorByAppearance"] = true; else entry.Remove("colorByAppearance");
+            }
         }
         if (list.Count > 0) root["monitors"] = list;
 
@@ -313,6 +337,10 @@ static class ConfigPatch {
         var text = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
         Check(text);
         return text;
+    }
+
+    static void SetOrRemove(JsonObject entry, string key, JsonNode? value) {
+        if (value == null) entry.Remove(key); else entry[key] = value;
     }
 
     /// The entry of `monitors` for a connected monitor's name (see MonitorMatch).

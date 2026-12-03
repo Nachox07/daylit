@@ -41,6 +41,11 @@ public struct MonitorConfig: Decodable {
     public var night: Double?           // night level (default 20)
     public var nightLights: Double?     // optional: after sunset with the room lights on (none: night + the lights boost)
     public var contrast: Double?        // fixed contrast 0–100 over DDC (VCP 0x12), set at start and after a display change
+    public var colorProfile: String?    // color profile to use (macOS: its name in ColorSync; Windows: its file name); missing = leave it alone
+    public var colorProfileDark: String?   // the same in dark mode, with colorByAppearance
+    public var colorPreset: Int?        // DDC color preset (VCP 0x14) value; Windows only, ignored on macOS (m1ddc cannot write it)
+    public var colorPresetDark: Int?    // the same in dark mode, with colorByAppearance
+    public var colorByAppearance: Bool? // true: colorProfile / colorPreset are for light mode and the *Dark ones for dark mode
     public var homeAssistant: MonitorHA?
 }
 
@@ -144,6 +149,9 @@ public struct Config: Decodable {
             }
             if let v = m.nightLights, !(v.isFinite && (0...100).contains(v)) {
                 return "config.json: monitor \"\(m.match)\" nightLights is 0 to 100"
+            }
+            for (key, v) in [("colorPreset", m.colorPreset), ("colorPresetDark", m.colorPresetDark)] {
+                if let v, !ColorRule.validPreset(v) { return "config.json: monitor \"\(m.match)\" \(key) is a whole number 0 to 255" }
             }
         }
         for (key, v) in ids { if let v, !Self.isEntityId(v) { return "config.json: \(key) is not an entity id like light.office" } }

@@ -608,6 +608,116 @@ public enum ContrastRule {
     }
 }
 
+/// Color profile and DDC color preset per display, optionally one choice for light mode and another for dark.
+/// Changing either is the user's choice, so Daylit writes only when its rule says so (`decide`) and never
+/// fights a change made by hand:
+///  - A choice is written once per "period": the whole run for a fixed choice, or one stretch of light (or dark)
+///    mode when the choice follows the appearance. Inside a period a display that differs from the choice was
+///    changed by hand (or by the monitor's own menu) and stays as it is: a wake, a display change or a config
+///    reload never writes it again. The next switch of the appearance writes the new period's choice, as asked.
+///  - Changing the choice itself (Settings, or the file) is a new target, so it is written once.
+///  - A write the display refused is not recorded, so it is tried again at the next display change, wake or reload.
+public enum ColorRule {
+    public struct Choice: Equatable {
+        public var profile: String?, preset: Int?
+        public init(profile: String? = nil, preset: Int? = nil) { self.profile = profile; self.preset = preset }
+    }
+    /// What Daylit last settled for one property of one display: the period and the target.
+    public struct Seen: Equatable {
+        public var period: Bool?, target: String?
+        public init(period: Bool? = nil, target: String? = nil) { self.period = period; self.target = target }
+    }
+    public enum Action: String { case skip, record, write }
+
+    /// The choice that applies now. Without `byAppearance` the light values are the one choice. A missing
+    /// value means "leave it as it is", also for dark mode: it does not fall back to the light one.
+    public static func choice(profile: String?, preset: Int?, darkProfile: String?, darkPreset: Int?,
+                              byAppearance: Bool, dark: Bool) -> Choice {
+        let useDark = byAppearance && dark
+        return Choice(profile: clean(useDark ? darkProfile : profile), preset: useDark ? darkPreset : preset)
+    }
+    /// Which stretch of time a choice belongs to: always the same for a fixed choice, else light or dark.
+    public static func period(byAppearance: Bool, dark: Bool) -> Bool { byAppearance && dark }
+
+    /// A profile name with spaces trimmed; empty means none.
+    static func clean(_ s: String?) -> String? {
+        guard let t = s?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+        return t
+    }
+    /// Names (profile) or numbers (preset, as text) are the same when they only differ in case or spaces.
+    public static func same(_ a: String?, _ b: String?) -> Bool {
+        guard let a = clean(a), let b = clean(b) else { return clean(a) == nil && clean(b) == nil }
+        return a.caseInsensitiveCompare(b) == .orderedSame
+    }
+    /// True when the target has not been settled yet for this period: nothing to look at otherwise, so the
+    /// display need not even be read.
+    public static func isFresh(target: String?, seen: Seen, period: Bool) -> Bool {
+        guard clean(target) != nil else { return false }
+        return seen.period != period || !same(seen.target, target)
+    }
+    /// What to do about one property: `write` it, `record` that it is already right (so a later change by hand is
+    /// held), or `skip`. `current` nil (unreadable) counts as different.
+    public static func decide(target: String?, current: String?, seen: Seen, period: Bool) -> Action {
+        guard isFresh(target: target, seen: seen, period: period) else { return .skip }
+        return clean(current) != nil && same(current, target) ? .record : .write
+    }
+
+    /// A DDC color preset (VCP 0x14) value is one byte.
+    public static func validPreset(_ v: Int) -> Bool { (0...255).contains(v) }
+
+    /// The values a monitor lists for color preset (VCP 0x14) in its capabilities string, like
+    /// `(prot(monitor)vcp(02 10 14(01 05 0B) 16)mccs_ver(2.2))` gives [1, 5, 11]. Empty when it has no 0x14 or
+    /// lists no values: only presets the monitor names are offered.
+    public static func presets(fromCapabilities caps: String) -> [Int] {
+        let c = Array(caps.lowercased())
+        var start: Int?
+        var i = 0
+        while i + 4 <= c.count {
+            if c[i] == "v", c[i + 1] == "c", c[i + 2] == "p", c[i + 3] == "(",
+               i == 0 || !(c[i - 1].isLetter || c[i - 1].isNumber || c[i - 1] == "_") { start = i + 4; break }
+            i += 1
+        }
+        guard var j = start else { return [] }
+        var depth = 1
+        var token = "", lastCode = "", values: [Int] = []
+        func flushValue() {
+            if depth == 2, let v = Int(token, radix: 16), (0...255).contains(v), !values.contains(v) { values.append(v) }
+            token = ""
+        }
+        while j < c.count {
+            let ch = c[j]; j += 1
+            if ch == "(" {
+                if depth == 1 { if !token.isEmpty { lastCode = token }; values = [] }
+                token = ""; depth += 1
+            } else if ch == ")" {
+                if depth == 2 { flushValue(); if Int(lastCode, radix: 16) == 0x14 { return values } }
+                else if depth == 1 { return [] }
+                depth -= 1; token = ""
+                if depth == 1 { lastCode = "" }
+            } else if ch.isHexDigit {
+                if depth <= 2 { token.append(ch) }
+            } else if depth == 1 {
+                if !token.isEmpty { lastCode = token }
+                token = ""
+            } else {
+                flushValue()
+            }
+        }
+        return []
+    }
+    /// The MCCS names for color preset values; anything else is shown by its number.
+    public static func presetName(_ v: Int) -> String {
+        let named: [Int: String] = [1: "sRGB", 2: "Native", 3: "4000 K", 4: "5000 K", 5: "6500 K", 6: "7500 K", 7: "8200 K",
+                                    8: "9300 K", 9: "10000 K", 10: "11500 K", 11: "User 1", 12: "User 2", 13: "User 3"]
+        return named[v] ?? "Preset \(v)"
+    }
+    /// An ICC profile header (the first 40 bytes are enough) of a display profile: class `mntr`, signature `acsp`.
+    /// Printer and scanner profiles are not offered for a display.
+    public static func isDisplayProfile(header: [UInt8]) -> Bool {
+        header.count >= 40 && Array(header[36..<40]) == Array("acsp".utf8) && Array(header[12..<16]) == Array("mntr".utf8)
+    }
+}
+
 /// Keyboard shortcuts that would fight over the same keys.
 public enum ShortcutRule {
     /// Indices of the first two combinations with the same key and modifiers, or nil.
