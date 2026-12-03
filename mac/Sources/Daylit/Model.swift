@@ -18,6 +18,14 @@ import DaylitCore
     /// panel's "More" rows are open.
     var tvSupported = TVMode.supported
     @Published var moreOpen = false
+    /// The name of the screen a monitor mirrors, when macOS has it mirrored (read only; nothing is changed).
+    /// A property so the UI snapshots can show it without real displays.
+    var mirrorName: (Mon) -> String? = { mon in
+        let target = CGDisplayMirrorsDisplay(mon.id)
+        guard target != kCGNullDirectDisplay else { return nil }
+        return NSScreen.screens.first { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID) == target }?.localizedName
+            ?? "another screen"
+    }
     /// The levels from before TV mode dimmed the monitors, by monitor key, until a tick has put them back.
     /// Saved, so a Daylit that quit or crashed during TV mode still puts them back when it starts again.
     var tvSaved: [String: Int] = UserDefaults.standard.dictionary(forKey: "tvSaved") as? [String: Int] ?? [:] {

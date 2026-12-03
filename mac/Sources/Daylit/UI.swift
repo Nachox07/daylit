@@ -170,14 +170,6 @@ struct Panel: View {
         }
     }
 
-    /// The screen this monitor mirrors, by name, when macOS has it mirrored (read only; nothing is changed).
-    func mirroredTo(_ mon: Mon) -> String? {
-        let target = CGDisplayMirrorsDisplay(mon.id)
-        guard target != kCGNullDirectDisplay else { return nil }
-        return NSScreen.screens.first { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID) == target }?.localizedName
-            ?? "another screen"
-    }
-
     /// New levels Daylit noticed from repeated hand changes (DaylitCore.Suggest). Nothing changes without Apply.
     func suggestionCard(_ s: Suggestion, label: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -330,7 +322,7 @@ struct Panel: View {
                 Image(systemName: "sun.max.fill").font(.system(size: 13)).foregroundStyle(.secondary).accessibilityHidden(true)
             }
             .disabled(!usable)
-            if let status = CardStatus.line(tvOn: m.tvOn, mirroredTo: mirroredTo(mon), paused: m.paused && m.source != .off, automaticOff: m.source != .off && !m.auto) {
+            if let status = CardStatus.line(tvOn: m.tvOn, mirroredTo: m.mirrorName(mon), paused: m.paused && m.source != .off, automaticOff: m.source != .off && !m.auto) {
                 Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             if let note = note(mon, usable: usable, unknown: unknown) {

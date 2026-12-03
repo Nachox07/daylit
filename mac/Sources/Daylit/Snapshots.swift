@@ -22,7 +22,7 @@ import DaylitCore
             let d = Daylit(preview: ())
             d.mons = mons; d.source = source; d.auto = true; d.detail = detail; d.sync = sync
             d.problem = nil; d.builtIn = nil; d.homebrew = false
-            d.login = false; d.iCloudOn = false; d.iCloudNote = nil; d.hasBattery = true; d.onBattery = false; d.tvSupported = true; d.moreOpen = false; d.lookOn = false; d.pauseOnBattery = true   // not this Mac's own settings
+            d.login = false; d.iCloudOn = false; d.iCloudNote = nil; d.hasBattery = true; d.onBattery = false; d.tvSupported = true; d.mirrorName = { _ in nil }; d.moreOpen = false; d.lookOn = false; d.pauseOnBattery = true   // not this Mac's own settings
             if sync { d.syncOffsets = SyncOffsets(levels: mons.map { (key: $0.uuid, level: Int($0.level)) }) }
             return d
         }
@@ -63,6 +63,12 @@ import DaylitCore
             ("panel-paused-battery", AnyView(Panel(m: {
                 let d = model(two, source: .sun, detail: "Paused on battery")
                 d.onBattery = true
+                return d
+            }()))),
+            ("panel-mirrored", AnyView(Panel(m: {
+                let d = model(two, source: .sun, detail: "Sun · 21.7° above the horizon")
+                let first = two[0].uuid
+                d.mirrorName = { $0.uuid == first ? "Dell U2723QE" : nil }
                 return d
             }()))),
             ("panel-tv-on", AnyView(Panel(m: {
