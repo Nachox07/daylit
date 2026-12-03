@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace Daylit;
 
@@ -42,6 +43,82 @@ sealed class SettingsWindow : Window {
     readonly List<(Mon mon, TextBox label, Slider day, Slider blind, Slider night, TextBlock now, TextBlock caption, bool haLevels, TextBox? contrast,
                    TextBox nightLights, FrameworkElement nightLightsRow, string contrastLoaded, string nightLightsLoaded)> rows = new();
     string? opened;
+    /// The color pickers of each monitor shown, by Mon.Key.
+    readonly Dictionary<string, ColorBoxes> colors = new();
+
+    /// A monitor's color pickers: profile and (when the monitor lists presets over DDC) preset, each once, or for light
+    /// and dark mode. A part that is not shown keeps the file's value, as an untouched box does elsewhere in this window.
+    sealed class ColorBoxes {
+        public readonly ComboBox Profile = new(), ProfileDark = new(), Preset = new(), PresetDark = new();
+        public readonly CheckBox ByAppearance = new() { Content = "Switch with light and dark mode", Margin = new Thickness(0, 4, 0, 4) };
+        public FrameworkElement ProfileRow = null!, ProfileDarkRow = null!, PresetRow = null!, PresetDarkRow = null!;
+        public StackPanel Panel = null!;
+        public bool ProfileShown, PresetShown;
+        public string? LoadedProfile, LoadedProfileDark;
+        public int? LoadedPreset, LoadedPresetDark;
+        public bool Shown => ProfileShown || PresetShown;
+    }
+
+    static string? Pick(ComboBox box) => (box.SelectedItem as ComboBoxItem)?.Tag as string;
+
+    /// Fills a picker: "Don't change" first, then the choices; a value from the file that is not among them stays pickable.
+    static void Fill(ComboBox box, IEnumerable<(string tag, string text)> choices, string? selected, string missing) {
+        box.Items.Clear();
+        box.Items.Add(new ComboBoxItem { Content = "Don't change", Tag = null });
+        var list = choices.ToList();
+        if (selected != null && !list.Any(c => ColorRule.Same(c.tag, selected))) list.Add((selected, selected + " " + missing));
+        foreach (var (tag, text) in list) box.Items.Add(new ComboBoxItem { Content = text, Tag = tag });
+        int at = selected == null ? 0 : list.FindIndex(c => ColorRule.Same(c.tag, selected)) + 1;
+        box.SelectedIndex = Math.Max(0, at);
+    }
+
+    ColorBoxes BuildColor(Mon m, MonitorConfig? spec) {
+        var cb = new ColorBoxes {
+            LoadedProfile = spec?.ColorProfile, LoadedProfileDark = spec?.ColorProfileDark,
+            LoadedPreset = spec?.ColorPreset, LoadedPresetDark = spec?.ColorPresetDark };
+        cb.ByAppearance.IsChecked = spec?.ColorByAppearance == true;
+        var names = ColorProfiles.Names();
+        cb.ProfileShown = names.Length > 0;
+        var choices = names.Select(n => (n, n));
+        Fill(cb.Profile, choices, spec?.ColorProfile, "(not installed)");
+        Fill(cb.ProfileDark, choices, spec?.ColorProfileDark, "(not installed)");
+        cb.ProfileRow = Field("Color profile", cb.Profile); cb.ProfileDarkRow = Field("Dark mode profile", cb.ProfileDark);
+        cb.PresetRow = Field("Color preset", cb.Preset); cb.PresetDarkRow = Field("Dark mode preset", cb.PresetDark);
+        cb.Panel = new StackPanel();
+        foreach (var e in new UIElement[] { cb.ProfileRow, cb.PresetRow, cb.ByAppearance, cb.ProfileDarkRow, cb.PresetDarkRow }) cb.Panel.Children.Add(e);
+        colors[m.Key] = cb;
+        cb.ByAppearance.Checked += (_, _) => ColorLayout(cb);
+        cb.ByAppearance.Unchecked += (_, _) => ColorLayout(cb);
+        ColorLayout(cb);
+        // The presets a monitor lists come from a DDC capabilities request (a second or more): asked off the UI thread.
+        void ShowPresets(int[] presets) {
+            if (!colors.TryGetValue(m.Key, out var now) || !ReferenceEquals(now, cb) || presets.Length == 0) return;
+            var list = presets.Select(v => (v.ToString(), ColorRule.PresetName(v))).ToList();
+            Fill(cb.Preset, list, spec?.ColorPreset?.ToString(), "(not listed)");
+            Fill(cb.PresetDark, list, spec?.ColorPresetDark?.ToString(), "(not listed)");
+            cb.PresetShown = true;
+            ColorLayout(cb); Refresh();
+        }
+        if (FixedNow != null) ShowPresets(ColorPresets.For(m.D));
+        else if (!m.D.Hdr) Task.Run(() => ColorPresets.For(m.D)).ContinueWith(t => { if (t.IsCompletedSuccessfully) Dispatcher.BeginInvoke(() => ShowPresets(t.Result)); });
+        return cb;
+    }
+
+    /// Rows: one choice, or a light and a dark one; titles say which. Nothing shows for a part the monitor cannot do.
+    static void ColorLayout(ColorBoxes cb) {
+        bool by = cb.ByAppearance.IsChecked == true;
+        static void Title(FrameworkElement row, string text) { if (row is Grid g && g.Children[0] is TextBlock t) t.Text = text; }
+        Title(cb.ProfileRow, by ? "Light mode profile" : "Color profile");
+        Title(cb.PresetRow, by ? "Light mode preset" : "Color preset");
+        cb.ProfileRow.Visibility = cb.ProfileShown ? Visibility.Visible : Visibility.Collapsed;
+        cb.ProfileDarkRow.Visibility = cb.ProfileShown && by ? Visibility.Visible : Visibility.Collapsed;
+        cb.PresetRow.Visibility = cb.PresetShown ? Visibility.Visible : Visibility.Collapsed;
+        cb.PresetDarkRow.Visibility = cb.PresetShown && by ? Visibility.Visible : Visibility.Collapsed;
+        cb.ByAppearance.Visibility = cb.Shown ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    static string? ProfileOf(ComboBox box, bool shown, string? loaded) => shown ? Pick(box) : loaded;
+    static int? PresetOf(ComboBox box, bool shown, int? loaded) => shown ? (Pick(box) is string t && int.TryParse(t, out var v) ? v : null) : loaded;
 
     static readonly (string tag, string text, string hint)[] Sources = [
         ("off", "Nothing (sliders only)", "Sliders and keyboard shortcuts only."),
@@ -471,7 +548,7 @@ sealed class SettingsWindow : Window {
         foreach (var (id, r) in tuneRows) r.box.Text = set.TryGetValue(id, out var v) ? Fmt(v) : "";
         roomBox.IsChecked = c.Tuning?.Theme?.Room ?? true;
 
-        monitors.Children.Clear(); rows.Clear();
+        monitors.Children.Clear(); rows.Clear(); colors.Clear();
         var external = app.Mons.Where(m => !m.D.Internal).ToList();
         if (external.Count == 0) monitors.Children.Add(Card("Monitors", new TextBlock { Text = "No external monitor connected. Plug one in to set its levels.", TextWrapping = TextWrapping.Wrap, Opacity = 0.75 }));
         foreach (var m in external) {
@@ -498,6 +575,7 @@ sealed class SettingsWindow : Window {
             rows.Add((m, label, day, blind, night, now, caption, haLevels, contrast, nightLights, nightLightsRow, contrast?.Text ?? "", nightLights.Text));
             var card = new List<UIElement> { Field("Name", label), Level("Day", day), Level("Blind closed", blind), Level("Night", night), nightLightsRow };
             if (contrast != null) card.Add(Contrast(contrast));
+            card.Add(BuildColor(m, spec).Panel);
             card.Add(nowRow); card.Add(caption);
             monitors.Children.Add(Card("\uE7F4  " + m.D.Friendly, card.ToArray()));
         }
@@ -541,6 +619,7 @@ sealed class SettingsWindow : Window {
             if (ShowsNightLights) text += " Lights on: after sunset with the room lights on; empty keeps Night plus the room-lights boost.";
             if (r.haLevels) text += " Home Assistant helpers set these levels; these apply only when it cannot be reached.";
             if (r.contrast != null) text += " Contrast is set when the monitor is detected; empty leaves it to the monitor.";
+            if (colors.TryGetValue(r.mon.Key, out var cc) && cc.Shown) text += " A color profile or preset is set when you save and at each switch between light and dark mode; one you pick yourself stays until the next switch.";
             r.caption.Text = text;
         }
     }
@@ -586,7 +665,13 @@ sealed class SettingsWindow : Window {
             }
             mons.Add(new SettingsEdit.Monitor(r.mon.D.Friendly, ConfigPatch.SuggestMatch(r.mon.D.Friendly), r.label.Text,
                                               Whole(r.day.Value), Whole(r.blind.Value), Whole(r.night.Value), contrast, r.contrast != null && !contrastKeep,
-                                              lit, ShowsNightLights && !litKeep));
+                                              lit, ShowsNightLights && !litKeep) {
+                ColorEditable = colors.TryGetValue(r.mon.Key, out var cs) && cs.Shown,
+                ColorProfile = colors.TryGetValue(r.mon.Key, out var c1) ? ProfileOf(c1.Profile, c1.ProfileShown, c1.LoadedProfile) : null,
+                ColorProfileDark = colors.TryGetValue(r.mon.Key, out var c2) ? ProfileOf(c2.ProfileDark, c2.ProfileShown, c2.LoadedProfileDark) : null,
+                ColorPreset = colors.TryGetValue(r.mon.Key, out var c3) ? PresetOf(c3.Preset, c3.PresetShown, c3.LoadedPreset) : null,
+                ColorPresetDark = colors.TryGetValue(r.mon.Key, out var c4) ? PresetOf(c4.PresetDark, c4.PresetShown, c4.LoadedPresetDark) : null,
+                ColorByAppearance = colors.TryGetValue(r.mon.Key, out var c5) && c5.ByAppearance.IsChecked == true });
         }
         var edit = new SettingsEdit(SourceTag, Coords?.lat, Coords?.lon, mons,
             haUrl.Text, autoSwitch.Text, sun.Text, cover.Text, lights.Text, values, roomBox.IsChecked == true) {

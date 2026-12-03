@@ -2,6 +2,7 @@
 //  - HDR on:  Windows "SDR content brightness" (many monitors ignore DDC brightness while HDR is on).
 //  - HDR off: DDC/CI brightness (VCP 0x10).
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Daylit;
 
@@ -94,6 +95,8 @@ static class Ddc {
     [DllImport("dxva2")] static extern bool DestroyPhysicalMonitors(uint n, Physical[] a);
     [DllImport("dxva2")] static extern bool GetVCPFeatureAndVCPFeatureReply(IntPtr h, byte code, IntPtr type, out uint cur, out uint max);
     [DllImport("dxva2")] static extern bool SetVCPFeature(IntPtr h, byte code, uint v);
+    [DllImport("dxva2")] static extern bool GetCapabilitiesStringLength(IntPtr h, out uint length);
+    [DllImport("dxva2", CharSet = CharSet.Ansi)] static extern bool CapabilitiesRequestAndCapabilitiesReply(IntPtr h, StringBuilder caps, uint length);
     static readonly object gate = new();
 
     public static string? DeviceOf(IntPtr hMon) {
@@ -117,7 +120,19 @@ static class Ddc {
         uint m = GetVCPFeatureAndVCPFeatureReply(h, code, IntPtr.Zero, out _, out uint max) && max > 0 ? max : 100;
         return SetVCPFeature(h, code, (uint)Math.Round(v * m / 100.0));
     }, false);
-    public const byte Brightness = 0x10, Contrast = 0x12;
+    /// The monitor's raw value for a code (no scaling), e.g. its color preset; null when it does not answer.
+    public static int? GetRaw(string gdi, byte code) => With<int?>(gdi, h =>
+        GetVCPFeatureAndVCPFeatureReply(h, code, IntPtr.Zero, out uint c, out _) ? (int)c : null, null);
+    /// True when the monitor acknowledged the write of a raw value (not scaled to 0–100).
+    public static bool SetRaw(string gdi, byte code, int v) => With(gdi, h => SetVCPFeature(h, code, (uint)v), false);
+    /// The MCCS capabilities string, e.g. "(prot(monitor)vcp(10 12 14(01 05)))"; null when the monitor does not give one.
+    /// Slow (a second or more) and holds the DDC lock meanwhile.
+    public static string? Capabilities(string gdi) => With<string?>(gdi, h => {
+        if (!GetCapabilitiesStringLength(h, out uint len) || len == 0 || len > 4096) return null;
+        var sb = new StringBuilder((int)len + 1);
+        return CapabilitiesRequestAndCapabilitiesReply(h, sb, len) && sb.Length > 0 ? sb.ToString() : null;
+    }, null);
+    public const byte Brightness = 0x10, Contrast = 0x12, ColorPreset = 0x14;
 }
 
 /// A detected external monitor plus its settings from config.json (if any entry matches).
@@ -138,6 +153,8 @@ sealed class Mon {
     public bool WriteFailing;                  // the last automatic write was refused (logged once, retried each tick)
     public int? Applied;                       // DDC: the level the monitor last took (ReadRules.AppliedAfter)
     public int? ContrastSet;                    // contrast written since the last display change, wake or reload (ContrastRule)
+    public ColorRule.Seen SeenProfile = new(), SeenPreset = new();   // what was last settled for the color profile / preset: a change by hand in the same stretch is held
+    public ColorRule.Seen? FailedProfile, FailedPreset;               // the settlement a refused write was for: not retried until the next display change, wake or reload
     /// A DDC monitor that has not reported its level yet can still be tried with the slider.
     public bool Untried => !D.Hdr && Reads == ReadState.Unknown && Cur == null;
     public bool Usable => (Cur != null || Untried) && Reads.Usable();

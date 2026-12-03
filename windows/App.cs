@@ -163,7 +163,7 @@ sealed partial class Controller {
         suggestDirty = true; stepCache.Clear(); notNumber.Clear(); suggestEpoch++; Suggestion = null; SuggestError = null;
         foreach (var m in Mons) {
             var before = m.Spec?.HomeAssistant;
-            m.Spec = Mon.Match(m.D, Cfg.Monitors); m.LastSet = m.LastTarget = m.Published = null; m.ContrastSet = null;
+            m.Spec = Mon.Match(m.D, Cfg.Monitors); m.LastSet = m.LastTarget = m.Published = null; m.ContrastSet = null; m.FailedProfile = m.FailedPreset = null;
             var after = m.Spec?.HomeAssistant;
             // Another "set" helper, or another Home Assistant: its current value is not a command (HaCacheRule).
             if (HaCacheRule.Stale(was?.Url, now?.Url, before?.Set, after?.Set)) { m.RemoteSeen = null; m.RemoteValue = null; }
@@ -300,11 +300,13 @@ sealed partial class Controller {
     void OnDisplays(object? s, EventArgs e) => ui.BeginInvoke(() => _ = Later(1500, "displays changed", ForgetContrast));
     /// The configured contrast is written again on the next tick. Called when the delayed tick after a
     /// display change or wake runs, so a tick in between can't use up the write before DDC is ready.
-    void ForgetContrast() { foreach (var m in Mons) m.ContrastSet = null; }
+    void ForgetContrast() { foreach (var m in Mons) { m.ContrastSet = null; m.FailedProfile = m.FailedPreset = null; } }
     void OnPrefs(object? s, UserPreferenceChangedEventArgs e) => ui.BeginInvoke(() => {
         if (e.Category is UserPreferenceCategory.General or UserPreferenceCategory.Color or UserPreferenceCategory.VisualStyle) {
             tray.Icon = Theme.SunIcon();
             panel.ApplyTheme();
+            // A color profile or preset that follows light / dark mode switches now, also with no source (no timer then).
+            if (Mons.Any(m => m.Spec?.ColorByAppearance == true)) _ = Later(600, "appearance changed");   // the registry settles just after the event
         }
     });
     async Task Later(int ms, string why, Action? first = null) { await Task.Delay(ms); first?.Invoke(); await Tick(why); }
@@ -628,12 +630,68 @@ sealed partial class Controller {
         }
     }
 
+    /// The color profile and DDC color preset each monitor should have now (ColorRule): written when its choice is new
+    /// for this stretch of light or dark mode, never over a change made by hand in the same stretch. The profile is
+    /// local to this PC; the preset goes over DDC, so an idle PC leaves it for when the user is back (the monitor may
+    /// be showing another computer) and HDR monitors have none. Both run with no source and on battery too.
+    async Task ApplyColor(Mon[] mons) {
+        bool dark = Theme.Dark;
+        bool idle = Win.IdleSeconds() >= Cfg.Tuned.IdleSeconds;
+        foreach (var m in mons) {
+            if (m.Spec is not { } spec) continue;
+            bool by = spec.ColorByAppearance == true;
+            var choice = ColorRule.ChoiceFor(spec.ColorProfile, spec.ColorPreset, spec.ColorProfileDark, spec.ColorPresetDark, by, dark);
+            bool period = ColorRule.Period(by, dark);
+            var d = m.D;
+
+            if (choice.Profile is string profile && ColorRule.IsFresh(profile, m.SeenProfile, period)) {
+                var settled = new ColorRule.Seen(period, profile);
+                if (!Equals(m.FailedProfile, settled)) {
+                    var (action, why) = await Task.Run(() => {
+                        try {
+                            var a = ColorRule.Decide(profile, ColorProfiles.Current(d), m.SeenProfile, period);
+                            return (a, a == ColorRule.Action.Write ? ColorProfiles.Set(d, profile) : null);
+                        } catch (Exception e) { return (ColorRule.Action.Write, e.Message); }
+                    });
+                    if (action != ColorRule.Action.Skip && why == null) {
+                        m.SeenProfile = settled;
+                        if (action == ColorRule.Action.Write) Log.Write($"color: {m.Label} set to \"{profile}\"" + (by ? $" ({(dark ? "dark" : "light")} mode)" : ""));
+                    } else if (why != null) {
+                        m.FailedProfile = settled;
+                        Log.Write($"color: {m.Label} did not take \"{profile}\": {why}");
+                    }
+                }
+            }
+
+            if (choice.Preset is int preset && !d.Hdr && ColorRule.IsFresh(preset.ToString(), m.SeenPreset, period)) {
+                var settled = new ColorRule.Seen(period, preset.ToString());
+                if (Equals(m.FailedPreset, settled)) continue;
+                if (idle) { idleWatch.Start(); continue; }   // the idle watcher ticks when the user is back
+                var gdi = d.Gdi;
+                var (action, ok) = await Task.Run(() => {
+                    try {
+                        var a = ColorRule.Decide(preset.ToString(), Ddc.GetRaw(gdi, Ddc.ColorPreset)?.ToString(), m.SeenPreset, period);
+                        return (a, a != ColorRule.Action.Write || Ddc.SetRaw(gdi, Ddc.ColorPreset, preset));
+                    } catch { return (ColorRule.Action.Write, false); }
+                });
+                if (action != ColorRule.Action.Skip && ok) {
+                    m.SeenPreset = settled;
+                    if (action == ColorRule.Action.Write) Log.Write($"color: {m.Label} preset set to {ColorRule.PresetName(preset)}" + (by ? $" ({(dark ? "dark" : "light")} mode)" : ""));
+                } else if (!ok) {
+                    m.FailedPreset = settled;
+                    Log.Write($"display: {m.Label} did not take color preset {ColorRule.PresetName(preset)}; trying again after the next display change, wake or reload");
+                }
+            }
+        }
+    }
+
     async Task TickOnce() {
         lastTick = DateTime.UtcNow;
         int gen = generation;
         RefreshDisplays(await Task.Run(Native.ActiveDisplays));
         var mons = Mons.ToArray();
         await ApplyContrast(mons);
+        await ApplyColor(mons);
         var beforeRead = mons.Select(m => m.Cur).ToArray();
         var cur = await Task.Run(() => mons.Select(m => { try { return m.Read(); } catch { return (int?)null; } }).ToArray());
         for (int i = 0; i < mons.Length; i++) {
