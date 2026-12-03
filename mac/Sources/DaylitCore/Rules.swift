@@ -665,46 +665,124 @@ public enum ColorRule {
     /// A DDC color preset (VCP 0x14) value is one byte.
     public static func validPreset(_ v: Int) -> Bool { (0...255).contains(v) }
 
-    /// The values a monitor lists for color preset (VCP 0x14) in its capabilities string, like
-    /// `(prot(monitor)vcp(02 10 14(01 05 0B) 16)mccs_ver(2.2))` gives [1, 5, 11]. Empty when it has no 0x14 or
-    /// lists no values: only presets the monitor names are offered.
-    public static func presets(fromCapabilities caps: String) -> [Int] {
-        let c = Array(caps.lowercased())
-        var start: Int?
+    /// The values a monitor lists for color preset (VCP 0x14) in its capabilities string, in its order, like
+    /// `(prot(monitor)vcp(02 10 14(01 05 0B) 16)mccs_ver(2.2))` gives [1, 5, 11]. nil when the string cannot be read:
+    /// empty, brackets that do not match (a cut-off answer), a code that is not hex, or a list with brackets inside it.
+    /// An empty list when it reads fine but lists no preset values, so nothing may be sent. Same shapes as the input
+    /// feature's parser (VCP 0x60): the string ends at the first NUL, codes are two hex digits each with or without
+    /// spaces between them (`101214(01 05)`), and a space may come before a bracket (`vcp (14 (01 05))`).
+    public static func presets(fromCapabilities text: String) -> [Int]? {
+        let t = (text.split(separator: "\0", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, let top = groups(Array(t.utf8)), top.count == 1, top[0].name.isEmpty, let body = top[0].body,
+              let parts = groups(body) else { return nil }
+        var out: [Int] = []
+        for p in parts where p.name.lowercased() == "vcp" {
+            guard let b = p.body, let v = presets(inVCP: b) else { return nil }
+            for x in v where !out.contains(x) { out.append(x) }
+        }
+        return out
+    }
+
+    private static func isSpace(_ c: UInt8) -> Bool { c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D }
+
+    private static func nibble(_ c: UInt8) -> Int? {
+        switch c {
+        case 0x30...0x39: return Int(c) - 0x30
+        case 0x41...0x46: return Int(c) - 0x41 + 10
+        case 0x61...0x66: return Int(c) - 0x61 + 10
+        default: return nil
+        }
+    }
+
+    /// The byte written as two hex digits at `i`, or nil.
+    private static func byte(_ b: [UInt8], _ i: Int) -> Int? {
+        guard i + 1 < b.count, let h = nibble(b[i]), let l = nibble(b[i + 1]) else { return nil }
+        return h * 16 + l
+    }
+
+    /// The index of the bracket that closes the one at `open`, or nil.
+    private static func close(_ b: [UInt8], _ open: Int) -> Int? {
+        var depth = 0, k = open
+        while k < b.count {
+            if b[k] == 0x28 { depth += 1 } else if b[k] == 0x29 { depth -= 1; if depth == 0 { return k } }
+            k += 1
+        }
+        return nil
+    }
+
+    /// The values of every feature 0x14 in a `vcp(...)` body; nil when the body cannot be read.
+    private static func presets(inVCP b: [UInt8]) -> [Int]? {
+        var out: [Int] = []
         var i = 0
-        while i + 4 <= c.count {
-            if c[i] == "v", c[i + 1] == "c", c[i + 2] == "p", c[i + 3] == "(",
-               i == 0 || !(c[i - 1].isLetter || c[i - 1].isNumber || c[i - 1] == "_") { start = i + 4; break }
-            i += 1
+        while i < b.count {
+            if isSpace(b[i]) { i += 1; continue }
+            guard let code = byte(b, i) else { return nil }
+            i += 2
+            var j = i
+            while j < b.count, isSpace(b[j]) { j += 1 }
+            guard j < b.count, b[j] == 0x28 else { continue }
+            guard let k = close(b, j) else { return nil }
+            if code == 0x14 {
+                guard let v = values(Array(b[(j + 1)..<k])) else { return nil }
+                for x in v where !out.contains(x) { out.append(x) }
+            }
+            i = k + 1
         }
-        guard var j = start else { return [] }
-        var depth = 1
-        var token = "", lastCode = "", values: [Int] = []
-        func flushValue() {
-            if depth == 2, let v = Int(token, radix: 16), (0...255).contains(v), !values.contains(v) { values.append(v) }
-            token = ""
+        return out
+    }
+
+    /// The preset values in the brackets of feature 0x14: bytes, 0 skipped; nil for anything else (a nested group too).
+    private static func values(_ b: [UInt8]) -> [Int]? {
+        var out: [Int] = []
+        var i = 0
+        while i < b.count {
+            if isSpace(b[i]) { i += 1; continue }
+            guard let v = byte(b, i) else { return nil }
+            i += 2
+            if (1...255).contains(v), !out.contains(v) { out.append(v) }
         }
-        while j < c.count {
-            let ch = c[j]; j += 1
-            if ch == "(" {
-                if depth == 1 { if !token.isEmpty { lastCode = token }; values = [] }
-                token = ""; depth += 1
-            } else if ch == ")" {
-                if depth == 2 { flushValue(); if Int(lastCode, radix: 16) == 0x14 { return values } }
-                else if depth == 1 { return [] }
-                depth -= 1; token = ""
-                if depth == 1 { lastCode = "" }
-            } else if ch.isHexDigit {
-                if depth <= 2 { token.append(ch) }
-            } else if depth == 1 {
-                if !token.isEmpty { lastCode = token }
-                token = ""
+        return out
+    }
+
+    /// Words and bracketed bodies in a row: `name(body) other name2(body)`. nil when brackets do not match.
+    private static func groups(_ b: [UInt8]) -> [(name: String, body: [UInt8]?)]? {
+        var out: [(name: String, body: [UInt8]?)] = []
+        var i = 0
+        while i < b.count {
+            if isSpace(b[i]) { i += 1; continue }
+            var j = i
+            while j < b.count, b[j] != 0x28, b[j] != 0x29, !isSpace(b[j]) { j += 1 }
+            let name = String(decoding: b[i..<j], as: UTF8.self)
+            if j < b.count, b[j] == 0x29 { return nil }
+            var open = j
+            while open < b.count, isSpace(b[open]) { open += 1 }   // `vcp (` is `vcp(`
+            if open < b.count, b[open] == 0x28 {
+                guard let k = close(b, open) else { return nil }
+                out.append((name, Array(b[(open + 1)..<k])))
+                i = k + 1
             } else {
-                flushValue()
+                out.append((name, nil))
+                i = j
             }
         }
-        return []
+        return out
     }
+
+    /// The preset to send: `value` only when the monitor was seen to list it. No list (not read, or it failed), an
+    /// empty one, or a value outside it (256, 0, a typo in the config) sends nothing.
+    public static func presetToSend(_ value: Int?, listed: [Int]?) -> Int? {
+        guard let v = value, validPreset(v), let listed, listed.contains(v) else { return nil }
+        return v
+    }
+
+    /// After a pass with no target for this property, the record of the previous stretch is forgotten, so coming back to a
+    /// stretch with a target settles it again (a dark mode with "Don't change" must not leave light mode's record behind).
+    public static func settledAfterEmpty(target: String?, seen: Seen, period: Bool) -> Seen {
+        guard clean(target) == nil else { return seen }
+        return seen.period == period && seen.target == nil ? seen : Seen(period: period, target: nil)
+    }
+
     /// The MCCS names for color preset values; anything else is shown by its number.
     public static func presetName(_ v: Int) -> String {
         let named: [Int: String] = [1: "sRGB", 2: "Native", 3: "4000 K", 4: "5000 K", 5: "6500 K", 6: "7500 K", 7: "8200 K",

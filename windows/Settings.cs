@@ -72,33 +72,47 @@ sealed class SettingsWindow : Window {
         box.SelectedIndex = Math.Max(0, at);
     }
 
-    ColorBoxes BuildColor(Mon m, MonitorConfig? spec) {
+    /// The profiles in the color folder, read once per Settings window (it opens each file) and off the UI thread; every
+    /// monitor's pickers wait for the same read.
+    Task<string[]> profileNames = Task.FromResult(Array.Empty<string>());
+
+    /// `blocked`: why this monitor gets no color pickers (its file entry or screen name is shared), or null. Its keys in
+    /// the file are kept as they are.
+    ColorBoxes BuildColor(Mon m, MonitorConfig? spec, string? blocked) {
         var cb = new ColorBoxes {
             LoadedProfile = spec?.ColorProfile, LoadedProfileDark = spec?.ColorProfileDark,
             LoadedPreset = spec?.ColorPreset, LoadedPresetDark = spec?.ColorPresetDark };
         cb.ByAppearance.IsChecked = spec?.ColorByAppearance == true;
-        var names = ColorProfiles.Names();
-        cb.ProfileShown = names.Length > 0;
-        var choices = names.Select(n => (n, n));
-        Fill(cb.Profile, choices, spec?.ColorProfile, "(not installed)");
-        Fill(cb.ProfileDark, choices, spec?.ColorProfileDark, "(not installed)");
         cb.ProfileRow = Field("Color profile", cb.Profile); cb.ProfileDarkRow = Field("Dark mode profile", cb.ProfileDark);
         cb.PresetRow = Field("Color preset", cb.Preset); cb.PresetDarkRow = Field("Dark mode preset", cb.PresetDark);
         cb.Panel = new StackPanel();
         foreach (var e in new UIElement[] { cb.ProfileRow, cb.PresetRow, cb.ByAppearance, cb.ProfileDarkRow, cb.PresetDarkRow }) cb.Panel.Children.Add(e);
+        if (blocked != null) cb.Panel.Children.Add(Hint(blocked));
         colors[m.Key] = cb;
         cb.ByAppearance.Checked += (_, _) => ColorLayout(cb);
         cb.ByAppearance.Unchecked += (_, _) => ColorLayout(cb);
         ColorLayout(cb);
-        // The presets a monitor lists come from a DDC capabilities request (a second or more): asked off the UI thread.
-        void ShowPresets(int[] presets) {
-            if (!colors.TryGetValue(m.Key, out var now) || !ReferenceEquals(now, cb) || presets.Length == 0) return;
+        if (blocked != null) return cb;
+        bool Current() => colors.TryGetValue(m.Key, out var now) && ReferenceEquals(now, cb);
+        void ShowNames(string[] names) {
+            if (!Current() || names.Length == 0) return;
+            var choices = names.Select(n => (n, n));
+            Fill(cb.Profile, choices, spec?.ColorProfile, "(not installed)");
+            Fill(cb.ProfileDark, choices, spec?.ColorProfileDark, "(not installed)");
+            cb.ProfileShown = true;
+            ColorLayout(cb); Refresh();
+        }
+        // The presets a monitor lists come from a DDC capabilities request (seconds): asked off the UI thread.
+        void ShowPresets(List<int>? presets) {
+            if (!Current() || presets == null || presets.Count == 0) return;
             var list = presets.Select(v => (v.ToString(), ColorRule.PresetName(v))).ToList();
             Fill(cb.Preset, list, spec?.ColorPreset?.ToString(), "(not listed)");
             Fill(cb.PresetDark, list, spec?.ColorPresetDark?.ToString(), "(not listed)");
             cb.PresetShown = true;
             ColorLayout(cb); Refresh();
         }
+        if (profileNames.IsCompleted) ShowNames(profileNames.Result);
+        else profileNames.ContinueWith(t => { if (t.IsCompletedSuccessfully) Dispatcher.BeginInvoke(() => ShowNames(t.Result)); });
         if (FixedNow != null) ShowPresets(ColorPresets.For(m.D));
         else if (!m.D.Hdr) Task.Run(() => ColorPresets.For(m.D)).ContinueWith(t => { if (t.IsCompletedSuccessfully) Dispatcher.BeginInvoke(() => ShowPresets(t.Result)); });
         return cb;
@@ -551,6 +565,9 @@ sealed class SettingsWindow : Window {
         monitors.Children.Clear(); rows.Clear(); colors.Clear();
         var external = app.Mons.Where(m => !m.D.Internal).ToList();
         if (external.Count == 0) monitors.Children.Add(Card("Monitors", new TextBlock { Text = "No external monitor connected. Plug one in to set its levels.", TextWrapping = TextWrapping.Wrap, Opacity = 0.75 }));
+        profileNames = ColorProfiles.FixedNames != null ? Task.FromResult(ColorProfiles.FixedNames) : Task.Run(ColorProfiles.Names);
+        var entryKeys = new HashSet<string>();   // the config entry each monitor saves into (ConfigPatch gives it to the first one only)
+        var matches = (c.Monitors ?? []).Select(x => x.Match).ToList();
         foreach (var m in external) {
             var spec = Mon.Match(m.D, c.Monitors);
             var label = new TextBox { Text = !string.IsNullOrWhiteSpace(spec?.Label) ? spec!.Label! : m.D.Friendly };
@@ -575,7 +592,11 @@ sealed class SettingsWindow : Window {
             rows.Add((m, label, day, blind, night, now, caption, haLevels, contrast, nightLights, nightLightsRow, contrast?.Text ?? "", nightLights.Text));
             var card = new List<UIElement> { Field("Name", label), Level("Day", day), Level("Blind closed", blind), Level("Night", night), nightLightsRow };
             if (contrast != null) card.Add(Contrast(contrast));
-            card.Add(BuildColor(m, spec).Panel);
+            string? blocked = m.D.SharedGdi ? "Color settings are off while another display has the same screen name (Duplicate mode)."
+                : !entryKeys.Add(MonitorMatch.Best(m.D.Friendly, matches) is int mi ? $"entry {mi}" : "new " + ConfigPatch.SuggestMatch(m.D.Friendly).ToLowerInvariant())
+                    ? "Another monitor with the same name uses the same entry in config.json, so color choices are saved for the first one only."
+                : null;
+            card.Add(BuildColor(m, spec, blocked).Panel);
             card.Add(nowRow); card.Add(caption);
             monitors.Children.Add(Card("\uE7F4  " + m.D.Friendly, card.ToArray()));
         }

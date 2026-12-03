@@ -221,7 +221,6 @@ import DaylitCore
             }
             if let o = old[s.uuid] {
                 m.level = o.level
-                m.colorSeen = o.colorSeen
                 // Another "set" helper, or another Home Assistant: its current value is not a command (HACacheRule).
                 if !HACacheRule.stale(oldURL: o.haURL, newURL: m.haURL, oldEntity: o.ha?.set, newEntity: m.ha?.set) {
                     m.remoteSeen = o.remoteSeen; m.remoteValue = o.remoteValue
@@ -263,28 +262,45 @@ import DaylitCore
 
     /// The color profile each display should have now (ColorRule): written when its choice is new for this stretch of
     /// light or dark mode, never over a change made by hand in the same stretch. Local to this Mac, so it does not wait
-    /// for the user to be back, and it runs with no source and on battery too.
+    /// for the user to be back, and it runs with no source and on battery too. What was settled is kept by display (its
+    /// UUID) for the whole run, so a monitor that is unplugged and plugged back in the same stretch is not written over.
     func applyColor() {
         let dark = Appearance.isDark
+        var installed: [ColorProfiles.Option]? = nil   // scanned when something is to be written, once per pass
         for i in mons.indices {
             let m = mons[i]
             let target = ColorRule.choice(profile: m.colorProfile, preset: nil, darkProfile: m.colorProfileDark, darkPreset: nil,
                                           byAppearance: m.colorByAppearance, dark: dark).profile
             let period = ColorRule.period(byAppearance: m.colorByAppearance, dark: dark)
-            guard let target, ColorRule.isFresh(target: target, seen: m.colorSeen, period: period) else { continue }
+            var seen = colorSeen[m.uuid] ?? ColorRule.Seen()
+            seen = ColorRule.settledAfterEmpty(target: target, seen: seen, period: period)
+            colorSeen[m.uuid] = seen
+            guard let target, ColorRule.isFresh(target: target, seen: seen, period: period) else { continue }
             let settled = ColorRule.Seen(period: period, target: target)
             if m.colorFailed == settled { continue }
-            switch ColorRule.decide(target: target, current: ColorProfiles.current(m.id), seen: m.colorSeen, period: period) {
+            switch ColorRule.decide(target: target, current: ColorProfiles.current(m.id), seen: seen, period: period) {
             case .skip: break
-            case .record: mons[i].colorSeen = settled
+            case .record: colorSeen[m.uuid] = settled
             case .write:
-                if let why = ColorProfiles.set(target, uuid: m.uuid) {
+                let list = installed ?? ColorProfiles.installed()
+                installed = list
+                switch ColorProfiles.set(target, uuid: m.uuid, installed: list) {
+                case .done:
+                    colorSeen[m.uuid] = settled
+                    Log.write("color: \(m.label) set to \"\(target)\"" + (m.colorByAppearance ? " (\(dark ? "dark" : "light") mode)" : ""))
+                case .missing:
+                    // Right after login ColorSync may still be filling its list: look again at the next checks (every 5 s)
+                    // before giving up, and give up for this display until the next display change, wake or reload.
+                    installed = nil
+                    mons[i].colorMissing += 1
+                    if mons[i].colorMissing >= 6 {
+                        mons[i].colorFailed = settled
+                        Log.write("color: \(m.label) did not take \"\(target)\": profile is not installed")
+                    }
+                case .refused(let why):
                     // Not recorded as settled, and not tried again until the next display change, wake or reload.
                     Log.write("color: \(m.label) did not take \"\(target)\": \(why)")
                     mons[i].colorFailed = settled
-                } else {
-                    mons[i].colorSeen = settled
-                    Log.write("color: \(m.label) set to \"\(target)\"" + (m.colorByAppearance ? " (\(dark ? "dark" : "light") mode)" : ""))
                 }
             }
         }
@@ -711,6 +727,7 @@ import DaylitCore
     /// The last levels and blind position Home Assistant gave. With Home Assistant down, the sun drives
     /// the target but these stay, so a network blip does not swap them for the defaults and move the screens.
     var lastHALevels: [String: [Double]] = [:]
+    var colorSeen: [String: ColorRule.Seen] = [:]   // by display UUID, for the whole run (applyColor)
     var lastHAPos: Double?
     /// The room lights Home Assistant last gave: a monitor with a nightLights level keeps them while it is down.
     var lastHALights: Bool?

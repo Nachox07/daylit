@@ -631,30 +631,45 @@ sealed partial class Controller {
     }
 
     /// The color profile and DDC color preset each monitor should have now (ColorRule): written when its choice is new
-    /// for this stretch of light or dark mode, never over a change made by hand in the same stretch. The profile is
-    /// local to this PC; the preset goes over DDC, so an idle PC leaves it for when the user is back (the monitor may
-    /// be showing another computer) and HDR monitors have none. Both run with no source and on battery too.
+    /// for this stretch of light or dark mode, never over a change made by hand in the same stretch. What was settled is
+    /// kept by device path for the whole run (Mon.Color), so a monitor plugged back in the same stretch is not written
+    /// over. A monitor whose screen name another display shares (Duplicate mode, a laptop panel too) is left alone: the
+    /// name no longer says which one is meant. The profile is local to this PC; the preset goes over DDC, so an idle PC
+    /// leaves it for when the user is back (the monitor may be showing another computer), HDR monitors have none, and
+    /// only a value the monitor lists in its capabilities is ever sent. Both run with no source and on battery too.
     async Task ApplyColor(Mon[] mons) {
         bool dark = Theme.Dark;
         bool idle = Win.IdleSeconds() >= Cfg.Tuned.IdleSeconds;
         foreach (var m in mons) {
-            if (m.Spec is not { } spec) continue;
-            bool by = spec.ColorByAppearance == true;
-            var choice = ColorRule.ChoiceFor(spec.ColorProfile, spec.ColorPreset, spec.ColorProfileDark, spec.ColorPresetDark, by, dark);
+            var spec = m.Spec;
+            bool by = spec?.ColorByAppearance == true;
+            var choice = spec == null ? new ColorRule.Choice(null, null)
+                : ColorRule.ChoiceFor(spec.ColorProfile, spec.ColorPreset, spec.ColorProfileDark, spec.ColorPresetDark, by, dark);
             bool period = ColorRule.Period(by, dark);
+            var mem = m.Color;
+            mem.Profile = ColorRule.SettledAfterEmpty(choice.Profile, mem.Profile, period);
+            mem.Preset = ColorRule.SettledAfterEmpty(choice.Preset?.ToString(), mem.Preset, period);
             var d = m.D;
+            if (d.SharedGdi) continue;
 
-            if (choice.Profile is string profile && ColorRule.IsFresh(profile, m.SeenProfile, period)) {
+            // No profile chosen at all any more (cleared in Settings or the file): put back what Daylit changed, nothing else.
+            if (string.IsNullOrWhiteSpace(spec?.ColorProfile) && string.IsNullOrWhiteSpace(spec?.ColorProfileDark) && ColorProfiles.AnyChanges) {
+                var undone = await Task.Run(() => { try { return ColorProfiles.HasChanges(d) ? ColorProfiles.Restore(d) : null; } catch (Exception e) { return e.Message; } });
+                if (undone != null) Log.Write($"color: {m.Label} could not put its profile back: {undone}");
+            }
+
+            if (choice.Profile is string profile && ColorRule.IsFresh(profile, mem.Profile, period)) {
                 var settled = new ColorRule.Seen(period, profile);
                 if (!Equals(m.FailedProfile, settled)) {
+                    var seen = mem.Profile;
                     var (action, why) = await Task.Run(() => {
                         try {
-                            var a = ColorRule.Decide(profile, ColorProfiles.Current(d), m.SeenProfile, period);
+                            var a = ColorRule.Decide(profile, ColorProfiles.Current(d), seen, period);
                             return (a, a == ColorRule.Action.Write ? ColorProfiles.Set(d, profile) : null);
                         } catch (Exception e) { return (ColorRule.Action.Write, e.Message); }
                     });
                     if (action != ColorRule.Action.Skip && why == null) {
-                        m.SeenProfile = settled;
+                        mem.Profile = settled;
                         if (action == ColorRule.Action.Write) Log.Write($"color: {m.Label} set to \"{profile}\"" + (by ? $" ({(dark ? "dark" : "light")} mode)" : ""));
                     } else if (why != null) {
                         m.FailedProfile = settled;
@@ -663,23 +678,26 @@ sealed partial class Controller {
                 }
             }
 
-            if (choice.Preset is int preset && !d.Hdr && ColorRule.IsFresh(preset.ToString(), m.SeenPreset, period)) {
+            if (choice.Preset is int preset && !d.Hdr && ColorRule.IsFresh(preset.ToString(), mem.Preset, period)) {
                 var settled = new ColorRule.Seen(period, preset.ToString());
                 if (Equals(m.FailedPreset, settled)) continue;
                 if (idle) { idleWatch.Start(); continue; }   // the idle watcher ticks when the user is back
-                var gdi = d.Gdi;
-                var (action, ok) = await Task.Run(() => {
+                var key = m.Key;
+                var seen = mem.Preset;
+                var (action, sent, reason) = await Task.Run(() => {
                     try {
-                        var a = ColorRule.Decide(preset.ToString(), Ddc.GetRaw(gdi, Ddc.ColorPreset)?.ToString(), m.SeenPreset, period);
-                        return (a, a != ColorRule.Action.Write || Ddc.SetRaw(gdi, Ddc.ColorPreset, preset));
-                    } catch { return (ColorRule.Action.Write, false); }
+                        // Only a value the monitor was seen to list; nothing when the list was not read or the value is not on it.
+                        if (ColorRule.PresetToSend(preset, ColorPresets.For(d)) is not int send) return (ColorRule.Action.Write, false, "the monitor does not list it (or its capabilities could not be read)");
+                        var a = ColorRule.Decide(send.ToString(), Ddc.GetRaw(key, Ddc.ColorPreset)?.ToString(), seen, period);
+                        return (a, a != ColorRule.Action.Write || Ddc.SetRaw(key, Ddc.ColorPreset, send), "the monitor refused it");
+                    } catch { return (ColorRule.Action.Write, false, "the monitor did not answer"); }
                 });
-                if (action != ColorRule.Action.Skip && ok) {
-                    m.SeenPreset = settled;
+                if (action != ColorRule.Action.Skip && sent) {
+                    mem.Preset = settled;
                     if (action == ColorRule.Action.Write) Log.Write($"color: {m.Label} preset set to {ColorRule.PresetName(preset)}" + (by ? $" ({(dark ? "dark" : "light")} mode)" : ""));
-                } else if (!ok) {
+                } else if (!sent) {
                     m.FailedPreset = settled;
-                    Log.Write($"display: {m.Label} did not take color preset {ColorRule.PresetName(preset)}; trying again after the next display change, wake or reload");
+                    Log.Write($"display: {m.Label} did not take color preset {ColorRule.PresetName(preset)}: {reason}; trying again after the next display change, wake or reload");
                 }
             }
         }

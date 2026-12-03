@@ -158,6 +158,7 @@ final class ParityTests: XCTestCase {
                 let target = ColorRule.choice(profile: optStr(i["profile"]), preset: nil, darkProfile: optStr(i["darkProfile"]), darkPreset: nil,
                                               byAppearance: byAppearance, dark: dark).profile
                 let period = ColorRule.period(byAppearance: byAppearance, dark: dark)
+                seen = ColorRule.settledAfterEmpty(target: target, seen: seen, period: period)
                 switch ColorRule.decide(target: target, current: display, seen: seen, period: period) {
                 case .skip: break
                 case .record: seen = .init(period: period, target: target)
@@ -166,7 +167,10 @@ final class ParityTests: XCTestCase {
                 shown.append(display ?? NSNull())
             }
             return shown
-        case "presets": return ColorRule.presets(fromCapabilities: str(i["caps"]))
+        case "presets": return ColorRule.presets(fromCapabilities: str(i["caps"])).map { $0 as Any } ?? NSNull()
+        case "presetToSend":
+            let listed = isNull(i["listed"]) ? nil : (i["listed"] as? [Any] ?? []).map { int($0) }
+            return ColorRule.presetToSend(optInt(i["value"]), listed: listed).map { $0 as Any } ?? NSNull()
         case "presetName": return ColorRule.presetName(int(i["v"]))
         case "isDisplayProfile":
             let hex = Array(str(i["header"]))

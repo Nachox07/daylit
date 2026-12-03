@@ -138,6 +138,7 @@ struct MonitorDraft: Identifiable {
     var colorNames: [String] = []  // display profiles to pick from; empty: no pickers, and the file's color keys are kept
     var colorProfile: String? = nil, colorProfileDark: String? = nil   // nil = leave the profile alone
     var colorByAppearance = false  // one profile for light mode and one for dark
+    var colorShared = false        // another monitor shown here uses the same config entry: its color choices are saved for the first only
     var colorPreset: Int? = nil, colorPresetDark: Int? = nil   // kept as loaded: color presets are set on Windows only
 }
 
@@ -645,6 +646,7 @@ struct SettingsView: View {
         if showsNightLights { s += " Lights on: after sunset with the room lights on; empty keeps Night plus the room-lights boost." }
         if d.haLevels { s += " Home Assistant helpers set these levels; these apply only when it cannot be reached." }
         if d.contrastApplies { s += " Contrast is set when the monitor is detected; empty leaves it to the monitor." }
+        if d.colorShared { s += " Another monitor with the same name uses the same entry in config.json, so color choices are saved for the first one only." }
         if !d.colorNames.isEmpty { s += " A color profile is set when you save and at each switch between light and dark mode; one you pick yourself stays until the next switch." }
         return s
     }
@@ -666,8 +668,12 @@ struct SettingsView: View {
         tvLoaded = tvNumbers.compactMapValues { $0 }.mapValues { abs($0) < 1e9 ? Self.fmt($0) : String($0) }   // fmt traps on a huge value
         tvText = tvLoaded
         tvHiDPILoaded = c.tv?.hiDPI; tvHiDPI = c.tv?.hiDPI ?? true
+        var entryKeys = Set<String>()   // the config entry each monitor saves into (ConfigPatch gives it to the first one only)
+        let matches = c.monitors?.map(\.match) ?? []
         monitors = m.mons.map { mon in
             let cfg = c.monitor(for: mon.name)
+            let entry = MonitorMatch.best(name: mon.name, matches: matches).map { "entry \($0)" } ?? "new " + CLI.suggestMatch(mon.name).lowercased()
+            let shared = !entryKeys.insert(entry).inserted
             let ha = cfg?.homeAssistant
             return MonitorDraft(id: mon.uuid, name: mon.name, label: cfg?.label ?? mon.name,
                                 day: cfg?.day ?? 70, blindDown: cfg?.blindDown ?? 40, night: cfg?.night ?? 20,
@@ -676,11 +682,25 @@ struct SettingsView: View {
                                 contrastLoaded: cfg?.contrast.map { Self.fmt($0) } ?? "",
                                 nightLights: cfg?.nightLights.map { Self.fmt($0) } ?? "",
                                 nightLightsLoaded: cfg?.nightLights.map { Self.fmt($0) } ?? "",
-                                colorNames: ColorProfiles.names(for: mon.uuid), colorProfile: cfg?.colorProfile, colorProfileDark: cfg?.colorProfileDark,
-                                colorByAppearance: cfg?.colorByAppearance ?? false, colorPreset: cfg?.colorPreset, colorPresetDark: cfg?.colorPresetDark)
+                                colorNames: shared ? [] : ColorProfiles.fixedNames ?? [], colorProfile: cfg?.colorProfile, colorProfileDark: cfg?.colorProfileDark,
+                                colorByAppearance: cfg?.colorByAppearance ?? false, colorShared: shared, colorPreset: cfg?.colorPreset, colorPresetDark: cfg?.colorPresetDark)
         }
+        if ColorProfiles.fixedNames == nil { loadColorNames() }
         error = opened.blockedReason   // an evicted or unreadable file shows defaults here; save() refuses until it reads
         note = opened.data.map(ConfigText.hasComments) == true ? "Saving removes the comments in config.json." : nil
+    }
+
+    /// Fills the profile pickers once the installed profiles are read: one scan for every monitor, off the main thread
+    /// (it opens each profile file). Until then the pickers are not shown and the file's color keys are kept.
+    func loadColorNames() {
+        let ids = monitors.map(\.id)
+        Task { @MainActor in
+            let installed = await Task.detached(priority: .userInitiated) { ColorProfiles.installed() }.value
+            guard monitors.map(\.id) == ids else { return }   // the window was reloaded meanwhile
+            for i in monitors.indices where !monitors[i].colorShared {
+                monitors[i].colorNames = ColorProfiles.names(for: monitors[i].id, installed: installed)
+            }
+        }
     }
 
     func edit() -> SettingsEdit? {

@@ -191,6 +191,7 @@ public class ParityTests {
                     bool dark = Bool(step["dark"]), by = Bool(i["byAppearance"]);
                     var target = ColorRule.ChoiceFor(OptStr(i["profile"]), null, OptStr(i["darkProfile"]), null, by, dark).Profile;
                     bool period = ColorRule.Period(by, dark);
+                    seen = ColorRule.SettledAfterEmpty(target, seen, period);
                     switch (ColorRule.Decide(target, display, seen, period)) {
                         case ColorRule.Action.Record: seen = new ColorRule.Seen(period, target); break;
                         case ColorRule.Action.Write when !Bool(step["refuse"]): display = target; seen = new ColorRule.Seen(period, target); break;
@@ -198,7 +199,10 @@ public class ParityTests {
                     shown.Add(display);
                 }
                 return shown;
-            case "presets": return new JsonArray(ColorRule.PresetsFromCapabilities(Str(i["caps"])).Select(n => (JsonNode)n).ToArray());
+            case "presets": return ColorRule.PresetsFromCapabilities(Str(i["caps"])) is { } list ? new JsonArray(list.Select(n => (JsonNode)n).ToArray()) : null;
+            case "presetToSend":
+                int[]? listed = IsNull(i["listed"]) ? null : Nums(i["listed"]).Select(n => (int)n).ToArray();
+                return ColorRule.PresetToSend(OptInt(i["value"]), listed);
             case "presetName": return ColorRule.PresetName(Int(i["v"]));
             case "isDisplayProfile": return ColorRule.IsDisplayProfile(Convert.FromHexString(Str(i["header"])));
             default: throw new UnknownFunction(fn);

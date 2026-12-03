@@ -603,44 +603,109 @@ static class ColorRule {
     /// A DDC color preset (VCP 0x14) value is one byte.
     public static bool ValidPreset(int v) => v is >= 0 and <= 255;
 
-    /// The values a monitor lists for color preset (VCP 0x14) in its capabilities string, like
-    /// `(prot(monitor)vcp(02 10 14(01 05 0B) 16)mccs_ver(2.2))` gives [1, 5, 11]. Empty when it has no 0x14 or
-    /// lists no values: only presets the monitor names are offered.
-    public static int[] PresetsFromCapabilities(string caps) {
-        var c = caps.ToLowerInvariant();
-        int j = -1;
-        for (int i = 0; i + 4 <= c.Length; i++)
-            if (c[i] == 'v' && c[i + 1] == 'c' && c[i + 2] == 'p' && c[i + 3] == '(' && (i == 0 || !(char.IsLetterOrDigit(c[i - 1]) || c[i - 1] == '_'))) { j = i + 4; break; }
-        if (j < 0) return [];
-        int depth = 1;
-        string token = "", lastCode = "";
-        var values = new List<int>();
-        void FlushValue() {
-            if (depth == 2 && int.TryParse(token, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out int v)
-                && v is >= 0 and <= 255 && !values.Contains(v)) values.Add(v);
-            token = "";
+    /// The values a monitor lists for color preset (VCP 0x14) in its capabilities string, in its order, like
+    /// `(prot(monitor)vcp(02 10 14(01 05 0B) 16)mccs_ver(2.2))` gives [1, 5, 11]. null when the string cannot be read:
+    /// empty, brackets that do not match (a cut-off answer), a code that is not hex, or a list with brackets inside it.
+    /// An empty list when it reads fine but lists no preset values, so nothing may be sent. Same shapes as the input
+    /// feature's parser (VCP 0x60): the string ends at the first NUL, codes are two hex digits each with or without
+    /// spaces between them (`101214(01 05)`), and a space may come before a bracket (`vcp (14 (01 05))`).
+    public static List<int>? PresetsFromCapabilities(string text) {
+        var t = (text.IndexOf('\0') is var nul and >= 0 ? text[..nul] : text).Trim();
+        if (t.Length == 0 || Groups(t) is not { Count: 1 } top || top[0].Name.Length != 0 || top[0].Body is not { } body || Groups(body) is not { } parts) return null;
+        var list = new List<int>();
+        foreach (var p in parts) {
+            if (!p.Name.Equals("vcp", StringComparison.OrdinalIgnoreCase)) continue;
+            if (p.Body is not { } b || PresetsInVcp(b) is not { } v) return null;
+            foreach (var x in v) if (!list.Contains(x)) list.Add(x);
         }
-        for (; j < c.Length; j++) {
-            char ch = c[j];
-            if (ch == '(') {
-                if (depth == 1) { if (token != "") lastCode = token; values.Clear(); }
-                token = ""; depth++;
-            } else if (ch == ')') {
-                if (depth == 2) {
-                    FlushValue();
-                    if (int.TryParse(lastCode, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out int code) && code == 0x14) return values.ToArray();
-                } else if (depth == 1) return [];
-                depth--; token = "";
-                if (depth == 1) lastCode = "";
-            } else if (Uri.IsHexDigit(ch)) {
-                if (depth <= 2) token += ch;
-            } else if (depth == 1) {
-                if (token != "") lastCode = token;
-                token = "";
-            } else FlushValue();
-        }
-        return [];
+        return list;
     }
+
+    static bool IsSpace(char c) => c is ' ' or '\t' or '\n' or '\r';
+
+    /// The byte written as two hex digits at `i`, or null.
+    static int? Byte(string b, int i) =>
+        i + 1 < b.Length && Uri.IsHexDigit(b[i]) && Uri.IsHexDigit(b[i + 1]) ? int.Parse(b.AsSpan(i, 2), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture) : null;
+
+    /// The index of the bracket that closes the one at `open`, or -1.
+    static int Closing(string b, int open) {
+        int depth = 0;
+        for (int k = open; k < b.Length; k++) {
+            if (b[k] == '(') depth++; else if (b[k] == ')') { depth--; if (depth == 0) return k; }
+        }
+        return -1;
+    }
+
+    /// The values of every feature 0x14 in a `vcp(...)` body; null when the body cannot be read.
+    static List<int>? PresetsInVcp(string b) {
+        var list = new List<int>();
+        int i = 0;
+        while (i < b.Length) {
+            if (IsSpace(b[i])) { i++; continue; }
+            if (Byte(b, i) is not int code) return null;
+            i += 2;
+            int j = i;
+            while (j < b.Length && IsSpace(b[j])) j++;
+            if (j >= b.Length || b[j] != '(') continue;
+            int k = Closing(b, j);
+            if (k < 0) return null;
+            if (code == 0x14) {
+                if (PresetValues(b[(j + 1)..k]) is not { } v) return null;
+                foreach (var x in v) if (!list.Contains(x)) list.Add(x);
+            }
+            i = k + 1;
+        }
+        return list;
+    }
+
+    /// The preset values in the brackets of feature 0x14: bytes, 0 skipped; null for anything else (a nested group too).
+    static List<int>? PresetValues(string b) {
+        var list = new List<int>();
+        int i = 0;
+        while (i < b.Length) {
+            if (IsSpace(b[i])) { i++; continue; }
+            if (Byte(b, i) is not int v) return null;
+            i += 2;
+            if (v is >= 1 and <= 255 && !list.Contains(v)) list.Add(v);
+        }
+        return list;
+    }
+
+    /// Words and bracketed bodies in a row: `name(body) other name2(body)`. null when brackets do not match.
+    static List<(string Name, string? Body)>? Groups(string b) {
+        var list = new List<(string, string?)>();
+        int i = 0;
+        while (i < b.Length) {
+            if (IsSpace(b[i])) { i++; continue; }
+            int j = i;
+            while (j < b.Length && b[j] != '(' && b[j] != ')' && !IsSpace(b[j])) j++;
+            var name = b[i..j];
+            if (j < b.Length && b[j] == ')') return null;
+            int open = j;
+            while (open < b.Length && IsSpace(b[open])) open++;   // `vcp (` is `vcp(`
+            if (open < b.Length && b[open] == '(') {
+                int k = Closing(b, open);
+                if (k < 0) return null;
+                list.Add((name, b[(open + 1)..k]));
+                i = k + 1;
+            } else {
+                list.Add((name, null));
+                i = j;
+            }
+        }
+        return list;
+    }
+
+    /// The preset to send: `value` only when the monitor was seen to list it. No list (not read, or it failed), an
+    /// empty one, or a value outside it (256, 0, a typo in the config) sends nothing.
+    public static int? PresetToSend(int? value, IReadOnlyCollection<int>? listed) =>
+        value is int v && ValidPreset(v) && listed != null && listed.Contains(v) ? v : null;
+
+    /// After a pass with no target for this property, the record of the previous stretch is forgotten, so coming back to a
+    /// stretch with a target settles it again (a dark mode with "Don't change" must not leave light mode's record behind).
+    public static Seen SettledAfterEmpty(string? target, Seen seen, bool period) =>
+        Clean(target) != null ? seen : seen.Period == period && seen.Target == null ? seen : new Seen(period, null);
+
     /// The MCCS names for color preset values; anything else is shown by its number.
     public static string PresetName(int v) => v switch {
         1 => "sRGB", 2 => "Native", 3 => "4000 K", 4 => "5000 K", 5 => "6500 K", 6 => "7500 K", 7 => "8200 K",

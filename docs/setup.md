@@ -317,7 +317,19 @@ When it writes, and when it holds back (the same on both apps, `tests/parity/col
 - A missing dark value means "don't change" in dark mode; it does not fall back to the light one.
 - A write the display refuses is logged (`color: … did not take …`) and tried again after the next display change, wake or reload.
 - Daylit applies your saved choice once each time it starts. A profile you changed by hand while it was not running is set back then.
-- The preset goes over DDC, so an idle computer leaves it for when you are back, like contrast.
+- The preset goes over DDC, so an idle computer leaves it for when you are back, like contrast. Daylit sends only a
+  value the monitor lists in its capabilities: when the list cannot be read, or the value is not on it (a typo such as
+  256), nothing is sent and the log says so.
+- What Daylit has settled is remembered per monitor for as long as it runs, so a monitor you unplug and plug back in during
+  the same stretch is not written over a change you made by hand.
+- Two monitors of the same model share one entry in `config.json` (the entry is found by name), so Settings shows the color
+  pickers for the first one only and says so; both get that entry's choice. Give them different `match` text in the file to
+  set them apart.
+- Windows: a monitor whose screen name another display shares (Duplicate mode, or a laptop panel) gets no color pickers and is
+  not changed, because the name no longer says which monitor is meant. The profile is set for your user (per-user color
+  profiles are turned on for that monitor if they were off). If Windows refuses a step, what Daylit had already changed is put
+  back; clearing the choice in Settings puts back the default profile, the per-user setting and only the associations Daylit
+  added (until Daylit quits: it keeps no record on disk).
 
 On macOS only the profile is supported: `m1ddc`, which Daylit uses for DDC, can neither read a monitor's capabilities nor
 write the color preset code. `colorPreset` keys in the file are kept and ignored there.

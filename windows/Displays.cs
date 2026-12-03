@@ -10,6 +10,9 @@ namespace Daylit;
 sealed class Display {
     public string Friendly = "", Gdi = "", DevicePath = "";
     public bool Hdr, Internal;
+    /// Another active display (a laptop panel too) has the same screen name: Duplicate mode, or a mirror. Color changes
+    /// are not offered then, as for input switching: the name no longer says which monitor is meant.
+    public bool SharedGdi;
     internal Native.LUID Adapter;
     internal uint TargetId;
     /// Stable across reboots: the monitor's device path (adapter LUIDs change at every boot), so saved
@@ -63,6 +66,7 @@ static class Native {
                                    Internal = IsInternal(p.Tgt.Tech) || IsInternal(tn.Tech),
                                    Hdr = Get(ref ci) == 0 && (ci.Value & 2) != 0 });
         }
+        foreach (var d in list) d.SharedGdi = list.Count(x => x.Gdi == d.Gdi) > 1;
         return list;
     }
 
@@ -96,7 +100,7 @@ static class Ddc {
     [DllImport("dxva2")] static extern bool GetVCPFeatureAndVCPFeatureReply(IntPtr h, byte code, IntPtr type, out uint cur, out uint max);
     [DllImport("dxva2")] static extern bool SetVCPFeature(IntPtr h, byte code, uint v);
     [DllImport("dxva2")] static extern bool GetCapabilitiesStringLength(IntPtr h, out uint length);
-    [DllImport("dxva2", CharSet = CharSet.Ansi)] static extern bool CapabilitiesRequestAndCapabilitiesReply(IntPtr h, StringBuilder caps, uint length);
+    [DllImport("dxva2")] static extern bool CapabilitiesRequestAndCapabilitiesReply(IntPtr h, [Out] byte[] buf, uint length);
     static readonly object gate = new();
 
     public static string? DeviceOf(IntPtr hMon) {
@@ -120,17 +124,41 @@ static class Ddc {
         uint m = GetVCPFeatureAndVCPFeatureReply(h, code, IntPtr.Zero, out _, out uint max) && max > 0 ? max : 100;
         return SetVCPFeature(h, code, (uint)Math.Round(v * m / 100.0));
     }, false);
-    /// The monitor's raw value for a code (no scaling), e.g. its color preset; null when it does not answer.
-    public static int? GetRaw(string gdi, byte code) => With<int?>(gdi, h =>
+    /// The physical monitor behind a screen name, or the fallback. The caller holds `gate`.
+    static T OnPhysical<T>(string gdi, bool single, Func<IntPtr, T> f, T fallback) {
+        IntPtr hm = IntPtr.Zero;
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (h, _, _, _) => { if (DeviceOf(h) == gdi) hm = h; return true; }, IntPtr.Zero);
+        if (hm == IntPtr.Zero || !GetNumberOfPhysicalMonitorsFromHMONITOR(hm, out uint n) || n == 0 || (single && n != 1)) return fallback;
+        var a = new Physical[n];
+        if (!GetPhysicalMonitorsFromHMONITOR(hm, n, a)) return fallback;
+        try { return f(a[0].H); } finally { DestroyPhysicalMonitors(n, a); }
+    }
+    /// Runs `f` on the monitor with this device path, with the check and the operation inside one lock: the path is
+    /// looked up now (a screen name can move to another monitor when a dock reconnects), no other display (a laptop
+    /// panel too) may share its screen name and it must be a single physical monitor (Duplicate mode is not), or
+    /// the fallback comes back and nothing was read or written.
+    static T WithIdentity<T>(string key, Func<IntPtr, T> f, T fallback) {
+        lock (gate) {
+            var all = Native.ActiveDisplays();
+            var cur = all.FirstOrDefault(d => d.Key == key);
+            if (cur == null || all.Count(d => d.Gdi == cur.Gdi) != 1) return fallback;
+            return OnPhysical(cur.Gdi, true, f, fallback);
+        }
+    }
+    /// The monitor's raw value for a code (no scaling), e.g. its color preset; null when it does not answer or is not
+    /// exactly the monitor with this device path.
+    public static int? GetRaw(string key, byte code) => WithIdentity<int?>(key, h =>
         GetVCPFeatureAndVCPFeatureReply(h, code, IntPtr.Zero, out uint c, out _) ? (int)c : null, null);
-    /// True when the monitor acknowledged the write of a raw value (not scaled to 0–100).
-    public static bool SetRaw(string gdi, byte code, int v) => With(gdi, h => SetVCPFeature(h, code, (uint)v), false);
-    /// The MCCS capabilities string, e.g. "(prot(monitor)vcp(10 12 14(01 05)))"; null when the monitor does not give one.
-    /// Slow (a second or more) and holds the DDC lock meanwhile.
-    public static string? Capabilities(string gdi) => With<string?>(gdi, h => {
-        if (!GetCapabilitiesStringLength(h, out uint len) || len == 0 || len > 4096) return null;
-        var sb = new StringBuilder((int)len + 1);
-        return CapabilitiesRequestAndCapabilitiesReply(h, sb, len) && sb.Length > 0 ? sb.ToString() : null;
+    /// True when the monitor acknowledged the write of a raw value (not scaled to 0–100). Callers send only values
+    /// they checked (ColorRule.PresetToSend); the identity is checked again here, inside the lock.
+    public static bool SetRaw(string key, byte code, int v) => v is >= 0 and <= 255 && WithIdentity(key, h => SetVCPFeature(h, code, (uint)v), false);
+    /// The MCCS capabilities string (the raw buffer; ColorRule.PresetsFromCapabilities cuts it at the first NUL), or null
+    /// when the monitor does not answer or is not exactly the one with this device path. Slow (seconds) and holds the
+    /// DDC lock meanwhile, so a brightness write waits: call it on a background thread, once per monitor per session.
+    public static string? Capabilities(string key) => WithIdentity<string?>(key, h => {
+        if (!GetCapabilitiesStringLength(h, out uint len) || len == 0 || len > 16384) return null;
+        var buf = new byte[len];
+        return CapabilitiesRequestAndCapabilitiesReply(h, buf, len) ? Encoding.ASCII.GetString(buf) : null;
     }, null);
     public const byte Brightness = 0x10, Contrast = 0x12, ColorPreset = 0x14;
 }
@@ -153,7 +181,12 @@ sealed class Mon {
     public bool WriteFailing;                  // the last automatic write was refused (logged once, retried each tick)
     public int? Applied;                       // DDC: the level the monitor last took (ReadRules.AppliedAfter)
     public int? ContrastSet;                    // contrast written since the last display change, wake or reload (ContrastRule)
-    public ColorRule.Seen SeenProfile = new(), SeenPreset = new();   // what was last settled for the color profile / preset: a change by hand in the same stretch is held
+    /// What was last settled for the color profile / preset, kept by device path for the whole run: a change by hand in
+    /// the same stretch is held, also across an unplug and plug back in.
+    public ColorMemory Color {
+        get { lock (colorMemory) { if (!colorMemory.TryGetValue(Key, out var c)) colorMemory[Key] = c = new ColorMemory(); return c; } }
+    }
+    static readonly Dictionary<string, ColorMemory> colorMemory = new();
     public ColorRule.Seen? FailedProfile, FailedPreset;               // the settlement a refused write was for: not retried until the next display change, wake or reload
     /// A DDC monitor that has not reported its level yet can still be tried with the slider.
     public bool Untried => !D.Hdr && Reads == ReadState.Unknown && Cur == null;
@@ -214,4 +247,8 @@ sealed class Mon {
 
     public static MonitorConfig? Match(Display d, MonitorConfig[]? specs) =>
         specs != null && MonitorMatch.Best(d.Friendly, specs.Select(s => s.Match)) is int i ? specs[i] : null;
+}
+
+sealed class ColorMemory {
+    public ColorRule.Seen Profile = new(), Preset = new();
 }
