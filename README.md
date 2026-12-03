@@ -146,6 +146,7 @@ and when night starts, and shows each step with the numbers right now
 - **TV mode (macOS)** for streaming the Mac to a 16:9 TV: `Daylit --tv on` adds a 16:9 virtual screen,
   makes it the main screen, mirrors and dims the monitors and pauses automatic brightness; `--tv off`
   (or the program that asked quitting, or 90 s with no streaming client) puts everything back ([details](docs/setup.md#tv-mode-for-streaming-macos)).
+- **Resolution, sharp text and refresh rate (macOS)** per monitor in Settings → Resolution. A change goes back by itself after 15 seconds unless you press *Keep* ([details](docs/setup.md#resolution-sharp-text-and-refresh-rate-macos)).
 
 ## Settings on more than one Mac
 
