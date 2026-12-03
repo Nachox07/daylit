@@ -213,6 +213,7 @@ public class ParityTests {
                     var target = ColorRule.ChoiceFor(OptStr(i["profile"]), null, OptStr(i["darkProfile"]), null, by, dark).Profile;
                     bool period = ColorRule.Period(by, dark);
                     seen = ColorRule.SettledAfterEmpty(target, seen, period);
+                    if (Bool(step["idle"])) { seen = ColorRule.EnteredStretch(seen, period); shown.Add(display); continue; }
                     switch (ColorRule.Decide(target, display, seen, period)) {
                         case ColorRule.Action.Record: seen = new ColorRule.Seen(period, target); break;
                         case ColorRule.Action.Write when !Bool(step["refuse"]): display = target; seen = new ColorRule.Seen(period, target); break;

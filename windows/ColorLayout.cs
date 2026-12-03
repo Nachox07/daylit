@@ -24,6 +24,7 @@ sealed class ColorUndoRecord {
     public string? DefaultWas { get; set; }    // the default profile (file name) before Daylit first set one
     public string? Last { get; set; }          // the profile Daylit set last
     public List<string> Added { get; set; } = new();   // associations Daylit made
+    public ColorUndoRecord Clone() => new() { PerUserWas = PerUserWas, DefaultWas = DefaultWas, Last = Last, Added = [.. Added] };
 }
 
 static class ColorUndoStore {

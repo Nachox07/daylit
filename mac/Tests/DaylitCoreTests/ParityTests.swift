@@ -181,6 +181,7 @@ final class ParityTests: XCTestCase {
                                               byAppearance: byAppearance, dark: dark).profile
                 let period = ColorRule.period(byAppearance: byAppearance, dark: dark)
                 seen = ColorRule.settledAfterEmpty(target: target, seen: seen, period: period)
+                if bool(step["idle"]) { seen = ColorRule.enteredStretch(seen: seen, period: period); shown.append(display ?? NSNull()); continue }
                 switch ColorRule.decide(target: target, current: display, seen: seen, period: period) {
                 case .skip: break
                 case .record: seen = .init(period: period, target: target)

@@ -165,7 +165,7 @@ sealed partial class Controller {
         suggestDirty = true; stepCache.Clear(); notNumber.Clear(); suggestEpoch++; Suggestion = null; SuggestError = null;
         foreach (var m in Mons) {
             var before = m.Spec?.HomeAssistant;
-            m.Spec = Mon.Match(m.D, Cfg.Monitors); m.LastSet = m.LastTarget = m.Published = null; m.ContrastSet = null; m.FailedProfile = m.FailedPreset = null;
+            m.Spec = Mon.Match(m.D, Cfg.Monitors); m.LastSet = m.LastTarget = m.Published = null; m.ContrastSet = null; m.FailedProfile = m.FailedPreset = null; m.RestoreFailed = false;
             // The scale means something else with another dimBelow; the old picture factor goes with it (the next write sets the right one).
             Gamma.Restore(m.D.Gdi);
             var after = m.Spec?.HomeAssistant;
@@ -305,7 +305,7 @@ sealed partial class Controller {
     void OnDisplays(object? s, EventArgs e) => ui.BeginInvoke(() => _ = Later(1500, "displays changed", ForgetContrast));
     /// The configured contrast is written again on the next tick. Called when the delayed tick after a
     /// display change or wake runs, so a tick in between can't use up the write before DDC is ready.
-    void ForgetContrast() { foreach (var m in Mons) { m.ContrastSet = null; m.FailedProfile = m.FailedPreset = null; } Gamma.Reapply(); }   // a wake or display change may have reset the gamma ramps
+    void ForgetContrast() { foreach (var m in Mons) { m.ContrastSet = null; m.FailedProfile = m.FailedPreset = null; m.RestoreFailed = false; } Gamma.Reapply(); }   // a wake or display change may have reset the gamma ramps
     void OnPrefs(object? s, UserPreferenceChangedEventArgs e) => ui.BeginInvoke(() => {
         if (e.Category is UserPreferenceCategory.General or UserPreferenceCategory.Color or UserPreferenceCategory.VisualStyle) {
             tray.Icon = Theme.SunIcon();
@@ -647,6 +647,9 @@ sealed partial class Controller {
     /// leaves it for when the user is back (the monitor may be showing another computer), HDR monitors have none, and
     /// only a value the monitor lists in its capabilities is ever sent. Both run with no source and on battery too.
     async Task ApplyColor(Mon[] mons) {
+        // A config that did not parse has no monitors: that is not the user clearing their choices, so nothing is touched (no
+        // restore, no bookkeeping) until a file parses again.
+        if (Config.IsUnreadable(ConfigError)) return;
         bool dark = Theme.Dark;
         bool idle = Win.IdleSeconds() >= Cfg.Tuned.IdleSeconds;
         foreach (var m in mons) {
@@ -659,12 +662,14 @@ sealed partial class Controller {
             mem.Profile = ColorRule.SettledAfterEmpty(choice.Profile, mem.Profile, period);
             mem.Preset = ColorRule.SettledAfterEmpty(choice.Preset?.ToString(), mem.Preset, period);
             var d = m.D;
-            if (d.SharedGdi) continue;
+            // Not offered and not changed: a shared screen name does not say which monitor is meant, and a display in HDR ignores
+            // (and may be broken by) a changed default profile.
+            if (d.SharedGdi || d.Hdr) continue;
 
             // No profile chosen any more (cleared in Settings or the file; a dark profile counts only with the switch on): put back what Daylit changed, nothing else.
-            if (ColorRule.ProfileCleared(spec?.ColorProfile, spec?.ColorProfileDark, by) && ColorProfiles.AnyChanges) {
+            if (!m.RestoreFailed && ColorRule.ProfileCleared(spec?.ColorProfile, spec?.ColorProfileDark, by) && ColorProfiles.AnyChanges) {
                 var undone = await Task.Run(() => { try { return ColorProfiles.HasChanges(d) ? ColorProfiles.Restore(d) : null; } catch (Exception e) { return e.Message; } });
-                if (undone != null) Log.Write($"color: {m.Label} could not put its profile back: {undone}");
+                if (undone != null) { m.RestoreFailed = true; Log.Write($"color: {m.Label} could not put its profile back: {undone}"); }
             }
 
             if (choice.Profile is string profile && ColorRule.IsFresh(profile, mem.Profile, period)) {
@@ -690,7 +695,11 @@ sealed partial class Controller {
             if (choice.Preset is int preset && !d.Hdr && ColorRule.IsFresh(preset.ToString(), mem.Preset, period)) {
                 var settled = new ColorRule.Seen(period, preset.ToString());
                 if (Equals(m.FailedPreset, settled)) continue;
-                if (idle) { idleWatch.Start(); continue; }   // the idle watcher ticks when the user is back
+                if (idle) {   // the idle watcher ticks when the user is back; the new stretch still starts afresh now
+                    mem.Preset = ColorRule.EnteredStretch(mem.Preset, period);
+                    idleWatch.Start();
+                    continue;
+                }
                 var key = m.Key;
                 var seen = mem.Preset;
                 var (action, sent, reason) = await Task.Run(() => {

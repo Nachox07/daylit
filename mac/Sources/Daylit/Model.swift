@@ -290,17 +290,21 @@ import DaylitCore
     /// for the user to be back, and it runs with no source and on battery too. What was settled is kept by display (its
     /// UUID) for the whole run, so a monitor that is unplugged and plugged back in the same stretch is not written over.
     func applyColor() {
+        // A config that did not parse has no monitors: that is not the user clearing their choices, so nothing is touched
+        // (no restore, no bookkeeping) until a file parses again.
+        if Config.isUnreadable(configProblem) { return }
         let dark = Appearance.isDark
         for i in mons.indices {
             let m = mons[i]
             // The whole profile choice is cleared (a dark one counts only with the switch on): put back what Daylit changed.
             if !m.colorRestoreFailed, ColorRule.profileCleared(profile: m.colorProfile, darkProfile: m.colorProfileDark, byAppearance: m.colorByAppearance),
                ColorProfiles.hasUndo(uuid: m.uuid) {
-                if let why = ColorProfiles.restore(uuid: m.uuid, id: m.id) {
+                switch ColorProfiles.restore(uuid: m.uuid) {
+                case .done: Log.write("color: \(m.label) profile put back")
+                case .retryLater: break   // ColorSync did not answer: the record stays and the next check asks again
+                case .failed(let why):
                     mons[i].colorRestoreFailed = true
                     Log.write("color: \(m.label) could not put its profile back: \(why)")
-                } else {
-                    Log.write("color: \(m.label) profile put back")
                 }
             }
             let target = ColorRule.choice(profile: m.colorProfile, preset: nil, darkProfile: m.colorProfileDark, darkPreset: nil,

@@ -282,6 +282,7 @@ sealed class Mon {
         get { lock (colorMemory) { if (!colorMemory.TryGetValue(Key, out var c)) colorMemory[Key] = c = new ColorMemory(); return c; } }
     }
     static readonly Dictionary<string, ColorMemory> colorMemory = new();
+    public bool RestoreFailed;                                        // putting the profile back failed: not tried again until the next display change, wake or reload
     public ColorRule.Seen? FailedProfile, FailedPreset;               // the settlement a refused write was for: not retried until the next display change, wake or reload
     public volatile bool CapChanged;            // software dimming was refused and Dim got smaller: the hand-set bookkeeping on the old scale is void
     double learned = -1, learnedFor;            // the dimBelow Windows took, when it refused the configured one (learnedFor: configured then)

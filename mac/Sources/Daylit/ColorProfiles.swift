@@ -114,19 +114,30 @@ enum ColorProfiles {
         case refused(String)
     }
 
+    private static func deviceInfo(_ uuid: String) -> [String: Any]? {
+        guard let id = CFUUIDCreateFromString(nil, uuid as CFString) else { return nil }
+        return ColorSyncDeviceCopyDeviceInfo(kColorSyncDisplayDeviceClass.takeUnretainedValue(), id)?.takeRetainedValue() as? [String: Any]
+    }
+
+    /// The ID ColorSync gives the display's default profile (custom profiles are filed under it, ColorSyncLayout).
+    private static func defaultID(_ info: [String: Any]) -> String {
+        ColorSyncLayout.defaultProfileID(info: info, factoryKey: kColorSyncFactoryProfiles.takeUnretainedValue() as String,
+                                         defaultIDKey: kColorSyncDeviceDefaultProfileID.takeUnretainedValue() as String)
+            ?? kColorSyncDeviceDefaultProfileID.takeUnretainedValue() as String
+    }
+
     /// The custom profile this user has set as the display's default, if any (a factory profile alone is no custom one).
-    static func customDefault(uuid: String) -> URL? {
-        guard let id = CFUUIDCreateFromString(nil, uuid as CFString),
-              let info = ColorSyncDeviceCopyDeviceInfo(kColorSyncDisplayDeviceClass.takeUnretainedValue(), id)?.takeRetainedValue() as? [String: Any],
-              let custom = info[kColorSyncCustomProfiles.takeUnretainedValue() as String] as? [String: Any] else { return nil }
-        return custom[kColorSyncDeviceDefaultProfileID.takeUnretainedValue() as String] as? URL
+    /// `readable` is false when ColorSync did not answer: that is not "no custom profile".
+    static func customDefault(uuid: String) -> (readable: Bool, url: URL?) {
+        guard let info = deviceInfo(uuid) else { return (false, nil) }
+        return (true, ColorSyncLayout.customURL(info: info, customKey: kColorSyncCustomProfiles.takeUnretainedValue() as String, id: defaultID(info)))
     }
 
     private static func setCustom(_ url: URL?, uuid: String) -> Bool {
-        guard let id = CFUUIDCreateFromString(nil, uuid as CFString) else { return false }
+        guard let id = CFUUIDCreateFromString(nil, uuid as CFString), let info = deviceInfo(uuid) else { return false }
         // No URL: the custom profile is removed (kCFNull), which brings the display's own factory profile back.
         let value: Any = url.map { $0 as CFURL } ?? NSNull()
-        let profiles = [kColorSyncDeviceDefaultProfileID.takeUnretainedValue() as String: value] as CFDictionary
+        let profiles = [defaultID(info): value] as CFDictionary
         return ColorSyncDeviceSetCustomProfiles(kColorSyncDisplayDeviceClass.takeUnretainedValue(), id, profiles)
     }
 
@@ -139,29 +150,37 @@ enum ColorProfiles {
     static func hasUndo(uuid: String) -> Bool { undo()[uuid] != nil }
 
     /// Makes the profile called `name` the display's profile (a custom profile for this user; the display's own factory
-    /// profile stays where it is). The first time, the custom profile that was there before is remembered.
+    /// profile stays where it is). The first time, the custom profile that was there before is remembered, and so is the
+    /// file Daylit set, which is how a later restore knows the display still has Daylit's profile.
     static func set(_ name: String, uuid: String, installed: [Option]) -> Outcome {
         guard let option = resolve(name, in: options(for: uuid, installed: installed)) else { return .missing }
-        let before = customDefault(uuid: uuid)
-        guard setCustom(option.url, uuid: uuid) else { return .refused("ColorSync refused it") }
-        var all = undo()
-        all[uuid] = ["before": all[uuid]?["before"] ?? before?.absoluteString ?? "", "last": option.name]
-        saveUndo(all)
+        let (readable, before) = customDefault(uuid: uuid)
+        guard readable else { return .refused("ColorSync did not say which profile the display has") }
+        let previous = undo()
+        var all = previous
+        all[uuid] = ["before": previous[uuid]?["before"] ?? before?.absoluteString ?? "", "lastURL": option.url.standardizedFileURL.path]
+        saveUndo(all)   // remembered before the write
+        guard setCustom(option.url, uuid: uuid) else { saveUndo(previous); return .refused("ColorSync refused it") }
         return .done
     }
 
+    enum RestoreResult: Equatable { case done, retryLater, failed(String) }
+
     /// Puts back what Daylit changed for this display: the custom profile there was before its first write (none: the
-    /// display's own profile), but only while the display still has the profile Daylit set; a different one, picked by
-    /// hand since, stays. The record is dropped either way. nil on success, else why not (the record stays).
-    static func restore(uuid: String, id: CGDirectDisplayID) -> String? {
+    /// display's own profile), but only while the display's custom profile is still the file Daylit set; another one,
+    /// picked by hand since, stays (whatever its description). The record is dropped then. When ColorSync does not answer,
+    /// the record stays and it is tried again later.
+    static func restore(uuid: String) -> RestoreResult {
         var all = undo()
-        guard let rec = all[uuid] else { return nil }
-        if ColorRule.shouldRestore(lastWritten: rec["last"], current: current(id)) {
+        guard let rec = all[uuid] else { return .done }
+        let (readable, now) = customDefault(uuid: uuid)
+        guard readable else { return .retryLater }
+        if ColorRule.shouldRestore(lastWritten: rec["lastURL"], current: now?.standardizedFileURL.path) {
             let before = (rec["before"] ?? "").isEmpty ? nil : URL(string: rec["before"] ?? "")
-            guard setCustom(before, uuid: uuid) else { return "ColorSync refused it" }
+            guard setCustom(before, uuid: uuid) else { return .failed("ColorSync refused it") }
         }
         all[uuid] = nil
         saveUndo(all)
-        return nil
+        return .done
     }
 }

@@ -673,6 +673,12 @@ public enum ColorRule {
         clean(profile) == nil && (!byAppearance || clean(darkProfile) == nil)
     }
 
+    /// Entering a new stretch of light or dark mode starts it afresh even when nothing can be written yet (an idle PC leaves a
+    /// DDC preset for later): what was settled in the stretch before no longer counts as settled in this one.
+    public static func enteredStretch(seen: Seen, period: Bool) -> Seen {
+        seen.period == period ? seen : Seen(period: period, target: nil)
+    }
+
     /// A DDC color preset (VCP 0x14) value is one byte.
     public static func validPreset(_ v: Int) -> Bool { (0...255).contains(v) }
 

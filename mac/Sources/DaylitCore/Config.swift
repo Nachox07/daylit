@@ -87,6 +87,10 @@ public struct Config: Decodable {
         return p.hasPrefix(home + "/") ? "~" + p.dropFirst(home.count) : p
     }
 
+    /// True when the problem text says the file could not be read as a config at all (not JSON for a config): everything in it is
+    /// then missing, which is not the user clearing their choices.
+    public static func isUnreadable(_ problem: String?) -> Bool { problem?.hasPrefix("config.json is not valid") == true }
+
     /// A missing file is fine (all defaults). A broken one is reported, and the app still runs with defaults.
     /// A file that parses but fails validation keeps only the safe parts (monitors and local settings) and
     /// drops the source settings, so a bad entity id or URL is never sent to Home Assistant.

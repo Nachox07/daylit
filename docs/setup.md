@@ -334,10 +334,17 @@ When it writes, and when it holds back (the same on both apps, `tests/parity/col
   - Windows: the default profile you had before, the per-user setting, and removes only the associations Daylit added. When
     per-user profiles were off before, nothing is written into your user scope: Daylit turns them off again, which brings the
     system default back.
+  - Ownership is checked by file on macOS (the display's custom profile must still be the file Daylit set, not just one with the
+    same description) and by file name on Windows.
+  - A config file that does not parse is not "cleared": until it parses again Daylit changes and restores nothing, and keeps
+    its record. The same goes for a profile it cannot read right now: the record stays and it asks again later.
   - It happens only while the display still has the profile Daylit set. If you picked another one by hand since, that one stays
     (Daylit then only drops what it remembers, and on Windows keeps an association you made your default).
   - What Daylit remembers is kept on disk (macOS: in the app's preferences, by display; Windows:
     `%LOCALAPPDATA%\Daylit\color-undo.json`, by monitor), so a quit, a crash or a restart does not lose it.
+- Windows: while a display is in HDR it gets no color profile or preset (no pickers, nothing written, nothing restored).
+  A color preset left for later by an idle computer is written when you are back, and a switch of light and dark mode while
+  idle still counts as a new stretch.
 - Reading the monitor's capabilities for presets takes a few seconds, is done once per monitor and run, and is not repeated for
   5 minutes after a failure.
 

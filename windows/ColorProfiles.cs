@@ -108,9 +108,10 @@ static class ColorProfiles {
     static Dictionary<string, ColorUndoRecord> Records { get { lock (typeof(ColorProfiles)) return records ??= ColorUndoStore.Load(ColorUndoStore.PathName); } }
     static void Save() { lock (typeof(ColorProfiles)) ColorUndoStore.Save(ColorUndoStore.PathName, Records); }
 
-    /// Makes `file` this monitor's profile for the current user. Null on success, else why not. A step that fails puts
-    /// back what this call already changed (the per-user mode it turned on, the association it added), so a refused
-    /// profile leaves nothing behind.
+    /// Makes `file` this monitor's profile for the current user. Null on success, else why not. What Daylit is about to change
+    /// is written to the undo file first, and nothing is written to Windows when that fails. A step that fails puts back what
+    /// this call already changed (the per-user mode it turned on, the association it added, the record), so a refused profile
+    /// leaves nothing behind.
     public static string? Set(Display d, string file) {
         var full = Path.Combine(ColorDirectory(), file);
         if (!File.Exists(full)) return $"profile \"{file}\" is not installed";
@@ -118,27 +119,40 @@ static class ColorProfiles {
         InstallColorProfileW(null, full);   // already in the color folder: this registers it, a second time changes nothing
         if (!WcsGetUsePerUserProfiles(key, ClassMonitor, out bool perUserWas)) perUserWas = false;
         var defaultWas = CurrentOf(key);
+        if (Associated(key) is not { } already) return "could not list the profiles of this monitor";
+        bool willAssociate = !already.Contains(file, StringComparer.OrdinalIgnoreCase);
+
+        ColorUndoRecord? previous;
+        lock (typeof(ColorProfiles)) {
+            Records.TryGetValue(d.DevicePath, out previous);
+            var next = previous?.Clone() ?? new ColorUndoRecord { PerUserWas = perUserWas, DefaultWas = defaultWas };
+            next.Last = file;
+            if (willAssociate && !next.Added.Contains(file, StringComparer.OrdinalIgnoreCase)) next.Added.Add(file);
+            Records[d.DevicePath] = next;
+            if (!ColorUndoStore.Save(ColorUndoStore.PathName, Records)) {   // no record, no write
+                if (previous != null) Records[d.DevicePath] = previous; else Records.Remove(d.DevicePath);
+                return "could not save what Daylit is about to change, so nothing was changed";
+            }
+        }
         bool perUserTurnedOn = false, associated = false;
-        void Rollback() {
+        string? Fail(string why) {
             if (associated) WcsDisassociateColorProfileFromDevice(ScopeUser, file, key);
             if (perUserTurnedOn) WcsSetUsePerUserProfiles(key, ClassMonitor, false);
+            lock (typeof(ColorProfiles)) {
+                if (previous != null) Records[d.DevicePath] = previous; else Records.Remove(d.DevicePath);
+                ColorUndoStore.Save(ColorUndoStore.PathName, Records);
+            }
+            return why;
         }
         if (!perUserWas) {
-            if (!WcsSetUsePerUserProfiles(key, ClassMonitor, true)) return $"Windows refused per-user profiles (error {Marshal.GetLastWin32Error()})";
+            if (!WcsSetUsePerUserProfiles(key, ClassMonitor, true)) return Fail($"Windows refused per-user profiles (error {Marshal.GetLastWin32Error()})");
             perUserTurnedOn = true;
         }
-        if (Associated(key) is not { } already) { Rollback(); return "could not list the profiles of this monitor"; }
-        if (!already.Contains(file, StringComparer.OrdinalIgnoreCase)) {
-            if (!WcsAssociateColorProfileWithDevice(ScopeUser, file, key)) { int e = Marshal.GetLastWin32Error(); Rollback(); return $"Windows refused the association (error {e})"; }
+        if (willAssociate) {
+            if (!WcsAssociateColorProfileWithDevice(ScopeUser, file, key)) return Fail($"Windows refused the association (error {Marshal.GetLastWin32Error()})");
             associated = true;
         }
-        if (!WcsSetDefaultColorProfile(ScopeUser, key, TypeIcc, SubNone, 0, file)) { int e = Marshal.GetLastWin32Error(); Rollback(); return $"Windows refused it as the default (error {e})"; }
-        lock (typeof(ColorProfiles)) {
-            if (!Records.TryGetValue(d.DevicePath, out var u)) Records[d.DevicePath] = u = new ColorUndoRecord { PerUserWas = perUserWas, DefaultWas = defaultWas };
-            u.Last = file;
-            if (associated && !u.Added.Contains(file, StringComparer.OrdinalIgnoreCase)) u.Added.Add(file);
-        }
-        Save();
+        if (!WcsSetDefaultColorProfile(ScopeUser, key, TypeIcc, SubNone, 0, file)) return Fail($"Windows refused it as the default (error {Marshal.GetLastWin32Error()})");
         return null;
     }
 
@@ -162,6 +176,7 @@ static class ColorProfiles {
         if (u == null) return null;
         string? problem = null;
         var current = CurrentOf(key);
+        if (current == null) return "could not read the monitor's current profile (the record stays, to be tried again)";   // not the same as "no profile": nothing is consumed
         bool mine = ColorRule.ShouldRestore(u.Last, current);
         if (mine && u.PerUserWas && u.DefaultWas != null && !ColorRule.Same(current, u.DefaultWas)
             && !WcsSetDefaultColorProfile(ScopeUser, key, TypeIcc, SubNone, 0, u.DefaultWas)) problem = $"Windows would not put back \"{u.DefaultWas}\"";
@@ -170,7 +185,7 @@ static class ColorProfiles {
             if (WcsDisassociateColorProfileFromDevice(ScopeUser, file, key)) u.Added.Remove(file);
             else problem ??= $"Windows would not remove the association with \"{file}\"";
         }
-        if (!u.PerUserWas && (mine || current == null) && !WcsSetUsePerUserProfiles(key, ClassMonitor, false)) problem ??= "Windows would not turn per-user profiles back off";
+        if (!u.PerUserWas && mine && !WcsSetUsePerUserProfiles(key, ClassMonitor, false)) problem ??= "Windows would not turn per-user profiles back off";
         if (problem == null) lock (typeof(ColorProfiles)) Records.Remove(d.DevicePath);
         Save();
         return problem;

@@ -608,6 +608,10 @@ static class ColorRule {
     public static bool ProfileCleared(string? profile, string? darkProfile, bool byAppearance) =>
         Clean(profile) == null && (!byAppearance || Clean(darkProfile) == null);
 
+    /// Entering a new stretch of light or dark mode starts it afresh even when nothing can be written yet (an idle PC leaves a
+    /// DDC preset for later): what was settled in the stretch before no longer counts as settled in this one.
+    public static Seen EnteredStretch(Seen seen, bool period) => seen.Period == period ? seen : new Seen(period, null);
+
     /// A DDC color preset (VCP 0x14) value is one byte.
     public static bool ValidPreset(int v) => v is >= 0 and <= 255;
 

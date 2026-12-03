@@ -598,9 +598,10 @@ sealed class SettingsWindow : Window {
             var card = new List<UIElement> { Field("Name", label), Level("Day", day), Level("Blind closed", blind), Level("Night", night), nightLightsRow };
             if (contrast != null) card.Add(Contrast(contrast));
             if (dim != null) card.Add(DimBelowBox(dim));
+            bool sharedEntry = !entryKeys.Add(MonitorMatch.Best(m.D.Friendly, matches) is int mi ? $"entry {mi}" : "new " + ConfigPatch.SuggestMatch(m.D.Friendly).ToLowerInvariant());
             string? blocked = m.D.SharedGdi ? "Color settings are off while another display has the same screen name (Duplicate mode)."
-                : !entryKeys.Add(MonitorMatch.Best(m.D.Friendly, matches) is int mi ? $"entry {mi}" : "new " + ConfigPatch.SuggestMatch(m.D.Friendly).ToLowerInvariant())
-                    ? "Another monitor with the same name uses the same entry in config.json, so color choices are saved for the first one only."
+                : m.D.Hdr ? "Color profiles and presets are off while the display is in HDR."
+                : sharedEntry ? "Another monitor with the same name uses the same entry in config.json, so color choices are saved for the first one only."
                 : null;
             card.Add(BuildColor(m, spec, blocked).Panel);
             card.Add(nowRow); card.Add(caption);

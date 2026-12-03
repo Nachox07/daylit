@@ -28,6 +28,7 @@
     { "name": "light/dark mode switching", "mac": ["mac/Sources/Daylit/Look.swift"], "windows": ["windows/Win.cs"] }
   ],
   "macOnly": {
+    "mac/Sources/DaylitCore/ColorSyncLayout.swift": "the layout of ColorSync's device info; Windows Color System has its own calls (windows/ColorProfiles.cs)",
     "mac/Sources/DaylitCore/TV.swift": "TV mode for streaming: a virtual 16:9 screen; streaming hosts on Windows bring their own virtual display",
     "mac/Sources/Daylit/TVMode.swift": "TV mode for streaming: a virtual 16:9 screen; streaming hosts on Windows bring their own virtual display",
     "mac/Sources/DaylitCore/AccessibilityPrompt.swift": "macOS needs the Accessibility permission for the brightness keys; Windows needs none",

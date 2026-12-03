@@ -78,6 +78,10 @@ sealed class Config {
     static readonly JsonSerializerOptions Json = new() {
         PropertyNameCaseInsensitive = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
 
+    /// True when the error text says the file could not be read as a config at all (not JSON for a config): everything in it is
+    /// then missing, which is not the user clearing their choices.
+    public static bool IsUnreadable(string? error) => error?.StartsWith("config.json is not valid", StringComparison.Ordinal) == true;
+
     /// Never fails: a broken file gives the defaults plus an error to show in the panel.
     public static (Config cfg, string? error) Load() => Load(PathName);
 
