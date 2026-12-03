@@ -46,11 +46,30 @@ import AppKit
         if let b = item.button {
             b.image = NSImage(systemSymbolName: "sun.max", accessibilityDescription: "Daylit")
             b.setAccessibilityLabel("Daylit")
-            b.target = self; b.action = #selector(toggle)
+            b.target = self; b.action = #selector(clicked)
+            b.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
     }
 
-    @objc func toggle() {
+    /// Left click toggles the panel; right click and control-click show the gear menu's items as a menu.
+    @objc func clicked() {
+        let e = NSApp.currentEvent
+        if e?.type == .rightMouseUp || (e?.type == .leftMouseUp && e?.modifierFlags.contains(.control) == true) {
+            showMenu()
+        } else {
+            toggle()
+        }
+    }
+
+    func showMenu() {
+        close()
+        guard let b = item.button else { return }
+        item.menu = GearMenu.nsMenu(model)
+        b.performClick(nil)   // pops the menu under the icon and returns when it closes
+        item.menu = nil       // so the next left click opens the panel again
+    }
+
+    func toggle() {
         if panel.isVisible { close(); return }
         if Date().timeIntervalSince(closedAt) < 0.3 { return }   // this click just closed it
         show()
