@@ -182,18 +182,27 @@ enum DDC {
         return ok
     }
 
-    /// Puts one display's tables back; the system defaults when none of ours remain.
+    /// Puts one display's own saved tables back, and no other display's: a ColorSync reset would touch them all.
     static func restore(_ id: CGDirectDisplayID) {
         guard let t = saved.removeValue(forKey: id) else { return }
-        if saved.isEmpty { CGDisplayRestoreColorSyncSettings() }
-        else { _ = CGSetDisplayTransferByTable(id, UInt32(t.r.count), t.r, t.g, t.b) }
+        _ = CGSetDisplayTransferByTable(id, UInt32(t.r.count), t.r, t.g, t.b)
     }
 
-    /// Every display back to the system's tables. Nothing happens when Daylit never dimmed one.
+    /// Every display Daylit dimmed back to its own tables. Nothing happens when Daylit never dimmed one.
     static func restoreAll() {
-        guard !saved.isEmpty else { return }
-        saved = [:]
-        CGDisplayRestoreColorSyncSettings()
+        for id in Array(saved.keys) { restore(id) }
+    }
+
+    /// The tables in force are the ones Daylit set for `factor`: another program (a colour profile loader, night
+    /// shift) may have replaced them. A display Daylit did not dim has nothing to compare.
+    static func installedMatches(_ id: CGDirectDisplayID, factor: Double) -> Bool {
+        guard let t = saved[id] else { return true }
+        var r = [CGGammaValue](repeating: 0, count: t.r.count), g = r, b = r
+        var got: UInt32 = 0
+        guard CGGetDisplayTransferByTable(id, UInt32(t.r.count), &r, &g, &b, &got) == .success, Int(got) == t.r.count else { return false }
+        let f = Float(min(1, max(0, factor)))
+        return zip(r, t.r).allSatisfy { abs($0 - $1 * f) < 0.02 } && zip(g, t.g).allSatisfy { abs($0 - $1 * f) < 0.02 }
+            && zip(b, t.b).allSatisfy { abs($0 - $1 * f) < 0.02 }
     }
 }
 
@@ -226,7 +235,7 @@ struct Mon: Identifiable {
     let uuid: String
     let name: String
     let label: String
-    let control: Control
+    var control: Control
     let day, blindDown, night: Double
     let ha: MonitorHA?
     var contrast: Double? = nil   // config: fixed DDC contrast, written by Daylit.applyContrast
@@ -251,5 +260,8 @@ struct Mon: Identifiable {
     var dimBelow: Double = 0
     /// Nothing but the picture can be changed on this monitor right now (no hardware control, not in HDR): Settings offers `softwareDim`.
     var softwareCapable = false
+    var softwareDimWanted = false    // config `softwareDim`
+    var readFails = 0                // DDC reads in a row that failed (SoftDim.noHardware)
+    var ddcGaveUp = false            // its DDC does not answer: software brightness took over (until the config is reloaded)
     var softFactor: Double = 1       // the picture factor now in force (1 = untouched); the colour tables are put back at 1
 }

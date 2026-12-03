@@ -688,6 +688,20 @@ public enum SoftDim {
         let s = 100 - (1 - min(1, factor)) * 10000 / d
         return Int(min(100, max(0, s)).rounded(.toNearestOrAwayFromZero))
     }
+    /// Reads in a row that must fail before a monitor counts as having no hardware control: one missed read is a blip.
+    public static let readsToGiveUp = 3
+    /// Whether a DDC monitor has no hardware control to speak of, so software brightness may take over: its reads have
+    /// failed `readsToGiveUp` times in a row, it never answered one (a monitor that did and now stays quiet is showing
+    /// another computer), and, if it is write-only, its writes have started failing too.
+    public static func noHardware(failedReads: Int, readable: Bool, writeOnly: Bool, writeFailing: Bool) -> Bool {
+        failedReads >= readsToGiveUp && !readable && (!writeOnly || writeFailing)
+    }
+    /// After a restart the picture is at full light but the saved hand-set state remembers the level Daylit last set:
+    /// the level to put back at start (nil: nothing to put back), so the first reading is not taken as a change by hand.
+    public static func startLevel(lastSet: Int?) -> Int? {
+        guard let l = lastSet, l < 100 else { return nil }
+        return max(0, l)
+    }
 }
 
 /// Keyboard shortcuts that would fight over the same keys.

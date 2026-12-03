@@ -636,6 +636,16 @@ public static class SoftDim {
         double s = 100 - (1 - Math.Min(1, factor)) * 10000 / d;
         return (int)Math.Round(Math.Clamp(s, 0, 100), MidpointRounding.AwayFromZero);
     }
+    /// Reads in a row that must fail before a monitor counts as having no hardware control: one missed read is a blip.
+    public const int ReadsToGiveUp = 3;
+    /// Whether a DDC monitor has no hardware control to speak of, so software brightness may take over: its reads have
+    /// failed `ReadsToGiveUp` times in a row, it never answered one (a monitor that did and now stays quiet is showing
+    /// another computer), and, if it is write-only, its writes have started failing too.
+    public static bool NoHardware(int failedReads, bool readable, bool writeOnly, bool writeFailing) =>
+        failedReads >= ReadsToGiveUp && !readable && (!writeOnly || writeFailing);
+    /// After a restart the picture is at full light but the saved hand-set state remembers the level Daylit last set:
+    /// the level to put back at start (null: nothing to put back), so the first reading is not taken as a change by hand.
+    public static int? StartLevel(int? lastSet) => lastSet is int l && l < 100 ? Math.Max(0, l) : null;
 }
 
 static class Layout {

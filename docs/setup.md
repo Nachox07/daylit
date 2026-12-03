@@ -320,7 +320,11 @@ the brightest setting down to darker than the hardware allows. Without the key n
   value, and when Windows refuses it takes 50 and then 5 less each time, logging each step
   (`display: … refused software dimming`), down to off. A refused write counts as not applied. The ramp is put back
   on quit and at every other exit; a copy of it is kept in `%LOCALAPPDATA%\Daylit\gamma.json` while it is dimmed, so a Daylit
-  that was killed puts it back at the next start (until then a sign-out or restart also resets it). No box and no dimming while the display is in HDR.
+  that was killed puts it back at the next start (until then a sign-out or restart also resets it). The copy and the dimming
+  are tied to the monitor's device path, not to `DISPLAY2` and the like, so a dock that renumbers the displays never puts one
+  monitor's ramp on another; a copy whose monitor is not connected stays in the file until it is, and a copy is never
+  replaced by a ramp that is already dimmed. Every ramp is read back after it is set: Windows can report success
+  without installing it, and that counts as a refusal. No box and no dimming while the display is in HDR.
 - A display or program that sets its own colour tables (a colour profile loader, night-light features
   on some systems) may undo it; a display change or a wake applies the dimming again.
 
@@ -338,15 +342,19 @@ hardware range: here there is no hardware range, and the whole scale is the pict
   positions on it; the picture is never black. Both apps use the same floor.
 - **Only when it makes sense.** Not while the display is in HDR (colour tables do nothing there, and a monitor
   that does have a control in HDR uses it). Switching HDR on puts the colour table back at once, and a
-  monitor that gets a hardware control (DDC turned on, HDR on) goes back to using it. On Windows a monitor that
-  accepts DDC writes but never reports its level counts as having DDC and is not dimmed this way until its
-  DDC stops answering.
+  monitor that gets a hardware control (DDC turned on, HDR on) goes back to using it: the picture is restored
+  first, and the jump is not taken as a level set by hand. A DDC monitor counts as having no control after 3
+  reads in a row fail, and only if it never answered one (one that did is showing another computer) and, when it
+  accepts writes without reporting its level, only once its writes fail too. On the Mac the same rule lets
+  a monitor with `m1ddc` installed but no DDC answer fall back to software until the config is reloaded.
 - **macOS and Windows** use the same table and ramp as [Dim below minimum](#dim-below-minimum): the curve in force is saved
   and put back on quit, on a display change or wake (then dimmed again), when the switch is turned off, and
   on Windows after a crash from `gamma.json`. Windows may refuse a ramp this dark (see above): Daylit then
   goes to 50 % and then 5 % less each time, logging each step, and the scale shrinks to what it took.
-- A level set by hand is kept at its distance from the automatic one, as with any monitor. After a restart the picture is at
-  full light until the next automatic level or a slider move.
+- A level set by hand is kept at its distance from the automatic one, as with any monitor. After a restart the
+  picture is put back at the level last set (otherwise it would read as a change by hand).
+- If another program replaces the colour table (a profile loader, night shift), Daylit notices at the next regular
+  check, after a display change or wake, and sets its own again; if that fails the monitor shows its full picture.
 
 ## Light and dark mode
 

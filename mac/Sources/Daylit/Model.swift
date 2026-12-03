@@ -177,6 +177,7 @@ import DaylitCore
         if src == .sun, let l = c.location {
             log(String(format: "sun elevation now %.2f° at %.3f, %.3f", solarElevation(latitude: l.latitude, longitude: l.longitude), l.latitude, l.longitude))
         }
+        for i in mons.indices { mons[i].ddcGaveUp = false; mons[i].readFails = 0 }   // DDC gets another chance
         redetect()
         syncPush(force: true)   // a reload rebuilds the entity list and resubscribes
         refreshUpdateLine()     // checkUpdates turned off hides the line
@@ -204,7 +205,7 @@ import DaylitCore
         let old = Dictionary(mons.map { ($0.uuid, $0) }, uniquingKeysWith: { a, _ in a })
         // After a display change or wake macOS may have reset the colour tables, or not: put them back to the system's
         // and dim again below, so the saved originals are never already-dimmed tables.
-        let dimmed = Dictionary(mons.filter { $0.softFactor < 1 }.map { ($0.uuid, $0.softFactor) }, uniquingKeysWith: { a, _ in a })
+        let dimmed = Dictionary(mons.filter { $0.softFactor < 1 }.map { ($0.uuid, ($0.softFactor, $0.control)) }, uniquingKeysWith: { a, _ in a })
         Gamma.restoreAll()
         mons = externalScreens().map { s in
             let cfg = config.monitor(for: s.name)
@@ -218,11 +219,15 @@ import DaylitCore
             // No hardware control and no HDR (colour tables do nothing in HDR): the picture is all that can be dimmed.
             let hdr = Gamma.isHDR(s.id)
             let noHardware = control == .none || (control == .native && !nativeOK)
-            let soft = noHardware && !hdr
+            var soft = noHardware && !hdr
+            let gaveUp = old[s.uuid]?.ddcGaveUp == true && control == .ddc && !hdr   // DDC did not answer before: stay on software until a reload
+            if gaveUp { soft = true }
             if soft && cfg?.softwareDim == true { control = .software }
             var m = Mon(id: s.id, uuid: s.uuid, name: s.name, label: cfg?.label ?? s.name, control: control,
                         day: cfg?.day ?? 70, blindDown: cfg?.blindDown ?? 40, night: cfg?.night ?? 20, ha: cfg?.homeAssistant)
             m.softwareCapable = soft
+            m.softwareDimWanted = cfg?.softwareDim == true
+            m.ddcGaveUp = gaveUp && control == .software
             m.contrast = cfg?.contrast
             m.nightLights = cfg?.nightLights
             // Colour tables do nothing in HDR: there the scale is the hardware level only.
@@ -230,7 +235,9 @@ import DaylitCore
                 if hdr { if old[s.uuid]?.dimBelow != 0 { Log.write("display: \(m.label) is in HDR, so dimming below the minimum is off for it") } }
                 else { m.dimBelow = DimBelow.effective(cfg?.dimBelow) }
             }
-            m.softFactor = dimmed[s.uuid].flatMap { m.dimBelow > 0 || control == .software ? $0 : nil } ?? 1
+            // A factor is kept only in the mode it was set in: the tables went back to the system's above, and a monitor
+            // that leaves software mode (or changes what its scale means) is not dimmed again.
+            m.softFactor = dimmed[s.uuid].flatMap { $0.1 == control && (control == .software || m.dimBelow > 0) ? $0.0 : nil } ?? 1
             m.haURL = config.homeAssistant?.url
             if control == .ddc { m.level = 50 }   // a starting guess until the monitor reports (or a write sets it)
             if control == .software { m.noControl = nil }
@@ -262,6 +269,11 @@ import DaylitCore
                 m.lastSet = h.lastSet; m.lastTarget = h.lastTarget; m.offset = h.offset; m.offsetSun = h.offsetSun; m.offsetAt = h.offsetAt
             }
             if control == .native, let v = Native.get(s.id) { m.level = Double(DimBelow.scale(hardware: v, factor: m.softFactor, dimBelow: m.dimBelow)) }
+            // After a restart the picture is at full light, but the saved hold remembers the level last set: put it back, or the
+            // first reading would look like a change by hand.
+            if control == .software, old[s.uuid] == nil, let l = SoftDim.startLevel(lastSet: m.lastSet) {
+                m.softFactor = SoftDim.factor(scale: Double(l), depth: SoftDim.maxDepth)
+            }
             if control == .software { m.level = Double(SoftDim.scale(factor: m.softFactor, depth: SoftDim.maxDepth)) }
             if old[s.uuid] == nil { Log.write("display: \(m.label) (\(s.name)) via \(control.rawValue)" + (m.noControl != nil ? ", no brightness control right now" : "")) }
             else if old[s.uuid]?.noControl != m.noControl {
@@ -287,6 +299,29 @@ import DaylitCore
         }
         applyContrast()
         refresh()
+    }
+
+    /// A DDC monitor that never answers, with `softwareDim` on: the picture is all that can be dimmed. Stays until a config reload.
+    func fallBackToSoftware(_ i: Int) {
+        Gamma.restore(mons[i].id)   // a picture factor on the hardware scale (dimBelow) means nothing on this one
+        mons[i].control = .software; mons[i].softwareCapable = true; mons[i].ddcGaveUp = true
+        mons[i].dimBelow = 0; mons[i].softFactor = 1; mons[i].noControl = nil
+        mons[i].lastSet = nil; mons[i].lastTarget = nil; mons[i].offset = nil; mons[i].offsetSun = nil; mons[i].offsetAt = nil
+        mons[i].level = 100
+        Log.write("display: \(mons[i].label) does not answer DDC; software brightness takes over")
+    }
+
+    /// Another program may have replaced the colour tables (a profile loader, night shift): where the tables in force are
+    /// not the ones Daylit set, set them again; where that fails, the monitor shows its full picture and says so.
+    func verifyPictures() {
+        for i in mons.indices where mons[i].softFactor < 1 && !Gamma.isHDR(mons[i].id) {
+            if Gamma.installedMatches(mons[i].id, factor: mons[i].softFactor) { continue }
+            Log.write("display: \(mons[i].label) had its colour tables changed by another program; setting them again")
+            if Gamma.apply(mons[i].id, factor: mons[i].softFactor) { continue }
+            Gamma.restore(mons[i].id)
+            mons[i].softFactor = 1; mons[i].lastSet = nil
+            mons[i].level = mons[i].control == .software ? 100 : Double(DimBelow.scale(hardware: 0, factor: 1, dimBelow: mons[i].dimBelow))
+        }
     }
 
     /// The configured contrast, written once per redetect (start, reload, display change, wake), ahead
@@ -436,12 +471,13 @@ import DaylitCore
     }
 
     /// Sets a monitor's picture factor (software dimming). True when it is in force, or there was nothing to change.
-    /// A refusal is logged and a tick follows, so the level shown goes back to what the monitor really does.
+    /// A refusal is logged and the level shown goes back to the picture in force; no tick is forced (a refusal that
+    /// repeats must not make a loop), the next regular tick or display change tries again.
     @discardableResult func setPicture(_ i: Int, _ f: Double) -> Bool {
         guard mons.indices.contains(i), f != mons[i].softFactor else { return true }
         guard Gamma.apply(mons[i].id, factor: f) else {
             Log.write("display: \(mons[i].label) did not take software dimming (\(Int((f * 100).rounded()))% of its light)")
-            refresh()
+            if mons[i].control == .software { mons[i].level = Double(SoftDim.scale(factor: mons[i].softFactor, depth: SoftDim.maxDepth)) }
             return false
         }
         mons[i].softFactor = f
@@ -786,6 +822,7 @@ import DaylitCore
         if let b = builtIn, !draggingBuiltIn, let v = Native.get(b.id) { builtIn?.level = Double(v) }
         let snapshot = mons
 
+        verifyPictures()
         // Current brightness: detects values set by hand (keys, the monitor's own buttons).
         let beforeRead: [Int?] = snapshot.map { Int($0.level) }   // a level set by hand during the read is newer than it
         var cur: [Int?] = []
@@ -803,6 +840,15 @@ import DaylitCore
         for i in mons.indices {
             if mons[i].control == .ddc {
                 mons[i].readState = mons[i].readState.afterRead(ok: cur[i] != nil)
+                mons[i].readFails = cur[i] != nil ? 0 : mons[i].readFails + 1
+                if cur[i] == nil, mons[i].softwareDimWanted, !Gamma.isHDR(mons[i].id),
+                   SoftDim.noHardware(failedReads: mons[i].readFails, readable: mons[i].readState == .readable,
+                                      writeOnly: mons[i].readState == .writeOnly, writeFailing: mons[i].writeFailing) {
+                    fallBackToSoftware(i)
+                    cur[i] = SoftDim.scale(factor: mons[i].softFactor, depth: SoftDim.maxDepth)
+                }
+            }
+            if mons[i].control == .ddc {
                 // A write-only monitor: the slider is the record of its level.
                 cur[i] = mons[i].readState.current(reading: cur[i], slider: Int(mons[i].level))
             }

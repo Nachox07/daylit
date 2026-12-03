@@ -121,22 +121,28 @@ static class Ddc {
     public const byte Brightness = 0x10, Contrast = 0x12;
 }
 
-/// Software dimming below the monitor's lowest level (Rules.cs DimBelow): the display's gamma ramp multiplied by a
-/// factor. The ramp in force is saved the first time (also in a small file, so a Daylit that was killed or crashed
-/// puts it back at the next start) and the dimmed ramps are that ramp times the factor.
+/// Software dimming (Rules.cs DimBelow and SoftDim): the display's gamma ramp multiplied by a factor. The ramp in force
+/// is saved the first time (also in a small file, so a Daylit that was killed or crashed puts it back at the next
+/// start) and the dimmed ramps are that ramp times the factor.
+/// Everything is keyed by the monitor's device path, never by the DISPLAYn name: after a dock reshuffle DISPLAY2 can
+/// be another monitor, so a ramp is only ever put on the display whose path matches, found by enumerating first.
 /// Windows does not restore a ramp when a process ends, so every exit path calls RestoreAll. It also refuses a
 /// ramp that darkens the picture by much more than half (SetDeviceGammaRamp returns false) unless the policy
-/// value GdiIcmGammaRange is set; a refused ramp is a failed write, never a partial one.
-/// Ramps do nothing while the display is in HDR, so Mon does not use this there.
+/// value GdiIcmGammaRange is set, and can return true without installing one: every set is read back, and a ramp
+/// that is not the one installed counts as refused. A refused ramp is a failed write, never a partial one.
+/// Ramps do nothing while the display is in HDR, so nothing is written there.
 static class Gamma {
     [DllImport("gdi32", CharSet = CharSet.Unicode)] static extern IntPtr CreateDCW(string driver, string device, string? port, IntPtr data);
     [DllImport("gdi32")] static extern bool DeleteDC(IntPtr dc);
     [DllImport("gdi32")] static extern bool GetDeviceGammaRamp(IntPtr dc, [Out] ushort[] ramp);
     [DllImport("gdi32")] static extern bool SetDeviceGammaRamp(IntPtr dc, ushort[] ramp);
     const int Size = 3 * 256;
+    const int Tolerance = 512;   // of 65535: a driver may round a ramp to its own steps
     static readonly object gate = new();
-    static readonly Dictionary<string, ushort[]> saved = new();     // by GDI device name (DISPLAY1 and so on)
-    static readonly Dictionary<string, double> applied = new();
+    static readonly Dictionary<string, ushort[]> saved = new();     // by device path: the original ramp of a display Daylit dimmed
+    static readonly Dictionary<string, double> applied = new();     // the factor actually installed
+    static readonly Dictionary<string, string> at = new();          // the GDI name each ramp of ours was installed on
+    static readonly Dictionary<string, ushort[]> pending = new();   // originals still to put back: a crashed run's, or an unplugged monitor's
     static readonly string File_ = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Daylit", "gamma.json");
 
     static bool Get(string gdi, ushort[] ramp) => With(gdi, dc => GetDeviceGammaRamp(dc, ramp));
@@ -146,71 +152,140 @@ static class Gamma {
         if (dc == IntPtr.Zero) return false;
         try { return f(dc); } catch { return false; } finally { DeleteDC(dc); }
     }
+    static bool Close(ushort[] a, ushort[] b) { for (int i = 0; i < Size; i++) if (Math.Abs(a[i] - b[i]) > Tolerance) return false; return true; }
+    static ushort[] Scaled(ushort[] orig, double f) {
+        var ramp = new ushort[Size];
+        for (int i = 0; i < Size; i++) ramp[i] = (ushort)Math.Round(orig[i] * Math.Clamp(f, 0, 1), MidpointRounding.AwayFromZero);
+        return ramp;
+    }
+    /// Sets the ramp and reads it back: true only when what the display holds now is that ramp.
+    static bool Install(string gdi, ushort[] ramp) {
+        if (!Set(gdi, ramp)) return false;
+        var now = new ushort[Size];
+        return Get(gdi, now) && Close(now, ramp);
+    }
 
-    /// The picture factor now in force on this display (1 = none).
-    public static double Applied(string gdi) { lock (gate) return applied.GetValueOrDefault(gdi, 1.0); }
+    /// The picture factor now installed on this display (1 = none).
+    public static double Applied(Display d) { lock (gate) return applied.GetValueOrDefault(d.Key, 1.0); }
 
-    /// Dims the display to `factor` (1 puts it back). True only when Windows took the ramp.
-    public static bool Apply(string gdi, double factor) {
+    /// Dims the display to `factor` (1 puts it back). True only when Windows took the ramp and holds it.
+    public static bool Apply(Display d, double factor) {
         lock (gate) {
-            if (factor >= 1) return Restore(gdi);
-            if (!saved.TryGetValue(gdi, out var orig)) {
-                orig = new ushort[Size];
-                if (!Get(gdi, orig)) return false;
-                saved[gdi] = orig;
+            if (factor >= 1) return Restore(d);
+            if (d.Hdr) return false;
+            string key = d.Key;
+            if (!saved.TryGetValue(key, out var orig)) {
+                // A ramp left by a crashed run is the original: what the display holds now is already dimmed.
+                if (pending.Remove(key, out var left)) orig = left;
+                else { orig = new ushort[Size]; if (!Get(d.Gdi, orig)) return false; }
+                saved[key] = orig;
                 Persist();   // before the first dim, so a crash after it can be undone
             }
-            var ramp = new ushort[Size];
-            for (int i = 0; i < Size; i++) ramp[i] = (ushort)Math.Round(orig[i] * Math.Clamp(factor, 0, 1), MidpointRounding.AwayFromZero);
-            if (!Set(gdi, ramp)) { Restore(gdi); return false; }
-            applied[gdi] = factor;
+            if (!Install(d.Gdi, Scaled(orig, factor))) { Restore(d); return false; }
+            applied[key] = factor; at[key] = d.Gdi;
             return true;
         }
     }
 
     /// Puts one display's ramp back. True when it is back (or was never changed).
-    public static bool Restore(string gdi) {
+    public static bool Restore(Display d) {
         lock (gate) {
-            if (!saved.TryGetValue(gdi, out var orig)) { applied.Remove(gdi); return true; }
-            if (!Set(gdi, orig)) return false;
-            saved.Remove(gdi); applied.Remove(gdi); Persist();
+            string key = d.Key;
+            if (!saved.TryGetValue(key, out var orig)) { applied.Remove(key); at.Remove(key); return true; }
+            if (!Set(d.Gdi, orig)) return false;
+            saved.Remove(key); applied.Remove(key); at.Remove(key); Persist();
             return true;
         }
     }
 
-    /// Every display Daylit dimmed back to its own ramp: quit, crash and every other way out.
-    public static void RestoreAll() {
-        lock (gate) foreach (var gdi in saved.Keys.ToList()) Restore(gdi);
-    }
-
-    /// The dimming again, after a display change or wake that may have reset the ramps. Not what a refusal may do twice:
-    /// a ramp that fails here is left to the next write.
-    public static void Reapply() {
-        lock (gate) foreach (var (gdi, f) in applied.ToList()) {
-            if (!saved.TryGetValue(gdi, out var orig)) continue;
-            var ramp = new ushort[Size];
-            for (int i = 0; i < Size; i++) ramp[i] = (ushort)Math.Round(orig[i] * Math.Clamp(f, 0, 1), MidpointRounding.AwayFromZero);
-            Set(gdi, ramp);
+    /// A monitor that is gone: its ramp goes back if it is still connected, else its original waits (in memory and in the
+    /// file) for the next time that monitor shows up.
+    public static void Detach(string key, IReadOnlyList<Display> current) {
+        lock (gate) {
+            if (current.FirstOrDefault(x => x.Key == key) is Display d) { Restore(d); return; }
+            if (saved.Remove(key, out var orig)) pending[key] = orig;
+            applied.Remove(key); at.Remove(key); Persist();
         }
     }
 
-    /// At start: ramps a Daylit that did not exit cleanly left dimmed go back.
+    /// Every display Daylit dimmed back to its own ramp: quit, crash and every other way out. The displays are
+    /// enumerated again first, so a ramp never goes to a display that took over the name.
+    public static void RestoreAll() {
+        List<Display> now;
+        try { now = Native.ActiveDisplays(); } catch { now = new(); }
+        lock (gate) foreach (var key in saved.Keys.ToList()) Detach(key, now);
+    }
+
+    /// After a display change or wake: `current` is the fresh enumeration. The dimming goes back on only for the same
+    /// device path, wherever its name went; a display in HDR gets nothing (its ramp goes back); a ramp of ours left on
+    /// a name that now belongs to another monitor is taken off with the default ramp; originals that were waiting for
+    /// their monitor are put back when it is here.
+    public static void Reapply(IReadOnlyList<Display> current) {
+        lock (gate) {
+            foreach (var (key, gdi) in at.ToList()) {
+                var holder = current.FirstOrDefault(x => x.Gdi == gdi);
+                if (holder != null && holder.Key != key && !applied.ContainsKey(holder.Key) && !holder.Hdr) {
+                    var linear = new ushort[Size];
+                    for (int c = 0; c < 3; c++) for (int i = 0; i < 256; i++) linear[c * 256 + i] = (ushort)(i * 257);
+                    Set(gdi, linear);
+                    Log.Write($"gamma: {gdi} now belongs to another monitor; its ramp was reset");
+                }
+            }
+            foreach (var key in saved.Keys.ToList()) {
+                var d = current.FirstOrDefault(x => x.Key == key);
+                if (d == null) { Detach(key, current); continue; }
+                if (d.Hdr) { Restore(d); continue; }
+                if (!applied.TryGetValue(key, out var f)) continue;
+                if (Install(d.Gdi, Scaled(saved[key], f))) at[key] = d.Gdi;
+                else { applied.Remove(key); at.Remove(key); Log.Write($"gamma: could not set the ramp again on {d.Gdi}"); }   // the next write tries
+            }
+            foreach (var (key, orig) in pending.ToList())
+                if (current.FirstOrDefault(x => x.Key == key) is Display d && !d.Hdr && Set(d.Gdi, orig)) { pending.Remove(key); Persist(); }
+        }
+    }
+
+    /// The ramp installed is the one Daylit set: another program (a colour profile loader, night light) may have replaced
+    /// it. If not, it is set again; if that fails the display counts as undimmed.
+    public static void Verify(Display d) {
+        lock (gate) {
+            string key = d.Key;
+            if (!applied.TryGetValue(key, out var f) || !saved.TryGetValue(key, out var orig) || d.Hdr) return;
+            var now = new ushort[Size];
+            var want = Scaled(orig, f);
+            if (Get(d.Gdi, now) && Close(now, want)) return;
+            Log.Write($"gamma: {d.Gdi} had its ramp changed by another program; setting it again");
+            if (Install(d.Gdi, want)) return;
+            applied.Remove(key); at.Remove(key);
+        }
+    }
+
+    /// At start: ramps a Daylit that did not exit cleanly left dimmed go back, each on the display with the same device
+    /// path. One that cannot be put back (its monitor is not connected, in HDR, or the ramp is refused) stays in the file.
     public static void RecoverAfterCrash() {
+        List<Display> now;
+        try { now = Native.ActiveDisplays(); } catch { now = new(); }
         lock (gate) {
             try {
                 if (!File.Exists(File_)) return;
-                var left = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, ushort[]>>(File.ReadAllText(File_));
-                foreach (var (gdi, ramp) in left ?? new()) if (ramp.Length == Size && Set(gdi, ramp)) Log.Write($"gamma: put {gdi} back after an unclean exit");
-                File.Delete(File_);
+                var left = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, ushort[]>>(File.ReadAllText(File_)) ?? new();
+                foreach (var (key, ramp) in left) {
+                    if (ramp.Length != Size) continue;
+                    if (key.StartsWith("DISPLAY") || key.StartsWith(@"\\.\DISPLAY")) { Log.Write($"gamma: dropped a saved ramp that was kept by display name ({key})"); continue; }   // an older file: the name may be another monitor now
+                    if (now.FirstOrDefault(x => x.Key == key) is Display d && !d.Hdr && Set(d.Gdi, ramp)) Log.Write($"gamma: put {d.Gdi} back after an unclean exit");
+                    else pending[key] = ramp;
+                }
+                Persist();
             } catch (Exception e) { Log.Write("gamma: " + e.Message); }
         }
     }
 
     static void Persist() {
         try {
-            if (saved.Count == 0) { File.Delete(File_); return; }
+            var all = new Dictionary<string, ushort[]>(pending);
+            foreach (var (k, v) in saved) all[k] = v;
+            if (all.Count == 0) { File.Delete(File_); return; }
             Directory.CreateDirectory(Path.GetDirectoryName(File_)!);
-            File.WriteAllText(File_, System.Text.Json.JsonSerializer.Serialize(saved));
+            File.WriteAllText(File_, System.Text.Json.JsonSerializer.Serialize(all));
         } catch { }   // the dimming still works; only the crash recovery is lost
     }
 }
@@ -261,7 +336,15 @@ sealed class Mon {
     public bool Soft => Spec?.SoftwareDim == true && !D.Hdr && noDdc;
     /// A monitor that never answers DDC/CI, with HDR off: the that never answers DDC/CI, with HDR off. The settings box is shown for it (config or not).
     public bool SoftCapable => !D.Hdr && noDdc;
-    volatile bool noDdc;   // set by Read: DDC/CI gave no level and the monitor is not write-only
+    volatile bool noDdc;   // set by Read (SoftDim.NoHardware): DDC/CI has not answered for a while and the monitor never did
+    int readFails;         // DDC reads in a row that failed
+    volatile bool softActive;   // a ramp of software brightness is installed (not one for dimBelow)
+    int? softWant;              // the level software brightness last took: put back if the ramp is lost
+    bool softStarted;           // the level from before a restart was put back
+    /// DDC came back (or software brightness was turned off): the hand-set bookkeeping on the software scale is void.
+    public volatile bool ControlChanged;
+    /// Config reload: nothing of software brightness is carried over (the ramp itself is restored by the caller).
+    public void ResetSoft() { softActive = false; softWant = null; softStarted = false; noDdc = false; readFails = 0; }
     /// Software dimming in force for this monitor: below the monitor's lowest level (DimBelow), or all of the scale
     /// when it is Soft (SoftDim.MaxDepth). The config value, 0 in HDR (gamma ramps do nothing there), and less once
     /// Windows has refused a ramp that dark.
@@ -282,17 +365,33 @@ sealed class Mon {
 
     /// The monitor's level as a position on its scale: DDC or SDR white level, with the picture factor in force.
     public int? Read() {
-        if (D.Hdr) { noDdc = false; return Native.GetSdr(D); }
-        if (Ddc.Get(D.Gdi) is int h) { noDdc = false; return DimBelow.Scale(h, Gamma.Applied(D.Gdi), Dim); }
-        noDdc = Reads != ReadState.WriteOnly;
-        return Soft ? SoftDim.Scale(Gamma.Applied(D.Gdi), Dim) : null;   // the factor in force is the level
+        if (D.Hdr) { noDdc = false; LeaveSoft(); return Native.GetSdr(D); }
+        if (Gamma.Applied(D) < 1) Gamma.Verify(D);   // another program may have replaced the ramp
+        if (Ddc.Get(D.Gdi) is int h) { noDdc = false; readFails = 0; LeaveSoft(); return DimBelow.Scale(h, Gamma.Applied(D), Dim); }
+        readFails++;
+        noDdc = SoftDim.NoHardware(readFails, Reads == ReadState.Readable, Reads == ReadState.WriteOnly, WriteFailing);
+        if (!Soft) { LeaveSoft(); return null; }
+        if (!softStarted) {   // after a restart the picture is at full light but the saved hold remembers a level: put it back
+            softStarted = true;
+            if (SoftDim.StartLevel(LastSet) is int start) WriteSoft(start);
+        }
+        // Something took the ramp off: put the level back rather than let the full picture read as a change by hand.
+        else if (softWant is int w && Gamma.Applied(D) >= 1 && SoftDim.Factor(w, Dim) < 1) WriteSoft(w);
+        return SoftDim.Scale(Gamma.Applied(D), Dim);   // the factor in force is the level
+    }
+    /// DDC answers again (or the box was turned off): the ramp goes back before the hardware level is read or set, and
+    /// what was held on the software scale is void, so the jump is not read as a level set by hand.
+    void LeaveSoft() {
+        if (!softActive) return;
+        Gamma.Restore(D); softActive = false; softWant = null; softStarted = false; ControlChanged = true;
+        Log.Write($"display: {Label} no longer uses software brightness");
     }
     /// An automatic level; false when the monitor did not take it.
     public bool Write(int v) => D.Hdr ? Native.SetSdr(D, v) : Soft ? WriteSoft(v) : WriteScale(v);
     /// Software brightness: only the picture changes. A refused ramp is a failed write (and the depth shrinks, see Refused).
     bool WriteSoft(int v) {
         double f = SoftDim.Factor(v, Dim);
-        if (f == Gamma.Applied(D.Gdi) || Gamma.Apply(D.Gdi, f)) return true;
+        if (f == Gamma.Applied(D) || Gamma.Apply(D, f)) { softWant = v; softActive = f < 1; return true; }
         Refused();
         return false;
     }
@@ -302,10 +401,10 @@ sealed class Mon {
     bool WriteScale(int v) {
         string gdi = D.Gdi;
         var (hw, f) = DimBelow.Split(v, Dim);
-        bool darker = f < Gamma.Applied(gdi);
+        bool darker = f < Gamma.Applied(D);
         bool Picture() {
-            if (f == Gamma.Applied(gdi)) return true;
-            if (Gamma.Apply(gdi, f)) return true;
+            if (f == Gamma.Applied(D)) return true;
+            if (Gamma.Apply(D, f)) return true;
             Refused();
             return false;
         }
@@ -317,7 +416,10 @@ sealed class Mon {
     public void WriteSoon(int v, Action? reverted = null) {
         var d = D;
         if (d.Hdr) { Native.SetSdr(d, v); return; }
-        if (Soft) { WriteSoft(v); return; }   // a colour ramp is instant: no worker
+        if (Soft) {   // a ramp is instant: no worker. A refused one puts the slider back where the picture really is.
+            if (!WriteSoft(v)) { Cur = SoftDim.Scale(Gamma.Applied(D), Dim); UserTouched = default; Log.Write($"display: {Label} did not take software brightness {v}%; the slider is back at {Cur}%"); reverted?.Invoke(); }
+            return;
+        }   // a colour ramp is instant: no worker
         var ui = SynchronizationContext.Current;   // the answer is recorded on the UI thread
         lock (writeLock) { want = v; if (writing) return; writing = true; }
         Task.Run(() => {

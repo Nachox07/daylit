@@ -127,6 +127,8 @@ public class ParityTests {
             case "scale": return SoftDim.Scale(Num(i["factor"]), Num(i["depth"]));
             case "roundTrip":
                 return Nums(i["depths"]).All(d => Enumerable.Range(0, 101).All(s => SoftDim.Scale(SoftDim.Factor(s, d), d) == s));
+            case "noHardware": return SoftDim.NoHardware(Int(i["failedReads"]), Bool(i["readable"]), Bool(i["writeOnly"]), Bool(i["writeFailing"]));
+            case "startLevel": return SoftDim.StartLevel(OptInt(i["lastSet"]));
             default: throw new UnknownFunction(fn);
         }
     }
