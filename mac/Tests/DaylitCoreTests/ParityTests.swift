@@ -119,7 +119,8 @@ final class ParityTests: XCTestCase {
             }
         case "effective": return DimBelow.effective(optNum(i["v"]))
         case "nextAfterRefusal": return DimBelow.nextAfterRefusal(num(i["dimBelow"]))
-        case "boostStrength": return HdrBoost.strength(elev: num(i["elev"]), blind: optNum(i["blind"]), sky: optNum(i["sky"]))
+        case "boostStrength": return HdrBoost.strength(elev: num(i["elev"]), blind: optNum(i["blind"]), needBlind: i["needBlind"] as? Bool ?? false, sky: optNum(i["sky"]), needSky: i["needSky"] as? Bool ?? false)
+        case "boostHeld": return HdrBoost.stillHeld(heldTarget: isNull(i["held"]) ? nil : Int(num(i["held"])), target: Int(num(i["target"])))
         case "boostExtraRaw": return HdrBoost.extraRaw(peakNits: optNum(i["peak"]), cap: optNum(i["cap"]), level: Int(num(i["level"])), strength: num(i["strength"]))
         case "boostEffective": return HdrBoost.effective(optNum(i["v"]))
         case "parseField":

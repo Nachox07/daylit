@@ -28,9 +28,10 @@ static class Program {
         app.ThemeMode = ThemeMode.System;   // Windows 11 Fluent controls, following the system light/dark setting
 #pragma warning restore WPF0001
         app.DispatcherUnhandledException += (_, e) => { Log.Write("error: " + e.Exception); e.Handled = true; };
-        AppDomain.CurrentDomain.UnhandledException += (_, e) => { Log.Write("fatal: " + e.ExceptionObject); Gamma.RestoreAll(); };
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => Gamma.RestoreAll();   // Windows keeps a gamma ramp after its process ends
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => { Log.Write("fatal: " + e.ExceptionObject); Gamma.RestoreAll(); BoostRecord.RestoreAll(); };
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => { Gamma.RestoreAll(); BoostRecord.RestoreAll(); };   // Windows keeps a gamma ramp and an SDR white level after its process ends
         Gamma.RecoverAfterCrash();
+        BoostRecord.RecoverAfterCrash();   // first thing: a boost left by a run that did not exit cleanly goes back to the plain level
         TaskScheduler.UnobservedTaskException += (_, e) => { Log.Write("task: " + e.Exception); e.SetObserved(); };
         var v = typeof(Controller).Assembly.GetName().Version?.ToString(3);
         Log.Write($"start: Daylit {(v is null or "0.0.0" ? "dev" : v)}");
@@ -168,6 +169,7 @@ sealed partial class Controller {
             m.Spec = Mon.Match(m.D, Cfg.Monitors); m.LastSet = m.LastTarget = m.Published = null; m.ContrastSet = null;
             // The scale means something else with another dimBelow; the old picture factor goes with it (the next write sets the right one).
             Gamma.Restore(m.D.Gdi);
+            m.RestoreBoost(); m.ResetBoost(); m.BoostHeldAt = null;   // any reload: the plain level first; the tick boosts again if the new config still wants it
             var after = m.Spec?.HomeAssistant;
             // Another "set" helper, or another Home Assistant: its current value is not a command (HaCacheRule).
             if (HaCacheRule.Stale(was?.Url, now?.Url, before?.Set, after?.Set)) { m.RemoteSeen = null; m.RemoteValue = null; }
@@ -233,6 +235,7 @@ sealed partial class Controller {
         SystemEvents.UserPreferenceChanged -= OnPrefs;
         keys.Dispose();
         Gamma.RestoreAll();
+        BoostRecord.RestoreAll();
         tray.Visible = false; tray.Dispose();
         app.Shutdown();
     }
@@ -487,11 +490,15 @@ sealed partial class Controller {
             }
             // The same monitor under another device name (or a new dimBelow below): the ramp of the old one goes back.
             if (m.D.Gdi != d.Gdi) { Gamma.Restore(m.D.Gdi); m.LastSet = null; }
+            bool hdrChanged = m.D.Hdr != d.Hdr, gdiChanged = m.D.Gdi != d.Gdi;
+            if (hdrChanged || gdiChanged) m.RestoreBoost();   // with the old display; the boost is not carried across an HDR toggle
             m.D = d; m.Spec = Mon.Match(d, Cfg.Monitors);
+            if (hdrChanged || gdiChanged) { m.ResetBoost(); m.BoostRaw = 0; }
             return m;
         }).ToList();
         bool changed = next.Count != Mons.Count || next.Where((m, i) => !ReferenceEquals(m, Mons[i])).Any();
-        foreach (var gone in Mons.Where(m => !next.Contains(m))) Gamma.Restore(gone.D.Gdi);   // an unplugged monitor's ramp must not stay for the next one on that name
+        if (changed) foreach (var m in next) m.ResetBoost();   // a display change: ask again what was refused or unknown
+        foreach (var gone in Mons.Where(m => !next.Contains(m))) { Gamma.Restore(gone.D.Gdi); BoostRecord.Clear(gone.Key); }   // an unplugged monitor's ramp must not stay for the next one on that name
         Mons = next;
         foreach (var k in recorder.Pending.Keys.Where(k => !next.Any(m => m.Key == k)).ToList()) recorder.Drop(k);   // an unplugged monitor's change did not hold
         if (changed) {
@@ -583,6 +590,7 @@ sealed partial class Controller {
     }
 
     /// The light scale for this tick (1: clear sky or no sensor). `fromHa`: `s` is a fresh Home Assistant answer.
+    bool blindFresh;   // the blind's position came from Home Assistant this tick (HDR boost counts a stale one as unknown)
     Inputs ApplyLight(Inputs s, bool fromHa, out double light) {
         light = 1;
         if (!fromHa) {   // no reading: back to the sun's rule, gently
@@ -696,6 +704,7 @@ sealed partial class Controller {
         var downFor = haDownSince is { } since ? (int)(DateTime.UtcNow - since).TotalMinutes : 0;
         if (!haDown) { haDownSince = null; haLoggedAt = null; }
         if (!haDown && Source == Source.HomeAssistant && s != null) {
+            blindFresh = s.HasBlind && s.Pos >= 0;   // reported now, not the last known position (HDR boost)
             if (s.HasBlind) s = s with { Pos = Rules.BlindPosition(s.Pos, lastHaPos) };
             for (int i = 0; i < mons.Length && i < s.Levels.Length; i++) mons[i].HaLevels = s.FromHa is { } haRow && i < haRow.Length ? haRow[i] : s.Levels[i];
             lastHaPos = s.HasBlind ? s.Pos : null;
@@ -774,10 +783,19 @@ sealed partial class Controller {
             if (remote && !m.WriteFailing) Log.Write($"remote: {m.Label} {c}% → {step.Remote}% from Home Assistant");
             else if (step.Write is int w && !m.WriteFailing) Log.Write($"auto: {m.Label} {c}% → {w}%");
             bool ok = true;
-            // HDR boost (Rules.cs HdrBoost): above the slider's top only in automatic mode, never on a hand-set level.
+            // HDR boost (Rules.cs HdrBoost): above the slider's top only in automatic mode, never on a hand-set level
+            // (slider, keys or a Home Assistant "set" hold it until the automatic target changes), and never on a guess:
+            // a blind or daylight sensor that is set up but has no fresh reading counts as 0.
+            if (m.HandSet || step.Remote != null) { m.BoostHeldAt = target; m.HandSet = false; }
+            if (m.BoostHeldAt is int heldAt && !HdrBoost.StillHeld(heldAt, target)) m.BoostHeldAt = null;
             int boostAsk = 0;
-            if (AutoOn && here && !step.Manual && !dragging && m.Spec?.HdrBoost is > 0 && m.PeakNits() is double peakNits)
-                boostAsk = HdrBoost.ExtraRaw(peakNits, m.Spec.HdrBoost, 100, Math.Round(HdrBoost.Strength(s.Elev, s.HasBlind ? s.Pos : null, s.LightRatio) * 10) / 10);
+            if (AutoOn && here && !step.Manual && !dragging && m.BoostHeldAt == null && m.Spec?.HdrBoost is > 0 && m.PeakNits() is double peakNits) {
+                bool ha = !haDown && Source == Source.HomeAssistant;
+                bool needBlind = Source == Source.HomeAssistant && !string.IsNullOrWhiteSpace(Cfg.HomeAssistant?.Cover);
+                bool needSky = Source == Source.HomeAssistant && Cfg.HomeAssistant?.Light is { } le && Config.IsEntityId(le) && Cfg.Location != null;
+                double strength = HdrBoost.Strength(s.Elev, ha && blindFresh ? s.Pos : null, needBlind, ha ? s.LightRatio : null, needSky);
+                boostAsk = HdrBoost.ExtraRaw(peakNits, m.Spec.HdrBoost, 100, Math.Round(strength * 10) / 10);
+            }
             if (step.Write is int v) {
                 ok = await Task.Run(() => m.Write(v, boostAsk));
                 // Logged once when it starts and once when it ends, not every tick while it lasts.
@@ -789,10 +807,9 @@ sealed partial class Controller {
                 // Reloaded during the write: Load already reset this monitor's hold, and the new config's tick
                 // decides again from the level it reads; publishing this old decision there would be wrong.
                 if (gen != generation) return;
-            } else if (c >= 100 && boostAsk != m.BoostRaw && !dragging && !step.Manual && (here || m.BoostRaw > 0 && !AutoOn)) {
-                // The level stays at the top, but the boost above it changed (or Automatic went off with one in force).
-                int ask = AutoOn ? boostAsk : 0;
-                if (await Task.Run(() => m.Write(100, ask))) Log.Write($"hdr boost: {m.Label} {(ask > 0 ? $"+{ask / 1000.0 * 80:0} nits above the slider's top" : "off")}");
+            } else if (m.D.Hdr && c >= 100 && boostAsk != m.BoostRaw && !dragging && (boostAsk == 0 && m.BoostRaw > 0 || here && !step.Manual)) {
+                // The level stays at the top, but the boost above it changed, or has to go (hand-set level, Automatic off, boost disabled).
+                await Task.Run(() => m.Write(100, boostAsk));   // Mon.Write logs it and falls back to the plain level when the boost is refused
                 if (gen != generation) return;
             }
             // Apply cleared this monitor's offset while the write was under way: merge that clear into our result.

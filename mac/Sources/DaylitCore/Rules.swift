@@ -689,11 +689,18 @@ public enum HdrBoost {
         guard v.isFinite else { return 0 }
         return min(1, max(0, (v - from) / (full - from)))
     }
-    /// 0…1: how much of the allowed boost the situation calls for. `blind` is nil without a blind and `sky` nil
-    /// without a daylight sensor: neither then holds the boost back.
-    public static func strength(elev: Double, blind: Double?, sky: Double?) -> Double {
-        min(ramp(elev, sunFrom, sunFull), blind.map { ramp($0, blindFrom, blindFull) } ?? 1, sky.map { ramp($0, skyFrom, skyFull) } ?? 1)
+    /// 0…1: how much of the allowed boost the situation calls for. A blind or a daylight sensor that is not set up
+    /// does not hold the boost back; one that is set up (`needBlind`, `needSky`) but has no fresh reading (`nil`)
+    /// counts as 0, never as a clear sky or an open blind.
+    public static func strength(elev: Double, blind: Double?, needBlind: Bool = false, sky: Double?, needSky: Bool = false) -> Double {
+        min(ramp(elev, sunFrom, sunFull),
+            blind.map { ramp($0, blindFrom, blindFull) } ?? (needBlind ? 0 : 1),
+            sky.map { ramp($0, skyFrom, skyFull) } ?? (needSky ? 0 : 1))
     }
+    /// A level set by hand (slider, keys, a Home Assistant "set") never gets the boost, even when its offset from the
+    /// automatic level clears: the monitor stays held from the target in force then (`heldTarget`) until the automatic
+    /// target changes.
+    public static func stillHeld(heldTarget: Int?, target: Int) -> Bool { heldTarget != nil && heldTarget == target }
     /// Raw SDR white level to add above the slider's top (1000 per 80 nits), 0 when there is nothing to add.
     public static func extraRaw(peakNits: Double?, cap: Double?, level: Int, strength: Double) -> Int {
         guard level >= 100, let peak = peakNits, peak.isFinite, strength.isFinite else { return 0 }

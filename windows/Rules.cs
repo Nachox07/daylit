@@ -723,10 +723,17 @@ public static class HdrBoost {
     public static double Effective(double? configured) =>
         configured is double c && double.IsFinite(c) && c > 0 ? Math.Min(c, MaxCap) : 0;
     static double Ramp(double v, double from, double full) => double.IsFinite(v) ? Math.Min(1, Math.Max(0, (v - from) / (full - from))) : 0;
-    /// 0…1: how much of the allowed boost the situation calls for. `blind` is null without a blind and `sky` null
-    /// without a daylight sensor: neither then holds the boost back.
-    public static double Strength(double elev, double? blind, double? sky) =>
-        Math.Min(Ramp(elev, SunFrom, SunFull), Math.Min(blind is double b ? Ramp(b, BlindFrom, BlindFull) : 1, sky is double k ? Ramp(k, SkyFrom, SkyFull) : 1));
+    /// 0…1: how much of the allowed boost the situation calls for. A blind or a daylight sensor that is not set up
+    /// does not hold the boost back; one that is set up (`needBlind`, `needSky`) but has no fresh reading (null)
+    /// counts as 0, never as a clear sky or an open blind.
+    public static double Strength(double elev, double? blind, bool needBlind, double? sky, bool needSky) =>
+        Math.Min(Ramp(elev, SunFrom, SunFull),
+                 Math.Min(blind is double b ? Ramp(b, BlindFrom, BlindFull) : needBlind ? 0 : 1,
+                          sky is double k ? Ramp(k, SkyFrom, SkyFull) : needSky ? 0 : 1));
+    /// A level set by hand (slider, keys, a Home Assistant "set") never gets the boost, even when its offset from the
+    /// automatic level clears: the monitor stays held from the target in force then (`heldTarget`) until the automatic
+    /// target changes.
+    public static bool StillHeld(int? heldTarget, int target) => heldTarget != null && heldTarget == target;
     /// Raw SDR white level to add above the slider's top (1000 per 80 nits), 0 when there is nothing to add.
     public static int ExtraRaw(double? peakNits, double? cap, int level, double strength) {
         if (level < 100 || peakNits is not double peak || !double.IsFinite(peak) || !double.IsFinite(strength)) return 0;

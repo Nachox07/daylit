@@ -336,12 +336,25 @@ reports. There is no box in Settings; it is a config key only.
   with HDR off.
 - **When.** Only in automatic mode, only while the level is already at the top (100), and only when all three
   hold: the sun is high (nothing below 40°, complete at 60°), the blind is fully up (nothing below 80 %,
-  complete at 100 %; without a blind this part is ignored) and the sky is clear (nothing below 0.8 on the
-  daylight sensor, complete at 1; without a sensor this part is ignored). The weakest of the three sets how
-  much of the allowed headroom is used, in steps of a tenth.
-- **Never by hand.** The slider, the keys and a level held by hand stay within the slider's own range, and
-  a hand change ends the boost. The reading never goes above 100.
-- **Log.** `hdr boost: … reports a peak of N nits` once per monitor, and a line when the boost changes.
+  complete at 100 %) and the sky is clear (nothing below 0.8 on the daylight sensor, complete at 1). The
+  weakest of the three sets how much of the allowed headroom is used, in steps of a tenth. A blind or sensor you
+  did not set up is ignored; one that is set up but has no fresh reading right now (Home Assistant down, a sensor
+  that stopped reporting, a blind that dropped off) counts as 0, so a guess never gives a boost.
+- **Never by hand.** The slider, the keys, a link and a Home Assistant `set` stay within the slider's own range,
+  and a level set that way is held without boost until the automatic target changes, even when its offset from
+  the automatic level has cleared. The reading never goes above 100.
+- **Refusal.** If Windows refuses a boosted level, Daylit writes the plain top level, logs it once and does not
+  try the boost again for that monitor until a display change, an HDR toggle or a config reload.
+- **Put back.** The plain top level is written back on quit, on any config reload (the next tick boosts again if
+  the config still asks for it), when the boost is disabled, when Automatic goes off, on a hand change and when HDR
+  is switched off. While a boost is in force the monitor's device path is kept in
+  `%LOCALAPPDATA%\Daylit\hdrboost.json`, so a Daylit that was killed or crashed puts the plain level back at the
+  next start, before anything else is decided.
+- **Which display.** DXGI names an output by its GDI source, so a display that shares its source with another
+  active one (clone mode) gets no boost. A failed peak lookup is tried again after a display change, an HDR
+  toggle or a reload.
+- **Log.** `hdr boost: … reports a peak of N nits`, and a line with the level Daylit actually asks for (after
+  clamping) whenever the boost changes.
 - **macOS: not supported.** macOS has no public way to raise an external display's SDR brightness into its
   EDR headroom: the headroom is only for apps that draw HDR content themselves, and the system brightness API
   stays within 0–1. Getting around that needs an overlay or colour-table trick that is fragile, so
