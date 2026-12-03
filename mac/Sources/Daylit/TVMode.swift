@@ -87,6 +87,7 @@ import VirtualDisplay
             guard let problem else { return }
             let a = NSAlert()
             a.messageText = "TV mode did not start"; a.informativeText = problem
+            NSApp.activate(ignoringOtherApps: true)   // from the icon menu another app may be in front
             a.runModal()
         }
     }
