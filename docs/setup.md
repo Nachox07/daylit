@@ -492,17 +492,17 @@ stays right when cables move. It is kept on this Mac in `~/Library/Application S
 
 - A layout applies only when it can be applied in full: every screen in it is connected, every connected
   screen is in it, each screen still lists the exact saved mode, the mirrors make sense, one unmirrored
-  screen is main and no two screens overlap. Otherwise the pane says why and **nothing changes**. The
+  screen is main, no two screens overlap (rotated screens are measured as they sit) and every screen touches another. Otherwise the pane says why and **nothing changes**. The
   change itself is one CoreGraphics configuration; a refusal at any step cancels all of it.
 - Applying works like a resolution change: it is applied for Daylit only, the pane shows *Keep* and
-  *Go Back*, and with no answer in 15 seconds the screens go back to how they were. macOS also undoes it
+  *Go Back*, and with no answer in 15 seconds the screens go back to how they were. *Keep* closes the trial before saving, so it cannot revert mid-save; after applying, Daylit reads the screens back, and if macOS moved any, *Keep* saves what it did. If a monitor is plugged or unplugged during the trial, the screens still connected are put back and the pane says the rest stays until Daylit quits. macOS also undoes it
   if Daylit quits or crashes before you keep it. *Keep* saves it for good. Layouts and resolution changes
   wait for each other, and a layout is not applied while TV mode is on.
 - *Turn Off* (per screen, in the same pane) mirrors that screen into the main one. This is public
   macOS API and fully reversible, but it is not a power-off: the monitor stays lit and shows a copy of the
   main screen, while windows and the pointer leave it and it stops being a desktop (and a monitor Daylit
   dims). It is for Daylit only, so every turned-off screen comes back when Daylit quits or crashes, with
-  *Turn On*, or when it is unplugged. The main screen and the last active screen cannot be turned off, nor
+  *Turn On* (which restores its own and the main screen's resolution and its place; if the main screen changed meanwhile it goes at the right of the rightmost screen), or when it is unplugged. Daylit watches screen changes for as long as a screen is turned off, with or without the pane open. Resolution changes and TV mode wait while a screen is turned off or a layout waits for *Keep*, and the other way round. The main screen and the last active screen cannot be turned off, nor
   a screen another one mirrors, nor the built-in screen from here. While a screen is turned off, saving or
   applying a layout is refused, so a layout never keeps a screen Daylit turned off.
 - A real disconnect needs a private macOS call (`CGSConfigureDisplayEnabled`), which Daylit does not use.

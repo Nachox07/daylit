@@ -35,7 +35,7 @@ final class DisplayLayoutsTests: XCTestCase {
 
     func testAChangedModeIsPlannedWithTheModeMacOSListsNotTheSavedOne() {
         var want = two
-        want.displays[0].mode = DisplayMode(id: 99, width: 1280, height: 720, pixelWidth: 1280, pixelHeight: 720, refresh: 60)   // another id for the same mode
+        want.displays[1].mode = DisplayMode(id: 99, width: 1280, height: 720, pixelWidth: 1280, pixelHeight: 720, refresh: 60)   // another id for the same mode
         let s = steps(DisplayLayouts.plan(want, present: live("A", "B"), current: two))
         XCTAssertEqual(s.count, 1)
         XCTAssertEqual(s[0].setMode?.id, 3)
@@ -186,25 +186,65 @@ final class DisplayLayoutsTests: XCTestCase {
         XCTAssertEqual(TurnOff.target(of: "B", in: l), .failure(.isMirrored))
     }
 
-    func testTurnedOffDisplaysAreForgottenOnceTheyAreGoneOrNoLongerMirror() {
+    func turnedOff(at now: Double = 0) -> TurnedOff {
         var t = TurnedOff()
-        t.turnedOff(two.displays[1])
-        XCTAssertTrue(t.contains("B"))
-        var mirrored = two; mirrored.displays[1].mirrorOf = "A"
-        XCTAssertEqual(t.reconcile(with: mirrored), [])
-        XCTAssertTrue(t.contains("B"))
-        XCTAssertEqual(t.reconcile(with: two), ["B"])   // back on, changed elsewhere
+        t.turnedOff(two.displays[1], main: two.displays[0], now: now)
+        return t
+    }
+    var mirroredB: DisplayLayout { var l = two; l.displays[1].mirrorOf = "A"; return l }
+
+    func testATurnedOffDisplayIsForgottenOnceItIsUnplugged() {
+        var t = turnedOff()
+        XCTAssertEqual(t.reconcile(with: DisplayLayout(name: "x", displays: [two.displays[0]]), now: 0), ["B"])
         XCTAssertTrue(t.isEmpty)
-        t.turnedOff(two.displays[1])
-        XCTAssertEqual(t.reconcile(with: DisplayLayout(name: "x", displays: [two.displays[0]])), ["B"])   // unplugged
     }
 
-    func testTurnedOffRemembersWhereTheDisplayWas() {
-        var t = TurnedOff()
-        t.turnedOff(two.displays[1])
-        XCTAssertEqual(t.places["B"], TurnedOff.Place(name: "Screen B", x: 1920, y: 0))
-        t.turnedOn("B")
-        XCTAssertNil(t.places["B"])
+    func testATurnOffMacOSHasNotReportedYetIsKeptDuringTheGraceThenForgotten() {
+        var t = turnedOff(at: 100)
+        XCTAssertEqual(t.reconcile(with: two, now: 101), [])             // not mirrored yet: wait
+        XCTAssertEqual(t.reconcile(with: two, now: 100 + TurnedOff.grace), ["B"])
+    }
+
+    func testATurnOffIsForgottenAtOnceWhenItWasConfirmedAndIsThenSwitchedBackOnElsewhere() {
+        var t = turnedOff(at: 100)
+        XCTAssertEqual(t.reconcile(with: mirroredB, now: 100.5), [])
+        XCTAssertEqual(t.reconcile(with: two, now: 101), ["B"])         // seen mirrored, now not: someone turned it on
+    }
+
+    func testTheStoredPositionIsDroppedWhenTheMainDisplayChanges() {
+        var t = turnedOff()
+        let newMain = DisplayLayout(name: "x", displays: [d("A", x: 1920), d("B", mirrorOf: "C"), d("C", main: true)])
+        t.reconcile(with: newMain, now: 1)
+        XCTAssertNil(t.places["B"]?.x)
+    }
+
+    func testTurningOnRestoresTheDisplaysModeAndPlaceAndTheMainDisplaysMode() {
+        var t = turnedOff()
+        var now = mirroredB
+        now.displays[0].mode = qhd     // the main display changed mode while B was mirrored
+        now.displays[1].mode = hd
+        t.reconcile(with: now, now: 1)
+        let steps = t.turnOnSteps("B", current: now, present: live("A", "B"))
+        XCTAssertEqual(steps?.map(\.uuid), ["A", "B"])
+        XCTAssertEqual(steps?[0].setMode?.id, 1)                         // main back to 1920x1080
+        XCTAssertEqual(steps?[0].place, false)
+        XCTAssertEqual(steps?[1], LayoutStep(uuid: "B", setMode: fhd, place: true, mirrorOf: nil, x: 1920, y: 0))
+    }
+
+    func testTurningOnAfterTheMainDisplayChangedPlacesItNextToTheScreensThatAreThere() {
+        var t = turnedOff()
+        let moved = DisplayLayout(name: "x", displays: [d("A", x: -1920), d("C", main: true), d("B", mirrorOf: "C")])
+        t.reconcile(with: moved, now: 1)
+        XCTAssertNil(t.places["B"]?.x)
+        let steps = t.turnOnSteps("B", current: moved, present: live("A", "B", "C"))
+        XCTAssertEqual(steps?.last?.x, 1920)                             // right of the rightmost screen (C at 0, 1920 wide)
+        XCTAssertEqual(steps?.last?.y, 0)
+    }
+
+    func testTurningOnNeedsTheDisplayToBeTurnedOffAndMirroredNow() {
+        let t = turnedOff()
+        XCTAssertNil(t.turnOnSteps("B", current: two, present: live("A", "B")))   // not mirrored any more
+        XCTAssertNil(t.turnOnSteps("Z", current: mirroredB, present: live("A", "B")))
     }
 
     // MARK: the trial
@@ -227,7 +267,7 @@ final class DisplayLayoutsTests: XCTestCase {
         var t = LayoutTrial()
         t.started(name: "desk", applied: two, previous: two, now: 0)
         XCTAssertNil(t.keep(now: 15))
-        XCTAssertEqual(t.keep(now: 14), two)
+        XCTAssertEqual(t.keep(now: 14)?.applied, two)
         XCTAssertFalse(t.needsTimer)
     }
 
@@ -241,5 +281,71 @@ final class DisplayLayoutsTests: XCTestCase {
         XCTAssertFalse(t.started(name: "again", applied: two, previous: two, now: 2))   // the rollback is not applied yet
         t.restored()
         XCTAssertTrue(t.started(name: "again", applied: two, previous: two, now: 3))
+    }
+
+    func testKeepClosesTheTrialBeforeAnythingIsSavedSoTimeCannotRunOutDuringTheSave() {
+        var t = LayoutTrial()
+        t.started(name: "desk", applied: two, previous: mirroredB, now: 0)
+        XCTAssertNotNil(t.keep(now: 14.9))
+        XCTAssertFalse(t.isTrying)
+        XCTAssertFalse(t.tick(now: 100))                                  // nothing left to revert
+        t.queueRollback(mirroredB)                                         // the save failed
+        XCTAssertEqual(t.pending, mirroredB)
+    }
+
+    // MARK: gaps, rotation, partial rollback
+
+    func testAScreenThatTouchesNoOtherIsRefused() {
+        let l = DisplayLayout(name: "x", displays: [d("A", main: true), d("B", x: 2000)])
+        XCTAssertEqual(problem(DisplayLayouts.plan(l, present: live("A", "B"), current: nil)), .disconnected("Screen B"))
+    }
+
+    func testScreensTouchingOnlyAtACornerAreRefused() {
+        let l = DisplayLayout(name: "x", displays: [d("A", main: true), d("B", x: 1920, y: 1080)])
+        XCTAssertEqual(problem(DisplayLayouts.plan(l, present: live("A", "B"), current: nil)), .disconnected("Screen B"))
+    }
+
+    func testAChainOfTouchingScreensIsConnected() {
+        let l = DisplayLayout(name: "x", displays: [d("A", main: true), d("B", x: 1920), d("C", x: 3840)])
+        XCTAssertNil(problem(DisplayLayouts.plan(l, present: live("A", "B", "C"), current: nil)))
+    }
+
+    func testARotatedScreenIsMeasuredTurnedForOverlapAndTouching() {
+        // Turned, B is 1080 wide and 1920 tall: at x 1920 it touches A, and a screen at y 1500 under it overlaps.
+        var b = d("B", x: 1920); b.rotated = true
+        let present = [LiveDisplay(uuid: "A", modes: [fhd]), LiveDisplay(uuid: "B", modes: [fhd], rotated: true)]
+        XCTAssertNil(problem(DisplayLayouts.plan(DisplayLayout(name: "x", displays: [d("A", main: true), b]), present: present, current: nil)))
+        let c = d("C", x: 1920, y: 1500)
+        let l2 = DisplayLayout(name: "x", displays: [d("A", main: true), b, c])
+        XCTAssertEqual(problem(DisplayLayouts.plan(l2, present: present + [LiveDisplay(uuid: "C", modes: [fhd])], current: nil)), .overlap("Screen B", "Screen C"))
+    }
+
+    func testAScreenRotatedDifferentlyThanSavedRefusesTheLayout() {
+        let present = [LiveDisplay(uuid: "A", modes: [fhd]), LiveDisplay(uuid: "B", modes: [fhd], rotated: true)]
+        XCTAssertEqual(problem(DisplayLayouts.plan(two, present: present, current: nil)), .rotationChanged("Screen B"))
+    }
+
+    func testRotationIsReadFromTheBoundsAgainstTheMode() {
+        XCTAssertTrue(LayoutDisplay.isRotated(boundsWidth: 1080, boundsHeight: 1920, mode: fhd))
+        XCTAssertFalse(LayoutDisplay.isRotated(boundsWidth: 1920, boundsHeight: 1080, mode: fhd))
+        XCTAssertFalse(LayoutDisplay.isRotated(boundsWidth: 1080, boundsHeight: 1080, mode: mode(9, 1080, 1080)))
+    }
+
+    func testRollbackAfterAScreenWasUnpluggedPutsBackWhatIsStillThere() {
+        var before = two; before.displays[0].mode = qhd   // A was 2560x1440 before the trial
+        let now = DisplayLayout(name: "x", displays: [d("A", main: true)])   // B was unplugged during it
+        let steps = DisplayLayouts.partialRollback(before, present: live("A"), current: now)
+        XCTAssertEqual(steps.map(\.uuid), ["A"])
+        XCTAssertEqual(steps.first?.setMode?.id, 2)
+    }
+
+    func testPartialRollbackNeverTouchesADisplayThatIsNew() {
+        let now = DisplayLayout(name: "x", displays: [d("A", main: true), d("B", x: 1920), d("N", x: 3840)])
+        XCTAssertEqual(DisplayLayouts.partialRollback(two, present: live("A", "B", "N"), current: now), [])
+    }
+
+    func testPartialRollbackSkipsAnExactModeThatIsNoLongerListed() {
+        var before = two; before.displays[0].mode = mode(7, 3840, 2160, 144)
+        XCTAssertEqual(DisplayLayouts.partialRollback(before, present: live("A", "B"), current: two), [])
     }
 }

@@ -42,7 +42,8 @@ import DaylitCore
 
     func session(_ uuid: String) -> ModeSession { trials.session(uuid) }
     /// Nothing can be changed while a display waits for its answer or for its rollback.
-    func canChange(_ uuid: String) -> Bool { trials.canChange(uuid) && !ScreenLayouts.shared.busy }
+    /// Also not while a layout waits for its answer or a screen is turned off. (Made-up displays never read the layouts file.)
+    func canChange(_ uuid: String) -> Bool { trials.canChange(uuid) && (preview || !ScreenLayouts.shared.holdsScreens) }
 
     /// The displays that exist right now, by UUID, read fresh: never from `entries`, which can be stale.
     private func live() -> [String: CGDirectDisplayID] {
@@ -92,7 +93,7 @@ import DaylitCore
     func keep(_ uuid: String) {
         now = ProcessInfo.processInfo.systemUptime
         guard let e = entries.first(where: { $0.id == uuid }) else { return }
-        guard trials.canKeep(uuid, now: now) else { tick(); return }
+        guard trials.canKeep(uuid, now: now), preview || !ScreenLayouts.shared.holdsScreens else { tick(); return }
         if !preview {
             guard let id = live()[uuid], Self.apply(id, e.current, permanently: true) else {
                 message = "macOS would not save it; going back."
@@ -113,7 +114,7 @@ import DaylitCore
     /// Goes back to the previous kept mode, saved for good (it is what was saved before). Only that exact
     /// mode: if macOS does not list it now, nothing changes and the history entry stays.
     func undo(_ uuid: String) {
-        guard let e = entries.first(where: { $0.id == uuid }), let back = trials.undoTarget(uuid) else { return }
+        guard canChange(uuid), let e = entries.first(where: { $0.id == uuid }), let back = trials.undoTarget(uuid) else { return }
         if !preview {
             guard let id = live()[uuid], Self.apply(id, back, permanently: true) else {
                 message = "\(e.name) could not go back to \(Self.describe(back)) right now. Use System Settings → Displays."

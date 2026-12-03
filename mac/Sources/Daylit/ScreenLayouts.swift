@@ -34,7 +34,6 @@ import DaylitCore
     @Published var message: String?
     private var timer: Timer?
     private var observer: NSObjectProtocol?
-    private var quitObserver: NSObjectProtocol?
     private var rollingBack = false
     private var names: [String: String] = [:]   // UUID → name, kept because a mirrored display is no NSScreen
     /// Snapshots: made-up displays, and nothing is ever applied.
@@ -52,7 +51,11 @@ import DaylitCore
 
     /// Nothing else may change the screens while a layout waits for its answer or its rollback.
     var busy: Bool { trial.needsTimer }
-    var canAct: Bool { !trial.needsTimer && !ScreenModes.shared.trials.needsTimer && TVMode.shared.displayID == nil }
+    /// A layout trial or rollback is open, or a screen is turned off: resolution changes and TV mode wait.
+    var holdsScreens: Bool { trial.needsTimer || !turnedOff.isEmpty }
+    /// Applying, saving and turning off need a quiet desktop: no trial (layout or resolution), no TV mode
+    /// (also while it starts).
+    var canAct: Bool { !trial.needsTimer && !ScreenModes.shared.trials.needsTimer && !TVMode.shared.busy }
 
     // MARK: the saved list
 
@@ -92,7 +95,8 @@ import DaylitCore
     }
 
     /// Every online display (mirrored ones too), read fresh. Nil when one cannot be keyed (no UUID or no mode):
-    /// then nothing is saved or applied, because the layout could not be undone exactly.
+    /// then nothing is saved or applied, because the layout could not be undone exactly. Sizes come from
+    /// CGDisplayBounds, so a rotated screen is recorded as rotated.
     private func read(name: String = "") -> Snapshot? {
         for s in NSScreen.screens {
             if let n = s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID, let u = Self.uuid(n) { names[u] = s.localizedName }
@@ -107,11 +111,11 @@ import DaylitCore
             let mirrored = CGDisplayMirrorsDisplay(id)
             let target = mirrored == kCGNullDirectDisplay ? nil : byID[mirrored]
             if mirrored != kCGNullDirectDisplay && target == nil { return nil }
-            let o = CGDisplayBounds(id).origin
-            let x = Int(o.x), y = Int(o.y)
-            out.append(LayoutDisplay(uuid: u, name: names[u] ?? "Screen", x: target == nil ? x : 0, y: target == nil ? y : 0,
-                                     main: target == nil && CGDisplayIsMain(id) != 0, mirrorOf: target, mode: cur))
-            live.append(LiveDisplay(uuid: u, modes: ScreenModes.modes(id).map(\.info)))
+            let b = CGDisplayBounds(id)
+            let rotated = target == nil && LayoutDisplay.isRotated(boundsWidth: Int(b.width), boundsHeight: Int(b.height), mode: cur)
+            out.append(LayoutDisplay(uuid: u, name: names[u] ?? "Screen", x: target == nil ? Int(b.origin.x) : 0, y: target == nil ? Int(b.origin.y) : 0,
+                                     main: target == nil && CGDisplayIsMain(id) != 0, mirrorOf: target, mode: cur, rotated: rotated))
+            live.append(LiveDisplay(uuid: u, modes: ScreenModes.modes(id).map(\.info), rotated: rotated))
             ids[u] = id
         }
         guard !out.isEmpty else { return nil }
@@ -124,11 +128,13 @@ import DaylitCore
         return s.isEmpty ? nil : s
     }
 
-    /// Reads the displays again (the pane opens, the screens change) and retries any rollback.
+    /// Reads the displays again (the pane opens, the screens change) and retries any rollback. Also forgets
+    /// turned-off screens that are gone or back on (see `TurnedOff.reconcile`).
     func refresh() {
         guard !preview else { return }
+        now = ProcessInfo.processInfo.systemUptime
         if let snap = read() {
-            for u in turnedOff.reconcile(with: snap.layout) { Log.write("layouts: \(u) is no longer turned off by Daylit") }
+            for u in turnedOff.reconcile(with: snap.layout, now: now) { Log.write("layouts: \(u) is no longer turned off by Daylit") }
             screens = snap.layout.displays.compactMap { d in
                 guard let id = snap.ids[d.uuid] else { return nil }
                 let problem: TurnOffProblem? = { if case .failure(let p) = TurnOff.target(of: d.uuid, in: snap.layout) { return p }; return nil }()
@@ -138,7 +144,6 @@ import DaylitCore
         } else {
             screens = []
         }
-        now = ProcessInfo.processInfo.systemUptime
         rollBack()
         updateTimer()
     }
@@ -150,6 +155,12 @@ import DaylitCore
         guard canAct else { message = LayoutProblem.busy.text; return }
         guard turnedOff.isEmpty else { message = "Turn the screens back on first: a layout never saves a screen Daylit turned off."; return }
         guard let snap = read(name: name) else { message = "Daylit could not read every screen (one has no ID), so nothing was saved."; return }
+        // Saved only if it could be applied again: the same check as Apply (duplicate IDs, unusable modes, overlap, gaps).
+        if case .failure(let p) = DisplayLayouts.plan(snap.layout, present: snap.live, current: nil) {
+            message = "The screens are in an arrangement a layout cannot restore, so nothing was saved: \(p.text.replacingOccurrences(of: ", so the layout was not applied.", with: "."))"
+            Log.write("layouts: not saved: \(p.text)")
+            return
+        }
         guard let list = DisplayLayouts.saving(snap.layout, into: layouts) else { message = "You can keep \(DisplayLayouts.maxLayouts) layouts. Delete one first."; return }
         let old = layouts
         layouts = list
@@ -166,7 +177,8 @@ import DaylitCore
     }
 
     /// Tries the layout for this app only, with the 15 s Keep / Go Back. Nothing changes unless the whole
-    /// layout is valid, and the arrangement from before can be put back exactly.
+    /// layout is valid, and the arrangement from before can be put back exactly. What macOS then really did
+    /// is read back: if it moved screens, that is what Keep saves.
     func apply(_ name: String) {
         guard let layout = layouts.first(where: { $0.name == name }) else { return }
         guard canAct, turnedOff.isEmpty else { message = LayoutProblem.busy.text; return }
@@ -188,25 +200,32 @@ import DaylitCore
             return
         }
         message = nil
+        var applied = layout
+        if let after = read(name: name), !DisplayLayouts.isSame(layout, as: after.layout) {
+            applied = after.layout
+            message = "macOS adjusted some screens. Keep saves what it did, not the layout as saved."
+            Log.write("layouts: \"\(name)\" came out different from the layout; Keep will save what macOS did")
+        }
         now = ProcessInfo.processInfo.systemUptime
-        trial.started(name: name, applied: layout, previous: snap.layout, now: now)
+        trial.started(name: name, applied: applied, previous: snap.layout, now: now)
         Log.write("layouts: applied \"\(name)\", waiting for Keep")
         refresh()
     }
 
-    /// Keeps the layout: saved for good. Too late (time up), or no longer applicable: it goes back.
+    /// Keeps the layout: saved for good. The trial is closed first, so a Keep after the deadline is refused
+    /// (the rollback runs) and the time cannot run out during the save. If the save fails it goes back.
     func keep() {
         now = ProcessInfo.processInfo.systemUptime
-        guard trial.canKeep(now: now), let applied = trial.trying?.applied else { tick(); return }
+        guard let t = trial.keep(now: now) else { tick(); return }
         if !preview {
-            guard let snap = read(), case .success(let steps) = DisplayLayouts.plan(applied, present: snap.live, current: nil),
+            guard let snap = read(), case .success(let steps) = DisplayLayouts.plan(t.applied, present: snap.live, current: nil),
                   Self.commit(steps, ids: snap.ids, permanently: true) else {
                 message = "macOS would not save it; going back."
-                goBack(); return
+                trial.queueRollback(t.previous)
+                rollBack(); updateTimer(); return
             }
         }
-        _ = trial.keep(now: now)
-        Log.write("layouts: kept \"\(applied.name)\"")
+        Log.write("layouts: kept \"\(t.name)\"")
         refresh()
     }
 
@@ -221,28 +240,36 @@ import DaylitCore
     func turnOff(_ uuid: String) {
         guard canAct else { message = LayoutProblem.busy.text; return }
         guard let snap = read() else { message = "Daylit could not read every screen (one has no ID), so nothing changed."; return }
-        turnedOff.reconcile(with: snap.layout)
+        now = ProcessInfo.processInfo.systemUptime
+        turnedOff.reconcile(with: snap.layout, now: now)
         let target: String
         switch TurnOff.target(of: uuid, in: snap.layout) {
         case .failure(let p): message = p.text; return
         case .success(let t): target = t
         }
-        guard let d = snap.layout.display(uuid),
+        guard let d = snap.layout.display(uuid), let main = snap.layout.display(target),
               Self.commit([LayoutStep(uuid: uuid, setMode: nil, place: true, mirrorOf: target, x: 0, y: 0)], ids: snap.ids, permanently: false) else {
             message = "macOS would not turn that screen off; nothing changed."
             Log.write("layouts: macOS refused to turn \(uuid) off")
             return
         }
-        turnedOff.turnedOff(d)
+        turnedOff.turnedOff(d, main: main, now: now)
         message = nil
-        watchQuit()
-        Log.write("layouts: \(d.name) turned off (mirrors \(snap.layout.display(target)?.name ?? target))")
+        Log.write("layouts: \(d.name) turned off (mirrors \(main.name))")
         refresh()
+        // macOS may report the mirror late: look again once the grace is over, so a failed one does not linger.
+        DispatchQueue.main.asyncAfter(deadline: .now() + TurnedOff.grace + 0.2) { MainActor.assumeIsolated { [weak self] in self?.refresh() } }
     }
 
+    /// Back on, with its own mode and place (and the main screen's mode) as before.
     func turnOn(_ uuid: String) {
         guard let p = turnedOff.places[uuid] else { return }
-        guard let snap = read(), let id = snap.ids[uuid], Self.commit([LayoutStep(uuid: uuid, setMode: nil, place: true, mirrorOf: nil, x: p.x, y: p.y)], ids: [uuid: id], permanently: false) else {
+        guard let snap = read() else { message = "Daylit could not read every screen, so nothing changed."; return }
+        guard let steps = turnedOff.turnOnSteps(uuid, current: snap.layout, present: snap.live) else {
+            message = "\(p.name) is not turned off any more."
+            refresh(); return
+        }
+        guard Self.commit(steps, ids: snap.ids, permanently: false) else {
             message = "macOS would not turn \(p.name) back on. Unplugging it or quitting Daylit brings it back."
             Log.write("layouts: macOS refused to turn \(p.name) back on")
             return
@@ -253,31 +280,18 @@ import DaylitCore
         refresh()
     }
 
-    /// Belt and braces: the change is app-only, so macOS undoes it at exit anyway; this does it first.
-    private func watchQuit() {
-        guard quitObserver == nil, !preview else { return }
-        quitObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.turnAllOn() }
-        }
-    }
-    private func turnAllOn() { for u in turnedOff.places.keys.sorted() { turnOn(u) } }
-
     // MARK: internals
 
-    /// Applies the queued rollback if its displays are all there (fresh read), for this app only: a rejected
-    /// trial must not change what is saved. A rollback macOS does not take stays queued and is retried every
-    /// second and at every screen change. One that can never work (a display is gone) is dropped: the trial
-    /// was for Daylit only, so macOS puts the old arrangement back by itself.
+    /// Applies the queued rollback (fresh read), for this app only: a rejected trial must not change what is
+    /// saved. A rollback macOS does not take stays queued, retried every second and at every screen change.
+    /// If a monitor was plugged or unplugged meanwhile, what can still be put back is put back (the screens
+    /// still there, exact modes and places); the rest stays as it is until Daylit quits.
     private func rollBack() {
         guard !rollingBack, let back = trial.pending else { return }
         rollingBack = true; defer { rollingBack = false }
         if preview { trial.restored(); return }
         guard let snap = read() else { return }
         switch DisplayLayouts.plan(back, present: snap.live, current: snap.layout) {
-        case .failure(let p):
-            trial.restored()
-            message = "Daylit could not go back by itself (\(p.text)) macOS puts the old arrangement back when Daylit quits, or use System Settings → Displays."
-            Log.write("layouts: rollback dropped: \(p.text)")
         case .success(let steps):
             guard steps.isEmpty || Self.commit(steps, ids: snap.ids, permanently: false) else {
                 message = "The screens could not go back by themselves yet; Daylit keeps trying. Or use System Settings → Displays."
@@ -285,10 +299,23 @@ import DaylitCore
             }
             trial.restored()
             Log.write("layouts: went back to the arrangement from before")
+        case .failure(let p):
+            let steps = DisplayLayouts.partialRollback(back, present: snap.live, current: snap.layout)
+            guard steps.isEmpty || Self.commit(steps, ids: snap.ids, permanently: false) else {
+                message = "The screens could not go back by themselves yet; Daylit keeps trying. Or use System Settings → Displays."
+                return
+            }
+            trial.restored()
+            message = steps.isEmpty
+                ? "A screen was plugged or unplugged during the trial, so Daylit could not go back by itself. The layout stays until Daylit quits; or use System Settings → Displays."
+                : "A screen was plugged or unplugged during the trial. Daylit put back the screens that are still connected; the rest stays as it is until Daylit quits, or use System Settings → Displays."
+            Log.write("layouts: rollback was partial (\(steps.count) step(s)): \(p.text)")
         }
         refresh()
     }
 
+    /// The timer runs while a trial or rollback is open. The screen-change observer also runs while a screen
+    /// is turned off, whether or not the pane is open, so a screen unplugged or switched back on elsewhere is noticed.
     private func updateTimer() {
         if trial.needsTimer {
             if timer == nil {
@@ -297,14 +324,17 @@ import DaylitCore
                 RunLoop.main.add(t, forMode: .common)
                 timer = t
             }
-            if observer == nil && !preview {
+        } else {
+            timer?.invalidate(); timer = nil
+        }
+        if (trial.needsTimer || !turnedOff.isEmpty) && !preview {
+            if observer == nil {
                 observer = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated { self?.refresh() }
                 }
             }
-        } else {
-            timer?.invalidate(); timer = nil
-            if let o = observer { NotificationCenter.default.removeObserver(o); observer = nil }
+        } else if let o = observer {
+            NotificationCenter.default.removeObserver(o); observer = nil
         }
     }
 

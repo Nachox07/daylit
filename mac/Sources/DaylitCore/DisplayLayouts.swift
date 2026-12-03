@@ -15,8 +15,19 @@ public struct LayoutDisplay: Codable, Equatable, Hashable, Sendable {
     public var main: Bool
     public var mirrorOf: String?
     public var mode: DisplayMode
-    public init(uuid: String, name: String, x: Int, y: Int, main: Bool = false, mirrorOf: String? = nil, mode: DisplayMode) {
-        self.uuid = uuid; self.name = name; self.x = x; self.y = y; self.main = main; self.mirrorOf = mirrorOf; self.mode = mode
+    /// The display is turned a quarter: its bounds are the mode's height by its width. Daylit cannot rotate.
+    public var rotated: Bool
+    public init(uuid: String, name: String, x: Int, y: Int, main: Bool = false, mirrorOf: String? = nil, mode: DisplayMode, rotated: Bool = false) {
+        self.uuid = uuid; self.name = name; self.x = x; self.y = y; self.main = main; self.mirrorOf = mirrorOf; self.mode = mode; self.rotated = rotated
+    }
+    /// Width and height on the desktop, in points, as the screen sits (rotation included).
+    public func size(of m: DisplayMode? = nil) -> (w: Int, h: Int) {
+        let m = m ?? mode
+        return rotated ? (m.height, m.width) : (m.width, m.height)
+    }
+    /// Whether macOS's bounds (in points) say the display is turned a quarter in this mode.
+    public static func isRotated(boundsWidth: Int, boundsHeight: Int, mode: DisplayMode) -> Bool {
+        mode.width != mode.height && boundsWidth == mode.height && boundsHeight == mode.width
     }
 }
 
@@ -31,7 +42,8 @@ public struct DisplayLayout: Codable, Equatable, Sendable {
 public struct LiveDisplay: Equatable, Sendable {
     public let uuid: String
     public let modes: [DisplayMode]
-    public init(uuid: String, modes: [DisplayMode]) { self.uuid = uuid; self.modes = modes }
+    public let rotated: Bool
+    public init(uuid: String, modes: [DisplayMode], rotated: Bool = false) { self.uuid = uuid; self.modes = modes; self.rotated = rotated }
 }
 
 /// What has to change on one display. A nil `setMode` leaves the mode alone; `place` says whether its
@@ -57,6 +69,8 @@ public enum LayoutProblem: Error, Equatable, Sendable {
     case badMirror(String)
     case modeUnavailable(String, String)  // display name, the mode as text
     case overlap(String, String)
+    case disconnected(String)             // a screen that touches no other: macOS would move it
+    case rotationChanged(String)          // turned differently now than when saved: Daylit cannot rotate
     case busy                             // another trial is waiting, a display is turned off, TV mode is on
 
     public var text: String {
@@ -69,6 +83,8 @@ public enum LayoutProblem: Error, Equatable, Sendable {
         case .badMirror(let n): return "\(n) cannot mirror the display the layout names, so it was not applied."
         case .modeUnavailable(let n, let m): return "\(n) no longer lists \(m), so the layout was not applied."
         case .overlap(let a, let b): return "\(a) and \(b) would overlap, so the layout was not applied."
+        case .disconnected(let n): return "\(n) would not touch any other screen, so the layout was not applied."
+        case .rotationChanged(let n): return "\(n) is turned differently than when the layout was saved, so it was not applied."
         case .busy: return "Finish the screen change that is waiting, turn displays back on, and leave TV mode first."
         }
     }
@@ -114,6 +130,7 @@ public enum DisplayLayouts {
             guard t != d.uuid, let target = ds.first(where: { $0.uuid == t }), target.mirrorOf == nil else { return .failure(.badMirror(d.name)) }
         }
 
+        for d in solo where live[d.uuid]!.rotated != d.rotated { return .failure(.rotationChanged(d.name)) }
         // Each non-mirrored display's mode, as macOS lists it.
         var picks: [String: DisplayMode] = [:]
         for d in solo {
@@ -122,11 +139,14 @@ public enum DisplayLayouts {
             }
             picks[d.uuid] = pick
         }
-        // Screens are laid out in points; two that share any area would hide each other's corner.
-        for i in solo.indices { for j in solo.indices where j > i {
-            let a = solo[i], b = solo[j], ma = picks[a.uuid]!, mb = picks[b.uuid]!
-            if a.x < b.x + mb.width, b.x < a.x + ma.width, a.y < b.y + mb.height, b.y < a.y + ma.height { return .failure(.overlap(a.name, b.name)) }
+        // Screens are laid out in points, rotation included; two that share any area would hide each other's
+        // corner, and one that touches no other is moved by macOS (so the layout would not come out as saved).
+        let rects = solo.map { d -> Rect in let sz = d.size(of: picks[d.uuid]); return Rect(name: d.name, x: d.x, y: d.y, w: sz.w, h: sz.h) }
+        for i in rects.indices { for j in rects.indices where j > i {
+            let a = rects[i], b = rects[j]
+            if a.x < b.x + b.w, b.x < a.x + a.w, a.y < b.y + b.h, b.y < a.y + a.h { return .failure(.overlap(a.name, b.name)) }
         } }
+        if let lost = unreachable(rects) { return .failure(.disconnected(lost)) }
 
         var steps: [LayoutStep] = []
         for d in ds {
@@ -139,6 +159,41 @@ public enum DisplayLayouts {
             }
         }
         return .success(steps)
+    }
+
+    struct Rect { let name: String; let x: Int, y: Int, w: Int, h: Int }
+    /// Two screens touch when they share an edge over some length (a shared corner is not enough).
+    static func touch(_ a: Rect, _ b: Rect) -> Bool {
+        let sideBySide = (a.x + a.w == b.x || b.x + b.w == a.x) && a.y < b.y + b.h && b.y < a.y + a.h
+        let stacked = (a.y + a.h == b.y || b.y + b.h == a.y) && a.x < b.x + b.w && b.x < a.x + a.w
+        return sideBySide || stacked
+    }
+    /// The name of a screen not connected to the first one through touching screens, or nil.
+    static func unreachable(_ r: [Rect]) -> String? {
+        guard !r.isEmpty else { return nil }
+        var seen: Set<Int> = [0], queue = [0]
+        while let i = queue.popLast() {
+            for j in r.indices where !seen.contains(j) && touch(r[i], r[j]) { seen.insert(j); queue.append(j) }
+        }
+        return r.indices.first { !seen.contains($0) }.map { r[$0].name }
+    }
+
+    /// What can still be put back when the screens changed under a trial (a monitor plugged in or out): the
+    /// steps for displays that are in both `back` and `current` and whose exact mode is still listed. A mirror
+    /// of a display that is gone is left alone. Empty when nothing can be done.
+    public static func partialRollback(_ back: DisplayLayout, present: [LiveDisplay], current: DisplayLayout) -> [LayoutStep] {
+        let live = Dictionary(present.map { ($0.uuid, $0) }, uniquingKeysWith: { a, _ in a })
+        let here = Set(current.displays.map(\.uuid))
+        var steps: [LayoutStep] = []
+        for d in back.displays {
+            guard let was = current.display(d.uuid), let l = live[d.uuid] else { continue }
+            if let t = d.mirrorOf, !here.contains(t) { continue }   // its target is gone: leave it as it is
+            var setMode: DisplayMode? = nil
+            if d.mirrorOf == nil, let p = DisplayModes.exact(DisplayModes.usable(l.modes), d.mode), was.mirrorOf != nil || !was.mode.same(as: p) { setMode = p }
+            let place = was.mirrorOf != d.mirrorOf || (d.mirrorOf == nil && (was.x != d.x || was.y != d.y))
+            if setMode != nil || place { steps.append(LayoutStep(uuid: d.uuid, setMode: setMode, place: place, mirrorOf: d.mirrorOf, x: d.x, y: d.y)) }
+        }
+        return steps
     }
 
     /// True when the layout already is the current arrangement: nothing to try, no countdown.
@@ -219,27 +274,74 @@ public enum TurnOff {
     }
 }
 
-/// The displays Daylit turned off, with where each sat so it can come back. Held in memory only: the change
-/// is for this app, so macOS brings them all back by itself when Daylit quits or crashes.
+/// The displays Daylit turned off, with how each looked so it can come back exactly. Held in memory only: the
+/// change is for this app, so macOS brings them all back by itself when Daylit quits or crashes.
 public struct TurnedOff: Equatable, Sendable {
+    /// How long a turn-off may go unconfirmed (macOS not yet reporting the mirror) before it is forgotten.
+    public static let grace: Double = 3
+
     public struct Place: Equatable, Sendable {
         public let name: String
-        public let x: Int, y: Int
-        public init(name: String, x: Int, y: Int) { self.name = name; self.x = x; self.y = y }
+        /// Where it sat; nil once the main display changed (the position meant something else).
+        public var x: Int?, y: Int?
+        public let mode: DisplayMode       // its own exact mode
+        public let mainUUID: String        // the display it mirrors, and the mode that one had
+        public let mainMode: DisplayMode
+        public let since: Double
+        public var confirmed = false       // macOS reported the mirror at least once
+        public init(name: String, x: Int?, y: Int?, mode: DisplayMode, mainUUID: String, mainMode: DisplayMode, since: Double) {
+            self.name = name; self.x = x; self.y = y; self.mode = mode; self.mainUUID = mainUUID; self.mainMode = mainMode; self.since = since
+        }
     }
     public private(set) var places: [String: Place] = [:]
     public init() {}
     public var isEmpty: Bool { places.isEmpty }
     public func contains(_ uuid: String) -> Bool { places[uuid] != nil }
 
-    /// Call once macOS accepted the change; `d` is the display as it was before.
-    public mutating func turnedOff(_ d: LayoutDisplay) { places[d.uuid] = Place(name: d.name, x: d.x, y: d.y) }
+    /// Call once macOS accepted the change; `d` and `main` are the displays as they were before it.
+    public mutating func turnedOff(_ d: LayoutDisplay, main: LayoutDisplay, now: Double) {
+        places[d.uuid] = Place(name: d.name, x: d.x, y: d.y, mode: d.mode, mainUUID: main.uuid, mainMode: main.mode, since: now)
+    }
     public mutating func turnedOn(_ uuid: String) { places[uuid] = nil }
-    /// Forgets displays that are gone or no longer mirror (someone changed it in System Settings). The uuids dropped.
-    @discardableResult public mutating func reconcile(with current: DisplayLayout) -> [String] {
-        let gone = places.keys.filter { current.display($0)?.mirrorOf == nil }.sorted()
-        for u in gone { places[u] = nil }
+
+    /// Brings the list in line with what macOS reports. Forgotten: a display that is unplugged; one that no
+    /// longer mirrors, once the mirror was seen or `grace` seconds passed (macOS may report it late). A display
+    /// that stays turned off while the main display changed loses its stored position. The uuids forgotten.
+    @discardableResult public mutating func reconcile(with current: DisplayLayout, now: Double) -> [String] {
+        var gone: [String] = []
+        let main = current.displays.first { $0.mirrorOf == nil && $0.main }?.uuid
+        for u in places.keys.sorted() {
+            guard var p = places[u], let d = current.display(u) else { places[u] = nil; gone.append(u); continue }
+            if d.mirrorOf != nil { p.confirmed = true }
+            else if p.confirmed || now - p.since >= Self.grace { places[u] = nil; gone.append(u); continue }
+            if d.mirrorOf != nil, main != p.mainUUID { p.x = nil; p.y = nil }
+            places[u] = p
+        }
         return gone
+    }
+
+    /// The steps that bring `uuid` back: its own mode and place, and the main display's mode as it was.
+    /// With a position stored it goes there. Without one (the main display changed) it goes at the right of
+    /// the rightmost screen that is there, next to it and never overlapping. Nil when it is not turned off,
+    /// not mirrored now, or not connected.
+    public func turnOnSteps(_ uuid: String, current: DisplayLayout, present: [LiveDisplay]) -> [LayoutStep]? {
+        guard let p = places[uuid], let d = current.display(uuid), d.mirrorOf != nil else { return nil }
+        let live = Dictionary(present.map { ($0.uuid, $0) }, uniquingKeysWith: { a, _ in a })
+        guard let own = live[uuid] else { return nil }
+        let active = current.displays.filter { $0.mirrorOf == nil }
+        var x = 0, y = 0
+        if let px = p.x, let py = p.y { x = px; y = py }
+        else {
+            guard let right = active.max(by: { $0.x + $0.size().w < $1.x + $1.size().w }) else { return nil }
+            x = right.x + right.size().w; y = right.y
+        }
+        var steps: [LayoutStep] = []
+        if let m = active.first(where: { $0.uuid == p.mainUUID }), let l = live[m.uuid],
+           let pick = DisplayModes.exact(DisplayModes.usable(l.modes), p.mainMode), !m.mode.same(as: pick) {
+            steps.append(LayoutStep(uuid: m.uuid, setMode: pick, place: false, mirrorOf: nil, x: m.x, y: m.y))
+        }
+        steps.append(LayoutStep(uuid: uuid, setMode: DisplayModes.exact(DisplayModes.usable(own.modes), p.mode), place: true, mirrorOf: nil, x: x, y: y))
+        return steps
     }
 }
 
@@ -269,12 +371,15 @@ public struct LayoutTrial: Equatable, Sendable {
         return true
     }
     public func canKeep(now: Double) -> Bool { trying.map { now < $0.deadline } ?? false }
-    /// The user pressed Keep in time: the layout that was tried (the caller now saves it for good).
-    public mutating func keep(now: Double) -> DisplayLayout? {
+    /// The user pressed Keep in time. The trial is closed here, before the caller saves anything: a Keep after
+    /// the deadline is refused, and a time-up cannot revert while the (slow) save runs.
+    public mutating func keep(now: Double) -> Trying? {
         guard canKeep(now: now), let t = trying else { return nil }
         trying = nil
-        return t.applied
+        return t
     }
+    /// The save after Keep failed: go back to the arrangement from before.
+    public mutating func queueRollback(_ previous: DisplayLayout) { pending = previous }
     /// Go Back: the rollback is queued.
     public mutating func revert() {
         guard let t = trying else { return }
