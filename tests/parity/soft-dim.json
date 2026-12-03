@@ -22,14 +22,16 @@
     {"name": "with no depth the picture is always at 100", "fn": "scale", "in": {"factor": 0.5, "depth": 0}, "out": 100},
     {"name": "a factor that is not a number is position 100", "fn": "scale", "in": {"factor": "NaN", "depth": 90}, "out": 100},
     {"name": "every whole position survives the round trip", "fn": "roundTrip", "in": {"depths": [90, 50, 45, 10, 5, 1]}, "out": true},
-    {"name": "one failed read is not enough", "fn": "noHardware", "in": {"failedReads": 1, "readable": false, "writeOnly": false, "writeFailing": false}, "out": false},
-    {"name": "three failed reads on a monitor that never answered", "fn": "noHardware", "in": {"failedReads": 3, "readable": false, "writeOnly": false, "writeFailing": false}, "out": true},
-    {"name": "a monitor that answered before is showing another computer", "fn": "noHardware", "in": {"failedReads": 9, "readable": true, "writeOnly": false, "writeFailing": false}, "out": false},
-    {"name": "a write-only monitor whose writes work keeps its control", "fn": "noHardware", "in": {"failedReads": 9, "readable": false, "writeOnly": true, "writeFailing": false}, "out": false},
-    {"name": "a write-only monitor whose writes fail may fall back", "fn": "noHardware", "in": {"failedReads": 9, "readable": false, "writeOnly": true, "writeFailing": true}, "out": true},
+    {"name": "one failed read is not enough", "fn": "noHardware", "in": {"failedReads": 1, "readable": false, "writeOnly": false, "writeFailing": false, "latched": false}, "out": false},
+    {"name": "three failed reads on a monitor that never answered", "fn": "noHardware", "in": {"failedReads": 3, "readable": false, "writeOnly": false, "writeFailing": false, "latched": false}, "out": true},
+    {"name": "a monitor that answered before is showing another computer", "fn": "noHardware", "in": {"failedReads": 9, "readable": true, "writeOnly": false, "writeFailing": false, "latched": false}, "out": false},
+    {"name": "a write-only monitor whose writes work keeps its control", "fn": "noHardware", "in": {"failedReads": 9, "readable": false, "writeOnly": true, "writeFailing": false, "latched": false}, "out": false},
+    {"name": "a write-only monitor whose writes fail may fall back", "fn": "noHardware", "in": {"failedReads": 9, "readable": false, "writeOnly": true, "writeFailing": true, "latched": false}, "out": true},
     {"name": "a restart puts back the level last set", "fn": "startLevel", "in": {"lastSet": 40}, "out": 40},
     {"name": "nothing last set is nothing to put back", "fn": "startLevel", "in": {"lastSet": null}, "out": null},
     {"name": "the full picture needs no putting back", "fn": "startLevel", "in": {"lastSet": 100}, "out": null},
-    {"name": "a negative level starts at 0", "fn": "startLevel", "in": {"lastSet": -5}, "out": 0}
+    {"name": "a negative level starts at 0", "fn": "startLevel", "in": {"lastSet": -5}, "out": 0},
+    {"name": "a decision already made stays made while writes work again", "fn": "noHardware", "in": {"failedReads": 9, "readable": false, "writeOnly": true, "writeFailing": false, "latched": true}, "out": true},
+    {"name": "not latched and no failed reads is hardware", "fn": "noHardware", "in": {"failedReads": 0, "readable": false, "writeOnly": false, "writeFailing": false, "latched": false}, "out": false}
   ]
 }

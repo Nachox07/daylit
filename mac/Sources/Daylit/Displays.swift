@@ -157,6 +157,10 @@ enum DDC {
 @MainActor enum Gamma {
     private struct Tables { var r: [Float], g: [Float], b: [Float] }
     private static var saved: [CGDirectDisplayID: Tables] = [:]
+    private static var stopped: Set<CGDirectDisplayID> = []            // another program keeps changing the tables: hands off until a display change or reload
+    private static var foreignAt: [CGDirectDisplayID: Date] = [:]      // when the tables were last found changed by another program
+    /// A display change or reload: Daylit may dim the displays it gave up on again.
+    static func resume() { stopped = [] }
 
     /// The display shows HDR right now: its colour tables would be ignored.
     static func isHDR(_ id: CGDirectDisplayID) -> Bool {
@@ -168,6 +172,7 @@ enum DDC {
     /// Dims the display to `factor` (1 puts it back). True only when macOS took the tables.
     static func apply(_ id: CGDirectDisplayID, factor: Double) -> Bool {
         if factor >= 1 { restore(id); return true }
+        if stopped.contains(id) { return false }
         if saved[id] == nil {
             let n = max(2, CGDisplayGammaTableCapacity(id))
             var r = [CGGammaValue](repeating: 0, count: Int(n)), g = r, b = r
@@ -184,8 +189,27 @@ enum DDC {
 
     /// Puts one display's own saved tables back, and no other display's: a ColorSync reset would touch them all.
     static func restore(_ id: CGDirectDisplayID) {
-        guard let t = saved.removeValue(forKey: id) else { return }
-        _ = CGSetDisplayTransferByTable(id, UInt32(t.r.count), t.r, t.g, t.b)
+        guard let t = saved[id] else { return }
+        // Kept until macOS took the tables back: a failed put-back must not forget the original.
+        if CGSetDisplayTransferByTable(id, UInt32(t.r.count), t.r, t.g, t.b) == .success { saved.removeValue(forKey: id) }
+    }
+
+    enum Foreign { case adopted, stopped, failed }
+    /// The tables in force are not the ones Daylit set. The first time they count as the display's new original and the
+    /// factor goes on top; if they change again within 10 minutes Daylit stops dimming this display (until resume())
+    /// rather than fight the other program.
+    static func adoptForeign(_ id: CGDirectDisplayID, factor: Double) -> Foreign {
+        if let t = foreignAt[id], Date().timeIntervalSince(t) < 600 {
+            saved.removeValue(forKey: id); stopped.insert(id)
+            return .stopped
+        }
+        foreignAt[id] = Date()
+        let n = max(2, CGDisplayGammaTableCapacity(id))
+        var r = [CGGammaValue](repeating: 0, count: Int(n)), g = r, b = r
+        var got: UInt32 = 0
+        guard CGGetDisplayTransferByTable(id, n, &r, &g, &b, &got) == .success, got > 1 else { return .failed }
+        saved[id] = Tables(r: Array(r.prefix(Int(got))), g: Array(g.prefix(Int(got))), b: Array(b.prefix(Int(got))))
+        return apply(id, factor: factor) ? .adopted : .failed
     }
 
     /// Every display Daylit dimmed back to its own tables. Nothing happens when Daylit never dimmed one.

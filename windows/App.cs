@@ -167,7 +167,7 @@ sealed partial class Controller {
             var before = m.Spec?.HomeAssistant;
             m.Spec = Mon.Match(m.D, Cfg.Monitors); m.LastSet = m.LastTarget = m.Published = null; m.ContrastSet = null;
             // The scale means something else with another dimBelow; the old picture factor goes with it (the next write sets the right one).
-            Gamma.Restore(m.D); m.ResetSoft();
+            Gamma.Restore(m.D); Gamma.Resume(m.D); m.ResetSoft();
             var after = m.Spec?.HomeAssistant;
             // Another "set" helper, or another Home Assistant: its current value is not a command (HaCacheRule).
             if (HaCacheRule.Stale(was?.Url, now?.Url, before?.Set, after?.Set)) { m.RemoteSeen = null; m.RemoteValue = null; }

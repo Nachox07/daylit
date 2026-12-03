@@ -346,7 +346,15 @@ hardware range: here there is no hardware range, and the whole scale is the pict
   first, and the jump is not taken as a level set by hand. A DDC monitor counts as having no control after 3
   reads in a row fail, and only if it never answered one (one that did is showing another computer) and, when it
   accepts writes without reporting its level, only once its writes fail too. On the Mac the same rule lets
-  a monitor with `m1ddc` installed but no DDC answer fall back to software until the config is reloaded.
+  a monitor with `m1ddc` installed but no DDC answer fall back to software. That decision is kept (on both apps) until a
+  DDC read works again, HDR changes, or the config no longer asks for it; a reload with the same entry keeps it. Settings shows the box
+  on both apps once the monitor has failed those reads.
+- **The floor differs a little on Windows.** Windows refuses a ramp that darkens the picture by much more than half, so
+  there the scale usually bottoms out near 50 % of the light instead of 10 % (unless the `GdiIcmGammaRange` policy below is
+  set). Daylit steps straight to the next depth Windows takes, with no flash of full light, and logs it; macOS goes to 10 %.
+- **Other programs.** If a profile loader or night shift replaces the colour table, Daylit takes the new table as the
+  display's original once and dims on top of it (logged). If it changes again within 10 minutes, Daylit stops dimming that
+  display until a display change or config reload, rather than fight, and says so in the log.
 - **macOS and Windows** use the same table and ramp as [Dim below minimum](#dim-below-minimum): the curve in force is saved
   and put back on quit, on a display change or wake (then dimmed again), when the switch is turned off, and
   on Windows after a crash from `gamma.json`. Windows may refuse a ramp this dark (see above): Daylit then

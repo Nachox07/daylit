@@ -133,7 +133,7 @@ final class ParityTests: XCTestCase {
         case "roundTrip":
             return nums(i["depths"]).allSatisfy { d in (0...100).allSatisfy { s in SoftDim.scale(factor: SoftDim.factor(scale: Double(s), depth: d), depth: d) == s } }
         case "noHardware":
-            return SoftDim.noHardware(failedReads: int(i["failedReads"]), readable: bool(i["readable"]), writeOnly: bool(i["writeOnly"]), writeFailing: bool(i["writeFailing"]))
+            return SoftDim.noHardware(failedReads: int(i["failedReads"]), readable: bool(i["readable"]), writeOnly: bool(i["writeOnly"]), writeFailing: bool(i["writeFailing"]), latched: bool(i["latched"]))
         case "startLevel": return SoftDim.startLevel(lastSet: optInt(i["lastSet"])).map { $0 as Any } ?? NSNull()
         default: throw UnknownFunction(fn: fn)
         }

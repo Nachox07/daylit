@@ -177,7 +177,11 @@ import DaylitCore
         if src == .sun, let l = c.location {
             log(String(format: "sun elevation now %.2f° at %.3f, %.3f", solarElevation(latitude: l.latitude, longitude: l.longitude), l.latitude, l.longitude))
         }
-        for i in mons.indices { mons[i].ddcGaveUp = false; mons[i].readFails = 0 }   // DDC gets another chance
+        // DDC gets another chance, unless the monitor's config still asks for software brightness: its decision is kept,
+        // so a reload does not give seconds of full light or wipe a hand-set level.
+        for i in mons.indices where !(mons[i].ddcGaveUp && config.monitor(for: mons[i].name)?.softwareDim == true) {
+            mons[i].ddcGaveUp = false; mons[i].readFails = 0
+        }
         redetect()
         syncPush(force: true)   // a reload rebuilds the entity list and resubscribes
         refreshUpdateLine()     // checkUpdates turned off hides the line
@@ -202,6 +206,7 @@ import DaylitCore
     /// Rebuilds the monitor list from the connected displays, keeping per-monitor state where possible.
     func redetect() {
         generation += 1
+        Gamma.resume()
         let old = Dictionary(mons.map { ($0.uuid, $0) }, uniquingKeysWith: { a, _ in a })
         // After a display change or wake macOS may have reset the colour tables, or not: put them back to the system's
         // and dim again below, so the saved originals are never already-dimmed tables.
@@ -316,9 +321,15 @@ import DaylitCore
     func verifyPictures() {
         for i in mons.indices where mons[i].softFactor < 1 && !Gamma.isHDR(mons[i].id) {
             if Gamma.installedMatches(mons[i].id, factor: mons[i].softFactor) { continue }
-            Log.write("display: \(mons[i].label) had its colour tables changed by another program; setting them again")
-            if Gamma.apply(mons[i].id, factor: mons[i].softFactor) { continue }
-            Gamma.restore(mons[i].id)
+            switch Gamma.adoptForeign(mons[i].id, factor: mons[i].softFactor) {
+            case .adopted:
+                Log.write("display: \(mons[i].label) had its colour tables changed by another program; they are now its original and Daylit's dimming goes on top")
+                continue
+            case .stopped:
+                Log.write("display: \(mons[i].label) had its colour tables changed again by another program within 10 minutes; software dimming is off for it until a display change or reload")
+            case .failed:
+                Log.write("display: \(mons[i].label) had its colour tables changed by another program and Daylit could not set its own again")
+            }
             mons[i].softFactor = 1; mons[i].lastSet = nil
             mons[i].level = mons[i].control == .software ? 100 : Double(DimBelow.scale(hardware: 0, factor: 1, dimBelow: mons[i].dimBelow))
         }
@@ -841,11 +852,14 @@ import DaylitCore
             if mons[i].control == .ddc {
                 mons[i].readState = mons[i].readState.afterRead(ok: cur[i] != nil)
                 mons[i].readFails = cur[i] != nil ? 0 : mons[i].readFails + 1
-                if cur[i] == nil, mons[i].softwareDimWanted, !Gamma.isHDR(mons[i].id),
+                if cur[i] == nil, !Gamma.isHDR(mons[i].id),
                    SoftDim.noHardware(failedReads: mons[i].readFails, readable: mons[i].readState == .readable,
-                                      writeOnly: mons[i].readState == .writeOnly, writeFailing: mons[i].writeFailing) {
-                    fallBackToSoftware(i)
-                    cur[i] = SoftDim.scale(factor: mons[i].softFactor, depth: SoftDim.maxDepth)
+                                      writeOnly: mons[i].readState == .writeOnly, writeFailing: mons[i].writeFailing, latched: mons[i].ddcGaveUp) {
+                    mons[i].softwareCapable = true   // Settings offers the box after the same failed reads as on Windows
+                    if mons[i].softwareDimWanted {
+                        fallBackToSoftware(i)
+                        cur[i] = SoftDim.scale(factor: mons[i].softFactor, depth: SoftDim.maxDepth)
+                    }
                 }
             }
             if mons[i].control == .ddc {
