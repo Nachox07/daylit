@@ -433,6 +433,42 @@ is also always signed with the same Daylit certificate: `codesign -dv Daylit.app
 (today `Authority=Daylit Signing`). Neither replaces Apple notarization or a Windows code signature, which
 Daylit does not have; building from source is the way to trust only what you have read.
 
+## TV mode for streaming (macOS)
+
+For streaming the Mac to a 16:9 TV (for example with Sunshine) when its monitor is not 16:9.
+Two prep commands in the streaming host turn it on before a stream and off after it:
+
+```sh
+~/Applications/Daylit.app/Contents/MacOS/Daylit --tv on     # before the stream
+~/Applications/Daylit.app/Contents/MacOS/Daylit --tv off    # after it
+~/Applications/Daylit.app/Contents/MacOS/Daylit --tv status # prints on or off
+```
+
+- `on` starts Daylit if it is not running, then adds a virtual screen named "Daylit TV" (1920x1080,
+  HiDPI, 60 Hz), makes it the main screen and mirrors every other screen onto it, so every window
+  shows on the TV. The monitors go to brightness 0 first, and automatic brightness pauses (the panel
+  says *TV mode*). It answers within 10 seconds; on any failure it undoes everything and exits 1, so
+  the host does not start a broken stream.
+- `off` puts the screens back as they were and each monitor at its level from before; automatic
+  brightness then carries on as usual.
+- TV mode also ends by itself when the program that ran `on` exits (the streaming host, found by
+  skipping the shells above the command), when the virtual screen goes away, or from the gear menu
+  (*Turn Off TV Mode*). If Daylit itself quits, macOS puts the screens back on its own, and Daylit
+  puts the monitors' levels back the next time it starts.
+- A client that disconnects without quitting the app keeps Sunshine's session open, and Sunshine runs
+  no undo command. So while TV mode is on, Daylit follows the `sunshine.log` that host has open (from its
+  end, woken by file changes, no polling): `CLIENT DISCONNECTED` starts a 90-second countdown, a
+  reconnect cancels it, and with no client by then TV mode ends. Sunshine still holds the session, and a
+  resume runs no prep command, so Daylit keeps following the log (only while Sunshine runs, until the app
+  is quit) and turns TV mode back on when the session resumes.
+- While on, the hotkeys cannot reach the mirrored monitors: they are not screens of their own.
+- It uses an undocumented macOS feature (`CGVirtualDisplay`, the one virtual-display apps use). On a
+  macOS without it, `on` fails with "this macOS has no virtual screen support" and changes nothing.
+- Sunshine needs version 2026.1202 or later: older versions lose the pointer on a virtual screen
+  whose display id changes on each connect.
+- Nothing runs while TV mode is off. Any program running as you can turn it on or off, the same way
+  it could run the command.
+
 ## Permissions (macOS)
 
 | Permission | Asked when | Needed for |

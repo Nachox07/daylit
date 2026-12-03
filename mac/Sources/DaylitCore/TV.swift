@@ -1,0 +1,147 @@
+// TV mode (macOS only): the decisions behind `Daylit --tv on|off|status`, with no AppKit or
+// CoreGraphics so they can be tested. The app makes a 16:9 virtual screen, makes it main, mirrors the
+// physical monitors onto it and stops automatic brightness until `off` or until the program that
+// asked (a streaming host's prep command) exits. Windows has no twin: streaming hosts there bring
+// their own virtual display.
+import Foundation
+
+public enum TV {
+    public enum Command: String, Equatable, Sendable {
+        case on, off, status
+
+        /// The words after `--tv`: exactly one of on, off, status (any case).
+        public init?(_ args: [String]) {
+            guard args.count == 1, let c = Command(rawValue: args[0].lowercased()) else { return nil }
+            self = c
+        }
+    }
+
+    /// The screen TV mode makes: points, refresh rate, and whether pixels are doubled.
+    public struct Mode: Equatable, Sendable {
+        public let width: Int, height: Int, refresh: Double, hiDPI: Bool
+        public static let tv = Mode(width: 1920, height: 1080, refresh: 60, hiDPI: true)
+    }
+
+    /// The name shown in System Settings and in the streaming host's log.
+    public static let screenName = "Daylit TV"
+    /// `--tv on` must answer within this: a prep command that hangs delays the stream.
+    public static let deadline: TimeInterval = 10
+
+    /// What macOS reports after the change matches what was asked for. A rate of 0 means "not
+    /// reported" (virtual screens often do that), so it is accepted; otherwise within 1 Hz.
+    public static func modeIsRight(width: Int, height: Int, pixelWidth: Int, pixelHeight: Int, refresh: Double, want: Mode) -> Bool {
+        let scale = want.hiDPI ? 2 : 1
+        guard width == want.width, height == want.height,
+              pixelWidth == want.width * scale, pixelHeight == want.height * scale else { return false }
+        return refresh == 0 || abs(refresh - want.refresh) < 1
+    }
+
+    /// Every active screen except the virtual one gets mirrored, so every window shows on the TV.
+    public static func mirrorTargets(active: [UInt32], virtual: UInt32) -> [UInt32] {
+        active.filter { $0 != virtual }
+    }
+
+    public struct Process: Equatable, Sendable {
+        public let pid: Int32, name: String
+        public init(pid: Int32, name: String) { self.pid = pid; self.name = name }
+    }
+
+    static let shells: Set<String> = ["sh", "bash", "zsh", "dash", "fish", "env", "login"]
+
+    /// The program to watch: the nearest ancestor (parent first) that is not a shell. A prep command
+    /// runs under `sh -c`, so this is the streaming host; when it exits, TV mode turns itself off.
+    /// launchd (pid 1) is never watched: it would mean nobody to watch.
+    public static func watched(_ chain: [Process]) -> Int32? {
+        for p in chain where p.pid > 1 {
+            var n = p.name.lowercased()
+            if n.hasPrefix("-") { n.removeFirst() }   // a login shell
+            if !shells.contains(n) { return p.pid }
+        }
+        return nil
+    }
+
+    // MARK: the streaming host's log (Sunshine)
+
+    /// A client that leaves without quitting the app keeps the host's session, and the host runs no "undo"
+    /// command, so the TV screen would stay up all night. While TV mode is on, the host's log is read for
+    /// connects and disconnects; with no client for this long, TV mode ends. Long enough for a reconnect.
+    public static let grace: TimeInterval = 90
+
+    public enum Client: Equatable, Sendable {
+        case connected, disconnected
+        /// The host starts setting up a session (launch or resume), before the client connects and before
+        /// it picks the screen to capture.
+        case preparing
+        /// The host ran the app's "undo" command: the app was quit, so there is nothing to resume.
+        case appQuit
+    }
+
+    /// What one log line says about clients, if anything. Sunshine writes `CLIENT CONNECTED`,
+    /// `CLIENT DISCONNECTED`, `New streaming session started [active sessions: N]`, `Executing Undo Cmd`, and
+    /// at the start of each launch or resume it tests its encoders (`Testing for available encoders`).
+    public static func client(_ line: Substring) -> Client? {
+        if line.contains("Executing Undo Cmd") { return .appQuit }
+        if line.contains("Testing for available encoders") || line.contains("Display device configuration is disabled") { return .preparing }
+        if line.contains("CLIENT DISCONNECTED") { return .disconnected }
+        if line.contains("CLIENT CONNECTED") { return .connected }
+        if let r = line.range(of: "[active sessions: ") {
+            let n = Int(line[r.upperBound...].prefix { $0.isNumber }) ?? 0
+            return n > 0 ? .connected : .disconnected
+        }
+        return nil
+    }
+
+    /// Splits newly read bytes into complete lines; the unfinished end stays in `rest` for the next read.
+    /// A line longer than `maxLine` is dropped, so a log without newlines cannot grow memory.
+    public static func lines(_ rest: inout [UInt8], adding new: [UInt8], maxLine: Int = 65_536) -> [Substring] {
+        rest += new
+        guard let last = rest.lastIndex(of: 10) else {
+            if rest.count > maxLine { rest.removeAll() }
+            return []
+        }
+        let done = String(decoding: rest[..<last], as: UTF8.self)
+        rest.removeSubrange(...last)
+        if rest.count > maxLine { rest.removeAll() }
+        return done.split(separator: "\n", omittingEmptySubsequences: true)
+    }
+
+    /// The log the host has open for writing, picked from its open files.
+    public static func hostLog(_ openFiles: [String]) -> String? {
+        openFiles.first { ($0 as NSString).lastPathComponent.lowercased() == "sunshine.log" }
+    }
+
+    // MARK: messages between the command line and the running app (distributed notifications)
+
+    public static let requestName = "app.daylit.mac.tv"
+    public static let answerName = "app.daylit.mac.tv.answer"
+
+    public struct Request: Equatable, Sendable {
+        public let id: String, command: Command, watch: Int32?
+        public init(id: String, command: Command, watch: Int32?) { self.id = id; self.command = command; self.watch = watch }
+
+        /// Notification user info carries strings only, so nothing here depends on how numbers travel.
+        public var userInfo: [String: String] {
+            var d = ["id": id, "command": command.rawValue]
+            if let watch { d["watch"] = String(watch) }
+            return d
+        }
+
+        /// Anyone on this Mac can post the notification, so everything in it is checked.
+        public init?(_ info: [AnyHashable: Any]) {
+            guard let id = info["id"] as? String, !id.isEmpty, id.count <= 64,
+                  let c = (info["command"] as? String).flatMap(Command.init(rawValue:)) else { return nil }
+            self.id = id; command = c
+            watch = (info["watch"] as? String).flatMap(Int32.init).flatMap { $0 > 1 ? $0 : nil }
+        }
+    }
+
+    public struct Answer: Equatable, Sendable {
+        public let id: String, ok: Bool, message: String
+        public init(id: String, ok: Bool, message: String) { self.id = id; self.ok = ok; self.message = message }
+        public var userInfo: [String: String] { ["id": id, "ok": ok ? "1" : "0", "message": message] }
+        public init?(_ info: [AnyHashable: Any]) {
+            guard let id = info["id"] as? String, let ok = info["ok"] as? String, let message = info["message"] as? String else { return nil }
+            self.id = id; self.ok = ok == "1"; self.message = message
+        }
+    }
+}

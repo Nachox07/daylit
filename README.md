@@ -20,6 +20,11 @@ bright when daylight floods in, dimmer with the blind down, low at night.
 With HDR on, many monitors ignore the usual DDC brightness command. Daylit still dims them:
 [how](docs/hdr.md).
 
+**Stream your Mac to a TV in 16:9 (macOS).** An ultrawide or 16:10 monitor looks letterboxed on a TV.
+`Daylit --tv on` gives the Mac a real 1920x1080 HiDPI screen for the stream, puts every window on it and
+dims your monitor; `--tv off`, quitting the stream, or 90 seconds with no viewer puts everything back.
+Hook it into Sunshine as a prep command and it just happens: [setup](docs/setup.md#tv-mode-for-streaming-macos).
+
 ## Three ways to use it
 
 | | You set up | Brightness follows |
@@ -137,6 +142,9 @@ and when night starts, and shows each step with the numbers right now
 - **Contrast**, optional: a fixed value per monitor (Settings → Displays, or `"contrast": 60` in the config), set over DDC/CI
   at start and after a display change, wake or config reload. It is never automated
   ([details](docs/setup.md#contrast)).
+- **TV mode (macOS)** for streaming the Mac to a 16:9 TV: `Daylit --tv on` adds a 16:9 virtual screen,
+  makes it the main screen, mirrors and dims the monitors and pauses automatic brightness; `--tv off`
+  (or the program that asked quitting, or 90 s with no streaming client) puts everything back ([details](docs/setup.md#tv-mode-for-streaming-macos)).
 
 ## Settings on more than one Mac
 

@@ -15,7 +15,7 @@ struct Screen { let id: CGDirectDisplayID; let uuid: String; let name: String }
     if ProcessInfo.processInfo.environment["DAYLIT_DEBUG_NO_DISPLAYS"] == "1" { return [] }   // tests: the empty state
     let found: [(CGDirectDisplayID, String, String)] = NSScreen.screens.compactMap { s in
         guard let id = s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
-              CGDisplayIsBuiltin(id) == 0 else { return nil }
+              CGDisplayIsBuiltin(id) == 0, id != TVMode.shared.displayID else { return nil }   // TV mode's own screen has no brightness
         let uuid = CGDisplayCreateUUIDFromDisplayID(id).map { CFUUIDCreateString(nil, $0.takeRetainedValue()) as String } ?? ""
         // Everything is keyed by the UUID (holds, sync, DDC): several displays without one would share the key "".
         guard !uuid.isEmpty else {

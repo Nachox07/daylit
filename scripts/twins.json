@@ -27,6 +27,8 @@
     { "name": "light/dark mode switching", "mac": ["mac/Sources/Daylit/Look.swift"], "windows": ["windows/Win.cs"] }
   ],
   "macOnly": {
+    "mac/Sources/DaylitCore/TV.swift": "TV mode for streaming: a virtual 16:9 screen; streaming hosts on Windows bring their own virtual display",
+    "mac/Sources/Daylit/TVMode.swift": "TV mode for streaming: a virtual 16:9 screen; streaming hosts on Windows bring their own virtual display",
     "mac/Sources/DaylitCore/AccessibilityPrompt.swift": "macOS needs the Accessibility permission for the brightness keys; Windows needs none",
     "mac/Sources/DaylitCore/ConfigLocation.swift": "the iCloud Drive config location and its last-good reload; Windows has one %APPDATA% path",
     "mac/Sources/DaylitCore/DDCTool.swift": "which m1ddc program may run; Windows talks DDC/CI through Win32 directly",
