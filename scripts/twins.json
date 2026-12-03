@@ -38,6 +38,8 @@
     "mac/Sources/DaylitCore/TokenKeychain.swift": "moving the token to a keychain item only Daylit can read; Windows Credential Manager has no per-app items",
     "mac/Sources/DaylitCore/DisplayModes.swift": "resolution, sharp text and refresh rate per display (issue #116): macOS first, Windows later",
     "mac/Sources/Daylit/ScreenModes.swift": "resolution, sharp text and refresh rate per display (issue #116): macOS first, Windows later",
+    "mac/Sources/DaylitCore/DisplayLayouts.swift": "display layouts and turning a display off (issue #117): macOS first, Windows later",
+    "mac/Sources/Daylit/ScreenLayouts.swift": "display layouts and turning a display off (issue #117): macOS first, Windows later",
     "mac/Sources/Daylit/AppMenu.swift": "the macOS menu bar (About Daylit, Settings…, Edit) while a window is open; Windows apps have no such menu",
     "mac/Sources/Daylit/Demo.swift": "scripted panel demo for README recordings, made on the Mac"
   },

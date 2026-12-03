@@ -150,6 +150,7 @@ computer right now, or no token stored yet) and which config entry matched which
   shows the installed version; `--version` prints it.
 - macOS only: `--tv on|off|status` is TV mode for streaming to a 16:9 TV ([docs/setup.md → TV mode](docs/setup.md#tv-mode-for-streaming-macos)).
   It takes over the screens, so run it only when the user asks, never during their stream.
+- macOS only: Settings → *Layouts* saves and applies screen arrangements (main screen, positions, mirroring, each mode) by display ID, with the 15-second *Keep* / *Go Back*, and has *Turn Off* per screen ([docs/setup.md → Display layouts](docs/setup.md#display-layouts-and-turning-a-display-off-macos)). Turn Off mirrors the screen into the main one, for Daylit only; it is not a power-off. These change the user's real screens: never drive them from a script or test, only ask the user to try them.
 - On macOS, right-click or control-click on the menu-bar icon shows the gear menu's items (one list in
   `GearMenu.swift` feeds both); a left click opens the panel.
 - The gear menu's *Settings…* window lets the user change the source, location, levels, contrast (DDC

@@ -42,7 +42,7 @@ import DaylitCore
 
     func session(_ uuid: String) -> ModeSession { trials.session(uuid) }
     /// Nothing can be changed while a display waits for its answer or for its rollback.
-    func canChange(_ uuid: String) -> Bool { trials.canChange(uuid) }
+    func canChange(_ uuid: String) -> Bool { trials.canChange(uuid) && !ScreenLayouts.shared.busy }
 
     /// The displays that exist right now, by UUID, read fresh: never from `entries`, which can be stale.
     private func live() -> [String: CGDirectDisplayID] {
@@ -65,7 +65,7 @@ import DaylitCore
 
     /// Applies the mode for `size` and density, keeping the refresh rate when the size has it.
     func choose(_ uuid: String, size: DisplaySize, hiDPI: Bool, refresh: Double?) {
-        guard trials.canChange(uuid), let e = entries.first(where: { $0.id == uuid }),
+        guard canChange(uuid), let e = entries.first(where: { $0.id == uuid }),
               let want = DisplayModes.pick(e.modes, size: size, hiDPI: hiDPI, refresh: refresh),
               !e.current.same(as: want) else { return }
         // A trial can only be rolled back to a mode macOS lists exactly: refuse to start one otherwise.
@@ -181,7 +181,7 @@ import DaylitCore
 
     // MARK: CoreGraphics
 
-    private static func modes(_ id: CGDirectDisplayID) -> [(cg: CGDisplayMode, info: DisplayMode)] {
+    static func modes(_ id: CGDirectDisplayID) -> [(cg: CGDisplayMode, info: DisplayMode)] {
         let opts = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
         let all = (CGDisplayCopyAllDisplayModes(id, opts) as? [CGDisplayMode]) ?? []
         return all.map { ($0, info($0)) }

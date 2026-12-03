@@ -151,6 +151,7 @@ and when night starts, and shows each step with the numbers right now
   makes it the main screen, mirrors and dims the monitors and pauses automatic brightness; `--tv off`
   (or the program that asked quitting, or 90 s with no streaming client) puts everything back ([details](docs/setup.md#tv-mode-for-streaming-macos)).
 - **Resolution, sharp text and refresh rate (macOS)** per monitor in Settings → Resolution. A change goes back by itself after 15 seconds unless you press *Keep* ([details](docs/setup.md#resolution-sharp-text-and-refresh-rate-macos)).
+- **Display layouts and turning a screen off (macOS)** in Settings → Layouts: save which screen is main, where each sits, what mirrors what and each screen's resolution, and apply it later with the same 15-second *Keep* / *Go Back*. A layout that cannot be applied in full changes nothing. *Turn Off* mirrors a screen into the main one, for Daylit only ([details](docs/setup.md#display-layouts-and-turning-a-display-off-macos)).
 
 ## Settings on more than one Mac
 

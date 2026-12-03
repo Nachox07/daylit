@@ -482,6 +482,31 @@ the refresh rates that size offers. The slider applies when you let go.
   (macOS has no public API for it). The built-in screen is not listed.
 - Nothing is written to `config.json`; macOS remembers the mode itself.
 
+## Display layouts and turning a display off (macOS)
+
+Settings → *Layouts* saves the arrangement of your screens under a name and puts it back later. A layout
+holds, for every connected screen: which one is main, where each sits, what mirrors what, and its
+resolution, sharp text and refresh rate. Screens are told apart by their macOS display ID, so a layout
+stays right when cables move. It is kept on this Mac in `~/Library/Application Support/Daylit/layouts.json`
+(not in `config.json`, not in iCloud). There are at most 20, and saving under an existing name replaces it.
+
+- A layout applies only when it can be applied in full: every screen in it is connected, every connected
+  screen is in it, each screen still lists the exact saved mode, the mirrors make sense, one unmirrored
+  screen is main and no two screens overlap. Otherwise the pane says why and **nothing changes**. The
+  change itself is one CoreGraphics configuration; a refusal at any step cancels all of it.
+- Applying works like a resolution change: it is applied for Daylit only, the pane shows *Keep* and
+  *Go Back*, and with no answer in 15 seconds the screens go back to how they were. macOS also undoes it
+  if Daylit quits or crashes before you keep it. *Keep* saves it for good. Layouts and resolution changes
+  wait for each other, and a layout is not applied while TV mode is on.
+- *Turn Off* (per screen, in the same pane) mirrors that screen into the main one. This is public
+  macOS API and fully reversible, but it is not a power-off: the monitor stays lit and shows a copy of the
+  main screen, while windows and the pointer leave it and it stops being a desktop (and a monitor Daylit
+  dims). It is for Daylit only, so every turned-off screen comes back when Daylit quits or crashes, with
+  *Turn On*, or when it is unplugged. The main screen and the last active screen cannot be turned off, nor
+  a screen another one mirrors, nor the built-in screen from here. While a screen is turned off, saving or
+  applying a layout is refused, so a layout never keeps a screen Daylit turned off.
+- A real disconnect needs a private macOS call (`CGSConfigureDisplayEnabled`), which Daylit does not use.
+
 ## TV mode for streaming (macOS)
 
 For streaming the Mac to a 16:9 TV (for example with Sunshine) when its monitor is not 16:9.
