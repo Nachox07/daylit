@@ -33,6 +33,8 @@ import VirtualDisplay
     private var hostLogRead: FileHandle?
     private var hostLogRest: [UInt8] = []
     private var grace: DispatchSourceTimer?
+    /// How many monitors the last setup mirrored, for the log.
+    private var mirrored = 0
 
     var isOn: Bool { screen != nil }
     var displayID: CGDirectDisplayID? { screen?.displayID }
@@ -100,7 +102,7 @@ import VirtualDisplay
         let right = await waitFor(seconds: 3) { CGDisplayIsMain(vid) != 0 && Self.modeIsRight(vid, want) }
         if let c = cancelStart { return fail(c) }
         guard right else { return fail("the virtual screen is not main at \(want.width)x\(want.height) HiDPI: \(Self.describe(vid))") }
-        Log.write("tv: on — \(TV.screenName) \(Self.describe(vid)), mirrored: \(TV.mirrorTargets(active: activeDisplays(), virtual: vid).count) screen(s)" + (pid.map { ", until pid \($0) exits" } ?? ""))
+        Log.write("tv: on — \(TV.screenName) \(Self.describe(vid)), mirrored: \(mirrored) screen(s)" + (pid.map { ", until pid \($0) exits" } ?? ""))
         if let pid { watchHostLog(pid) }
         return nil
     }
@@ -234,9 +236,11 @@ import VirtualDisplay
         else { CGCancelDisplayConfiguration(cfg); Log.write("tv: no \(want.width)x\(want.height) HiDPI mode among \(modes.count)"); return false }
         var ok = CGConfigureDisplayWithDisplayMode(cfg, vid, mode, nil) == .success
             && CGConfigureDisplayOrigin(cfg, vid, 0, 0) == .success
-        for p in TV.mirrorTargets(active: activeDisplays(), virtual: vid) where ok {
+        let targets = TV.mirrorTargets(active: activeDisplays(), virtual: vid)
+        for p in targets where ok {
             ok = CGConfigureDisplayMirrorOfDisplay(cfg, p, vid) == .success
         }
+        mirrored = targets.count   // counted now: once mirrored, a monitor is no longer in the active list
         guard ok else { CGCancelDisplayConfiguration(cfg); return false }
         // For this app only: macOS undoes it when Daylit quits or crashes.
         return CGCompleteDisplayConfiguration(cfg, .forAppOnly) == .success

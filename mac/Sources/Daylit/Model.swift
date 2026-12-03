@@ -714,8 +714,10 @@ import DaylitCore
             tvSaved = [:]
             for m in mons {
                 if let i = mons.firstIndex(where: { $0.uuid == m.uuid }) { mons[i].lastSet = nil }
-                guard let v = saved[m.uuid], await write(m, v), let i = mons.firstIndex(where: { $0.uuid == m.uuid }) else { continue }
+                guard let v = saved[m.uuid] else { continue }
+                guard await write(m, v), let i = mons.firstIndex(where: { $0.uuid == m.uuid }) else { Log.write("tv: could not put \(m.label) back at \(v)%"); continue }
                 mons[i].level = Double(v)
+                Log.write("tv: \(m.label) back at \(v)%")
             }
         }
         let gen = generation
@@ -929,7 +931,8 @@ import DaylitCore
         generation += 1   // a tick waiting on Home Assistant must not write over the dimming
         if tvSaved.isEmpty { tvSaved = Dictionary(mons.map { ($0.uuid, Int($0.level)) }, uniquingKeysWith: { a, _ in a }) }
         for m in mons {
-            guard await write(m, 0) else { continue }   // a failed write is not a success: the level stays as read
+            guard await write(m, 0) else { Log.write("tv: could not dim \(m.label)"); continue }   // a failed write is not a success: the level stays as read
+            Log.write("tv: dimmed \(m.label) from \(Int(m.level))%")
             if let i = mons.firstIndex(where: { $0.uuid == m.uuid }) { mons[i].level = 0 }
         }
     }
