@@ -127,7 +127,7 @@ in the same menu. On macOS Daylit also notices the change within a few seconds.
 |---|---|
 | `source` | `off`, `sun` or `homeAssistant`. Default: `homeAssistant` when a `homeAssistant.url` is set, else `sun` when a `location` is set, else `off`. |
 | `location` | `latitude` and `longitude` (city level is enough). Needed for `sun`; with Home Assistant it is the fallback. |
-| `monitors` | Per-monitor overrides, matched by `match` (any case-insensitive part of the monitor's name). `label`, the levels `day`, `blindDown`, `night` (0–100, defaults 70/40/20; a value outside that range is a config problem, and a Home Assistant value above 100 counts as 100), an optional `nightLights` (0–100, [Lights on level](#lights-on-level)), an optional fixed `contrast` (0–100, [details](#contrast)), an optional `dimBelow` (0–90, [details](#dim-below-minimum)) and, on macOS, `control` (`native` or `ddc`). |
+| `monitors` | Per-monitor overrides, matched by `match` (any case-insensitive part of the monitor's name). `label`, the levels `day`, `blindDown`, `night` (0–100, defaults 70/40/20; a value outside that range is a config problem, and a Home Assistant value above 100 counts as 100), an optional `nightLights` (0–100, [Lights on level](#lights-on-level)), an optional fixed `contrast` (0–100, [details](#contrast)), an optional `dimBelow` (0–90, [details](#dim-below-minimum)), an optional `hdrBoost` (0–100, Windows only, [details](#hdr-boost-windows)) and, on macOS, `control` (`native` or `ddc`). |
 | `homeAssistant` | `url`, `tokenName` (default `daylit-home-assistant`) and the entities `autoSwitch`, `sun`, `cover`, `lights` and `light` (a daylight sensor, see [Clouds](#clouds-a-daylight-sensor)), each optional. |
 | `checkUpdates` | `false` stops the daily check for a newer version and its line in the panel (default `true`; also Settings → App, [details](#updates)). |
 | `pauseOnBattery` | Starting value of *Pause on battery* in the gear menu (default `true`); the menu remembers your choice. |
@@ -323,6 +323,51 @@ the brightest setting down to darker than the hardware allows. Without the key n
   that was killed puts it back at the next start (until then a sign-out or restart also resets it). No box and no dimming while the display is in HDR.
 - A display or program that sets its own colour tables (a colour profile loader, night-light features
   on some systems) may undo it; a display change or a wake applies the dimming again.
+
+## HDR boost (Windows)
+
+On a very bright day a display with HDR headroom can go brighter than the SDR slider's top. `"hdrBoost": 50`
+in a monitor's entry (0–100, default off) lets automatic mode use that share of the headroom the display
+reports. There is no box in Settings; it is a config key only.
+
+- **Headroom.** With HDR on, the SDR content brightness slider tops out at 480 nits. The display's own peak
+  (the `MaxLuminance` Windows reads from it, through DXGI) above that is the headroom. `hdrBoost: 100` may use all of it,
+  `50` half. A display that reports no peak, or less than 10 % above 480 nits, gets no boost, and so does one
+  with HDR off.
+- **When.** Only in automatic mode, only while the level is already at the top (100), and only when all three
+  hold: the sun is high (nothing below 40°, complete at 60°), the blind is fully up (nothing below 80 %,
+  complete at 100 %) and the sky is clear (nothing below 0.8 on the daylight sensor, complete at 1). The
+  weakest of the three sets how much of the allowed headroom is used, in steps of a tenth. A blind or sensor you
+  did not set up is ignored; one that is set up but has no fresh reading right now (Home Assistant down, a sensor
+  that stopped reporting, a blind that dropped off) counts as 0, so a guess never gives a boost.
+- **Never by hand.** The slider, the keys, a link and a Home Assistant `set` stay within the slider's own range,
+  and a level set that way is held without boost until the automatic target changes, even when its offset from
+  the automatic level has cleared. The reading never goes above 100.
+- **Refusal.** If Windows refuses a boosted level, Daylit writes the plain top level, logs it once and does not
+  try the boost again for that monitor until a display change, an HDR toggle or a config reload.
+- **After a start.** A level set by hand before Daylit started cannot be told from an automatic one, so a monitor
+  Daylit has just found gets no boost until its automatic target changes (a config reload does not reset a hold).
+- **Put back.** Daylit reads the raw SDR white level every tick. Above the slider's top (raw 6000) with no boost
+  wanted, it writes the plain top level; at or below it, there is no boost whatever was thought. The plain level
+  is also written on quit, on any config reload (the next tick boosts again if the config still asks for it), when
+  the boost is disabled, when Automatic goes off, on a hand change, when HDR is switched off, and before a tick
+  returns early (paused on battery, source off, waiting for Home Assistant). While a boost is in force the
+  monitor's device path is kept in `%LOCALAPPDATA%\Daylit\hdrboost.json`. A Daylit that was killed or crashed
+  puts the plain level back at the next start, before anything else is decided; a monitor that is unplugged or
+  has HDR off at that moment keeps its record and is put right when it returns with HDR on. Nothing is boosted
+  once quit has begun.
+- **Which display.** DXGI names an output by its GDI source, so a display that shares its source with another
+  active one (clone mode) gets no boost. A failed peak lookup is tried again after a display change, an HDR
+  toggle or a reload.
+- **Log.** `hdr boost: … reports a peak of N nits`, and a line with the level Daylit actually asks for (after
+  clamping) whenever the boost changes.
+- **macOS: not supported.** macOS has no public way to raise an external display's SDR brightness into its
+  EDR headroom: the headroom is only for apps that draw HDR content themselves, and the system brightness API
+  stays within 0–1. Getting around that needs an overlay or colour-table trick that is fragile, so
+  the key is accepted and ignored there.
+- **Not tested on real hardware yet.** The Windows request that sets the SDR level is undocumented, and
+  whether it takes a level above the slider's own maximum depends on the driver and display. If it
+  refuses, the monitor simply stays at the top of the slider and the log shows the refused write.
 
 ## Light and dark mode
 

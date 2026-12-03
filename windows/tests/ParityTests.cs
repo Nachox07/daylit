@@ -17,7 +17,7 @@ public class ParityTests {
         ["ha-cache.json"] = HaCache,
         ["read-state.json"] = ReadStateCases,
         ["write-commit.json"] = WriteCommitCases,
-        ["dim-below.json"] = DimBelowCases,
+        ["dim-below.json"] = DimBelowCases, ["hdr-boost.json"] = DimBelowCases,
     };
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -113,6 +113,10 @@ public class ParityTests {
                 }));
             case "effective": return DimBelow.Effective(OptNum(i["v"]));
             case "nextAfterRefusal": return DimBelow.NextAfterRefusal(Num(i["dimBelow"]));
+            case "boostStrength": return HdrBoost.Strength(Num(i["elev"]), OptNum(i["blind"]), OptBool(i["needBlind"]) ?? false, OptNum(i["sky"]), OptBool(i["needSky"]) ?? false);
+            case "boostHeld": return HdrBoost.StillHeld(OptInt(i["held"]), (int)Num(i["target"]));
+            case "boostExtraRaw": return HdrBoost.ExtraRaw(OptNum(i["peak"]), OptNum(i["cap"]), (int)Num(i["level"]), Num(i["strength"]));
+            case "boostEffective": return HdrBoost.Effective(OptNum(i["v"]));
             case "parseField":
                 var (ok, value) = DimBelow.ParseField(Str(i["text"]));
                 return new JsonObject { ["ok"] = ok, ["value"] = value };
