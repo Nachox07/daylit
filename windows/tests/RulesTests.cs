@@ -874,6 +874,25 @@ public class ConfigPatchTests {
     static System.Text.Json.Nodes.JsonObject Json(string s) => (System.Text.Json.Nodes.JsonObject)System.Text.Json.Nodes.JsonNode.Parse(s)!;
 
     [Fact]
+    public void DimBelowBoxWritesAndRemovesTheKeyAndKeepsTheRest() {
+        const string original = """{ "monitors": [ { "match": "U2723QE", "dimBelow": 40, "future": 1 } ] }""";
+        var m = Json(ConfigPatch.Apply(new SettingsEdit("off", null, null, [Dell with { DimBelow = 60, DimBelowEditable = true }]), original))["monitors"]![0]!;
+        Assert.Equal(60, (int)m["dimBelow"]!); Assert.Equal(1, (int)m["future"]!);
+        m = Json(ConfigPatch.Apply(new SettingsEdit("off", null, null, [Dell with { DimBelow = null, DimBelowEditable = true }]), original))["monitors"]![0]!;
+        Assert.Null(m["dimBelow"]);   // an empty box removes the key
+        // No box (unchanged text, or HDR): the file's value stays, a decimal included.
+        m = Json(ConfigPatch.Apply(new SettingsEdit("off", null, null, [Dell]), """{ "monitors": [ { "match": "U2723QE", "dimBelow": 42.5 } ] }"""))["monitors"]![0]!;
+        Assert.Equal(42.5, (double)m["dimBelow"]!);
+    }
+
+    [Fact]
+    public void DimBelowIsReadFromAMonitorEntry() {
+        var p = Path.Combine(Path.GetTempPath(), $"daylit-test-{Guid.NewGuid()}.json");
+        File.WriteAllText(p, "{\"monitors\":[{\"match\":\"U2723QE\",\"dimBelow\":55}]}");
+        Assert.Equal(55, Config.Load(p).cfg.Monitors![0].DimBelow);
+    }
+
+    [Fact]
     public void ContrastBoxWritesAndRemovesTheKeyAndKeepsTheRest() {
         const string original = """{ "monitors": [ { "match": "U2723QE", "control": "ddc", "contrast": 40, "future": 1 } ] }""";
         var m = Json(ConfigPatch.Apply(new SettingsEdit("off", null, null, [Dell with { Contrast = 70, ContrastEditable = true }]), original))["monitors"]![0]!;
@@ -1254,5 +1273,50 @@ public class AuditLogicTests {
         double now = 1_000_000, stamp = LightHistoryRule.RetryStamp(now, has, young);
         Assert.False(LightHistoryRule.Due(now + 30 - stamp, has, young));
         Assert.True(LightHistoryRule.Due(now + 3600 - stamp, has, young));
+    }
+}
+
+public class DimBelowTests {
+    [Fact]
+    public void TheWorkedExample() {
+        // dimBelow 60: the scale's bottom is 40% of the light at hardware 0, the hardware starts to rise at 38.
+        Assert.Equal((0, 0.4), DimBelow.Split(0, 60));
+        Assert.Equal(0.8, DimBelow.Split(25, 60).factor);
+        Assert.Equal((1, 1.0), DimBelow.Split(38, 60));
+        Assert.Equal(20, DimBelow.Split(50, 60).hardware); Assert.Equal(100, DimBelow.Split(100, 60).hardware);
+    }
+
+    [Fact]
+    public void OffChangesNothing() {
+        for (int s = 0; s <= 100; s++) {
+            Assert.Equal((s, 1.0), DimBelow.Split(s, 0));
+            Assert.Equal(s, DimBelow.Scale(s, 1, 0));
+        }
+    }
+
+    [Fact]
+    public void TheFactorFallsAsTheScaleFallsAndHardwareIsZeroWhileItDoes() {
+        double last = 2;
+        for (int s = 100; s >= 0; s--) {
+            var (hw, f) = DimBelow.Split(s, 70);
+            Assert.True(f <= last); last = f;
+            if (f < 1) Assert.Equal(0, hw);
+        }
+        Assert.Equal(0.3, last);
+    }
+
+    [Fact]
+    public void NeverBlackAndGarbageIsSafe() {
+        Assert.Equal(0.1, DimBelow.Split(0, 100).factor);
+        Assert.Equal(0.4, DimBelow.Split(double.NaN, 60).factor);
+        Assert.Equal(0, DimBelow.Effective(double.PositiveInfinity));
+        Assert.Equal(38, DimBelow.Scale(0, double.NaN, 60));
+    }
+
+    [Fact]
+    public void AMonitorsDimGoesDownWhenWindowsRefusesTheRamp() {
+        Assert.Equal(50, DimBelow.NextAfterRefusal(60));
+        Assert.Equal(45, DimBelow.NextAfterRefusal(50));
+        Assert.Equal(0, DimBelow.NextAfterRefusal(3));
     }
 }

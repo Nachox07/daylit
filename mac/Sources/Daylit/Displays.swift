@@ -154,6 +154,55 @@ enum DDC {
     }
 }
 
+/// Software dimming below the monitor's lowest level (DaylitCore DimBelow): the display's colour tables multiplied
+/// by a factor. The tables in force are saved the first time and the dimmed ones are those times the factor, so
+/// the display's own curve is kept, not replaced. macOS puts every table back when the process ends (quit or
+/// crash), and `restoreAll` does it earlier on a display change and when the app terminates.
+/// Colour tables do nothing while the display is in HDR (macOS ignores them there, and says nothing), so
+/// `isHDR` is how Daylit knows not to use this.
+@MainActor enum Gamma {
+    private struct Tables { var r: [Float], g: [Float], b: [Float] }
+    private static var saved: [CGDirectDisplayID: Tables] = [:]
+
+    /// The display shows HDR right now: its colour tables would be ignored.
+    static func isHDR(_ id: CGDirectDisplayID) -> Bool {
+        guard let s = NSScreen.screens.first(where: { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID) == id })
+        else { return false }
+        return s.maximumExtendedDynamicRangeColorComponentValue > 1.0
+    }
+
+    /// Dims the display to `factor` (1 puts it back). True only when macOS took the tables.
+    static func apply(_ id: CGDirectDisplayID, factor: Double) -> Bool {
+        if factor >= 1 { restore(id); return true }
+        if saved[id] == nil {
+            let n = max(2, CGDisplayGammaTableCapacity(id))
+            var r = [CGGammaValue](repeating: 0, count: Int(n)), g = r, b = r
+            var got: UInt32 = 0
+            guard CGGetDisplayTransferByTable(id, n, &r, &g, &b, &got) == .success, got > 1 else { return false }
+            saved[id] = Tables(r: Array(r.prefix(Int(got))), g: Array(g.prefix(Int(got))), b: Array(b.prefix(Int(got))))
+        }
+        guard let t = saved[id] else { return false }
+        let f = Float(min(1, max(0, factor)))
+        let ok = CGSetDisplayTransferByTable(id, UInt32(t.r.count), t.r.map { $0 * f }, t.g.map { $0 * f }, t.b.map { $0 * f }) == .success
+        if !ok { restore(id) }   // never leave a half-applied table behind
+        return ok
+    }
+
+    /// Puts one display's tables back; the system defaults when none of ours remain.
+    static func restore(_ id: CGDirectDisplayID) {
+        guard let t = saved.removeValue(forKey: id) else { return }
+        if saved.isEmpty { CGDisplayRestoreColorSyncSettings() }
+        else { _ = CGSetDisplayTransferByTable(id, UInt32(t.r.count), t.r, t.g, t.b) }
+    }
+
+    /// Every display back to the system's tables. Nothing happens when Daylit never dimmed one.
+    static func restoreAll() {
+        guard !saved.isEmpty else { return }
+        saved = [:]
+        CGDisplayRestoreColorSyncSettings()
+    }
+}
+
 enum Power {
     static var onBattery: Bool {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
@@ -205,4 +254,7 @@ struct Mon: Identifiable {
     var noControl: String? = nil     // why nothing can set this monitor right now, shown on its row
     var writeFailing = false         // the last automatic write was refused (logged once, retried each tick)
     var applied: Int? = nil          // DDC: the level the monitor last took (ReadState.appliedAfter)
+    /// Software dimming below the monitor's lowest level (DimBelow): 0 = off. Config `dimBelow`, but 0 while the display is in HDR.
+    var dimBelow: Double = 0
+    var softFactor: Double = 1       // the picture factor now in force (1 = untouched); the colour tables are put back at 1
 }

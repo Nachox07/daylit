@@ -47,6 +47,7 @@ sealed class MonitorConfig {
     [JsonIgnore] public int? SwitchToNumber => InputRule.Whole(SwitchTo);
     public InputConfig?[]? Inputs { get; set; }  // VCP 0x60 values and names (InputRule): names for the inputs the monitor lists; the only ones offered when it lists none
     public double? SwitchTo { get; set; }     // the input the input hotkey sends this monitor to
+    public double? DimBelow { get; set; }     // 0–90: how far software dimming may go below hardware 0 (Rules.cs DimBelow); missing or 0 = off
     public MonitorHa? HomeAssistant { get; set; }
 }
 
@@ -153,6 +154,9 @@ sealed class Config {
                 return $"config.json: monitor \"{m.Match}\" nightLights is 0 to 100";
         foreach (var m in c.Monitors ?? [])
             if (m != null && InputRule.Validate(m.Inputs, m.SwitchTo, m.Match) is { } inputProblem) return inputProblem;
+        foreach (var m in c.Monitors ?? [])
+            if (m?.DimBelow is double dbv && !(double.IsFinite(dbv) && dbv >= 0 && dbv <= Daylit.DimBelow.MaxDim))
+                return $"config.json: monitor \"{m.Match}\" dimBelow is 0 to {(int)Daylit.DimBelow.MaxDim}";
         foreach (var (key, id) in ids)
             if (id != null && !IsEntityId(id)) return $"config.json: {key} is not an entity id like light.office";
         if (c.Location is { } l && (l.Latitude is < -90 or > 90 || l.Longitude is < -180 or > 180))
@@ -204,9 +208,11 @@ sealed record SettingsEdit(string Source, double? Latitude, double? Longitude, I
     /// `ContrastEditable`: the window shows a contrast box for it (DDC only); otherwise `contrast` in the file is kept.
     /// `Contrast` null = not set: the key is removed. `NightLightsEditable`: the window shows the Lights on box;
     /// otherwise `nightLights` in the file is kept. `NightLights` null = not set: the key is removed.
+    /// `DimBelowEditable`: the window shows the Dim below minimum box; otherwise `dimBelow` in the file is kept.
     public sealed record Monitor(string Name, string SuggestedMatch, string Label, int Day, int BlindDown, int Night,
                                  int? Contrast = null, bool ContrastEditable = false,
-                                 int? NightLights = null, bool NightLightsEditable = false);
+                                 int? NightLights = null, bool NightLightsEditable = false,
+                                 int? DimBelow = null, bool DimBelowEditable = false);
     /// homeAssistant.light: the daylight sensor.
     public string Light { get; init; } = "";
     /// `PushEditable`: the window shows the Instant updates switch; otherwise homeAssistant.push in the file is kept.
@@ -294,6 +300,9 @@ static class ConfigPatch {
             }
             if (m.NightLightsEditable) {
                 if (m.NightLights is int lit) entry["nightLights"] = Math.Clamp(lit, 0, 100); else entry.Remove("nightLights");
+            }
+            if (m.DimBelowEditable) {
+                if (m.DimBelow is int db) entry["dimBelow"] = Math.Clamp(db, 0, (int)Daylit.DimBelow.MaxDim); else entry.Remove("dimBelow");
             }
         }
         if (list.Count > 0) root["monitors"] = list;

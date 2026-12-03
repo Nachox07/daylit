@@ -22,6 +22,7 @@
       "contrast": 60,
       "inputs": [ { "value": 15, "name": "Work PC" }, { "value": 17, "name": "Mac" } ],
       "switchTo": 15,
+      "dimBelow": 50,
       "homeAssistant": {
         "sensor": "sensor.daylit_left_monitor",
         "day": "input_number.daylit_left_day",

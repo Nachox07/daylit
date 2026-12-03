@@ -43,6 +43,7 @@ public struct MonitorConfig: Decodable {
     public var contrast: Double?        // fixed contrast 0–100 over DDC (VCP 0x12), set at start and after a display change
     public var inputs: [InputConfig?]?  // VCP 0x60 values and names (InputRule): on macOS the only inputs offered
     public var switchTo: WholeNumber?  // the input the input hotkey sends this monitor to
+    public var dimBelow: Double?        // 0–90: how far software dimming may go below hardware 0 (DimBelow); missing or 0 = off
     public var homeAssistant: MonitorHA?
 }
 
@@ -146,6 +147,9 @@ public struct Config: Decodable {
             }
             if let v = m.nightLights, !(v.isFinite && (0...100).contains(v)) {
                 return "config.json: monitor \"\(m.match)\" nightLights is 0 to 100"
+            }
+            if let v = m.dimBelow, !(v.isFinite && (0...DimBelow.maxDim).contains(v)) {
+                return "config.json: monitor \"\(m.match)\" dimBelow is 0 to \(Int(DimBelow.maxDim))"
             }
         }
         for m in monitors ?? [] {

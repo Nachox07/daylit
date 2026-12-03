@@ -18,6 +18,7 @@ public class ParityTests {
         ["read-state.json"] = ReadStateCases,
         ["write-commit.json"] = WriteCommitCases,
         ["inputs.json"] = Inputs,
+        ["dim-below.json"] = DimBelowCases,
     };
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -96,6 +97,26 @@ public class ParityTests {
             case "userLevelWins": return Rules.UserLevelWins(OptInt(i["atRead"]), OptInt(i["now"]), Bool(i["held"]));
             case "levelToDecideOn": return Rules.LevelToDecideOn(OptInt(i["read"]), OptInt(i["atRead"]), OptInt(i["model"]), Bool(i["held"]));
             case "levelAfterWrite": return Rules.LevelAfterWrite(OptInt(i["new"]), Bool(i["ok"]), OptInt(i["atStart"]), OptInt(i["now"]), Bool(i["held"]));
+            default: throw new UnknownFunction(fn);
+        }
+    }
+
+    static JsonNode? DimBelowCases(string fn, JsonObject i) {
+        switch (fn) {
+            case "split":
+                var (hardware, factor) = DimBelow.Split(Num(i["scale"]), Num(i["dimBelow"]));
+                return new JsonObject { ["hardware"] = hardware, ["factor"] = factor };
+            case "scale": return DimBelow.Scale(Int(i["hardware"]), Num(i["factor"]), Num(i["dimBelow"]));
+            case "roundTrip":
+                return Nums(i["dimBelows"]).All(d => Enumerable.Range(0, 101).All(s => {
+                    var (h, f) = DimBelow.Split(s, d);
+                    return DimBelow.Scale(h, f, d) == s;
+                }));
+            case "effective": return DimBelow.Effective(OptNum(i["v"]));
+            case "nextAfterRefusal": return DimBelow.NextAfterRefusal(Num(i["dimBelow"]));
+            case "parseField":
+                var (ok, value) = DimBelow.ParseField(Str(i["text"]));
+                return new JsonObject { ["ok"] = ok, ["value"] = value };
             default: throw new UnknownFunction(fn);
         }
     }

@@ -40,7 +40,7 @@ sealed class SettingsWindow : Window {
     readonly StackPanel monitors = new();
     readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
     readonly List<(Mon mon, TextBox label, Slider day, Slider blind, Slider night, TextBlock now, TextBlock caption, bool haLevels, TextBox? contrast,
-                   TextBox nightLights, FrameworkElement nightLightsRow, string contrastLoaded, string nightLightsLoaded)> rows = new();
+                   TextBox nightLights, FrameworkElement nightLightsRow, string contrastLoaded, string nightLightsLoaded, TextBox? dim, string dimLoaded)> rows = new();
     string? opened;
 
     static readonly (string tag, string text, string hint)[] Sources = [
@@ -421,6 +421,9 @@ sealed class SettingsWindow : Window {
     /// The contrast box: empty leaves it to the monitor.
     static FrameworkElement Contrast(TextBox box) => OptionalNumber("Contrast", box, "0 to 100; empty leaves it to the monitor");
 
+    /// The dim below minimum box: empty is off.
+    static FrameworkElement DimBelowBox(TextBox box) => OptionalNumber("Dim below minimum", box, "0 to 90: how far the picture may go darker than the monitor's own lowest level; empty is off");
+
     const string NightLightsHelp = "After sunset with the room lights on. Empty keeps Night plus the room-lights boost.";
     /// The "Lights on" row shows only with a lights entity: without one the lights count as off.
     bool ShowsNightLights => SourceTag == "homeAssistant" && lights.Text.Trim() != "";
@@ -495,9 +498,12 @@ sealed class SettingsWindow : Window {
             var nightLights = new TextBox { Text = spec?.NightLights is double nlv ? Fmt(nlv) : "" };
             nightLights.TextChanged += (_, _) => Refresh();   // "How Daylit decides" and "Right now" use it
             var nightLightsRow = OptionalNumber("Lights on", nightLights, NightLightsHelp);
-            rows.Add((m, label, day, blind, night, now, caption, haLevels, contrast, nightLights, nightLightsRow, contrast?.Text ?? "", nightLights.Text));
+            // Software dimming uses the display's gamma ramp, which does nothing in HDR: no box there either.
+            TextBox? dim = m.D.Hdr ? null : new TextBox { Text = spec?.DimBelow is double db ? Fmt(db) : "" };
+            rows.Add((m, label, day, blind, night, now, caption, haLevels, contrast, nightLights, nightLightsRow, contrast?.Text ?? "", nightLights.Text, dim, dim?.Text ?? ""));
             var card = new List<UIElement> { Field("Name", label), Level("Day", day), Level("Blind closed", blind), Level("Night", night), nightLightsRow };
             if (contrast != null) card.Add(Contrast(contrast));
+            if (dim != null) card.Add(DimBelowBox(dim));
             card.Add(nowRow); card.Add(caption);
             monitors.Children.Add(Card("\uE7F4  " + m.D.Friendly, card.ToArray()));
         }
@@ -541,6 +547,7 @@ sealed class SettingsWindow : Window {
             if (ShowsNightLights) text += " Lights on: after sunset with the room lights on; empty keeps Night plus the room-lights boost.";
             if (r.haLevels) text += " Home Assistant helpers set these levels; these apply only when it cannot be reached.";
             if (r.contrast != null) text += " Contrast is set when the monitor is detected; empty leaves it to the monitor.";
+            if (r.dim != null) text += " With Dim below minimum on, the levels above are positions on one scale that continues below the monitor's lowest level; Windows limits how dark that can go (docs/setup.md).";
             r.caption.Text = text;
         }
     }
@@ -577,6 +584,12 @@ sealed class SettingsWindow : Window {
                 if (!ok) { Say($"Contrast for {r.label.Text} is 0 to 100, or empty to leave it unset.", true); return; }
                 contrast = v; contrastKeep = keep;
             }
+            int? dimBelow = null; bool dimKeep = true;
+            if (r.dim != null) {
+                var (dimOk, dimValue, keepDim) = DimBelow.ParseField(r.dim.Text, r.dimLoaded);
+                if (!dimOk) { Say($"Dim below minimum for {r.label.Text} is 0 to {(int)DimBelow.MaxDim}, or empty for off.", true); return; }
+                dimBelow = dimValue; dimKeep = keepDim;
+            }
             int? lit = null;
             if (ShowsNightLights) {
                 // The same rule as contrast: 0 to 100, or empty for none.
@@ -586,7 +599,7 @@ sealed class SettingsWindow : Window {
             }
             mons.Add(new SettingsEdit.Monitor(r.mon.D.Friendly, ConfigPatch.SuggestMatch(r.mon.D.Friendly), r.label.Text,
                                               Whole(r.day.Value), Whole(r.blind.Value), Whole(r.night.Value), contrast, r.contrast != null && !contrastKeep,
-                                              lit, ShowsNightLights && !litKeep));
+                                              lit, ShowsNightLights && !litKeep, dimBelow, r.dim != null && !dimKeep));
         }
         var edit = new SettingsEdit(SourceTag, Coords?.lat, Coords?.lon, mons,
             haUrl.Text, autoSwitch.Text, sun.Text, cover.Text, lights.Text, values, roomBox.IsChecked == true) {

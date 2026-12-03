@@ -147,6 +147,10 @@ and when night starts, and shows each step with the numbers right now
   monitor, the gear menu gets *Switch to HDMI 1*-style items and a hotkey sends the monitor to the input you set, over
   DDC/CI. Only inputs you list are offered; Windows also requires the monitor to report them in its capabilities, and
   macOS (`m1ddc` cannot read that list) trusts your list ([details](docs/setup.md#switching-the-monitors-input)).
+- **Dim below the monitor's lowest level**, optional: a per-monitor `dimBelow` (Settings → Displays, or `"dimBelow": 60` in the
+  config) extends the one scale downwards. The slider and the automatic levels then run from a darkened picture
+  (the display's gamma, with the monitor's own brightness held at 0) up through the monitor's own range, and
+  nothing changes without the key. It is off while a display is in HDR ([details](docs/setup.md#dim-below-minimum)).
 - **TV mode (macOS)** for streaming the Mac to a 16:9 TV: `Daylit --tv on` adds a 16:9 virtual screen,
   makes it the main screen, mirrors and dims the monitors and pauses automatic brightness; `--tv off`
   (or the program that asked quitting, or 90 s with no streaming client) puts everything back ([details](docs/setup.md#tv-mode-for-streaming-macos)).

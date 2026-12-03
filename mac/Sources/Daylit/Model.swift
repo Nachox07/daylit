@@ -131,6 +131,10 @@ import DaylitCore
                 log("wake"); for i in self.mons.indices { self.mons[i].lastSet = nil }   // as after idle
                 try? await Task.sleep(nanoseconds: 3_000_000_000); self.redetect(); self.push.reconnect("wake") }
         }
+        // Quit puts the display's colour tables back at once (macOS also does when the process ends, crash included).
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { Gamma.restoreAll() }
+        }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in self.screensChanged(); TVMode.shared.screensChanged() }
         }
@@ -199,6 +203,10 @@ import DaylitCore
     func redetect() {
         generation += 1
         let old = Dictionary(mons.map { ($0.uuid, $0) }, uniquingKeysWith: { a, _ in a })
+        // After a display change or wake macOS may have reset the colour tables, or not: put them back to the system's
+        // and dim again below, so the saved originals are never already-dimmed tables.
+        let dimmed = Dictionary(mons.filter { $0.softFactor < 1 }.map { ($0.uuid, $0.softFactor) }, uniquingKeysWith: { a, _ in a })
+        Gamma.restoreAll()
         mons = externalScreens().map { s in
             let cfg = config.monitor(for: s.name)
             let control: Control
@@ -214,6 +222,12 @@ import DaylitCore
             m.inputs = cfg?.inputs ?? []
             m.switchTo = cfg?.switchTo?.value
             m.nightLights = cfg?.nightLights
+            // Colour tables do nothing in HDR: there the scale is the hardware level only.
+            if control != .none, DimBelow.effective(cfg?.dimBelow) > 0 {
+                if Gamma.isHDR(s.id) { if old[s.uuid]?.dimBelow != 0 { Log.write("display: \(m.label) is in HDR, so dimming below the minimum is off for it") } }
+                else { m.dimBelow = DimBelow.effective(cfg?.dimBelow) }
+            }
+            m.softFactor = dimmed[s.uuid].flatMap { m.dimBelow > 0 ? $0 : nil } ?? 1
             m.haURL = config.homeAssistant?.url
             if control == .ddc { m.level = 50 }   // a starting guess until the monitor reports (or a write sets it)
             if control == .native && !nativeOK {
@@ -230,7 +244,8 @@ import DaylitCore
                 if HACacheRule.stale(oldURL: o.haURL, newURL: m.haURL, oldEntity: levelsKey(o.ha), newEntity: levelsKey(m.ha)) {
                     lastHALevels[s.uuid] = nil   // the old helpers' row must not stand in for the new ones during an outage
                 }
-                if o.control == control {
+                // The scale means something else with another control or another dimBelow: what was held on it is gone.
+                if o.control == control && o.dimBelow == m.dimBelow {
                     m.lastSet = o.lastSet; m.lastTarget = o.lastTarget; m.offset = o.offset; m.offsetSun = o.offsetSun; m.offsetAt = o.offsetAt
                     m.published = o.published; m.readState = o.readState; m.applied = o.applied
                 }
@@ -242,7 +257,7 @@ import DaylitCore
             else if let h = holds.restore(key: s.uuid, now: Date().timeIntervalSince1970, maxAge: config.tuned.manualKeepHours * 3600) {
                 m.lastSet = h.lastSet; m.lastTarget = h.lastTarget; m.offset = h.offset; m.offsetSun = h.offsetSun; m.offsetAt = h.offsetAt
             }
-            if control == .native, let v = Native.get(s.id) { m.level = Double(v) }
+            if control == .native, let v = Native.get(s.id) { m.level = Double(DimBelow.scale(hardware: v, factor: m.softFactor, dimBelow: m.dimBelow)) }
             if old[s.uuid] == nil { Log.write("display: \(m.label) (\(s.name)) via \(control.rawValue)" + (m.noControl != nil ? ", no brightness control right now" : "")) }
             else if old[s.uuid]?.noControl != m.noControl {
                 Log.write("control: \(m.label) " + (m.noControl == nil ? "brightness control is back (\(control.rawValue))" : "has no brightness control right now"))
@@ -259,6 +274,14 @@ import DaylitCore
         builtIn = config.builtIn == false ? nil : builtInScreen()
         HotKeys.shared.inputWanted = mons.contains { InputRule.target(switchTo: $0.switchTo, in: inputChoices($0)) != nil }
         HotKeys.shared.registerInput()
+        // Dim again what was dimmed. A refused write leaves the picture undimmed, and the level says so.
+        for i in mons.indices where mons[i].softFactor < 1 {
+            let f = mons[i].softFactor
+            if Gamma.apply(mons[i].id, factor: f) { continue }
+            Log.write("display: \(mons[i].label) did not take software dimming after the change; it shows its lowest level for now")
+            mons[i].softFactor = 1; mons[i].lastSet = nil
+            mons[i].level = Double(DimBelow.scale(hardware: 0, factor: 1, dimBelow: mons[i].dimBelow))
+        }
         applyContrast()
         refresh()
     }
@@ -297,7 +320,7 @@ import DaylitCore
         }
         // Switching HDR on or off changes whether macOS can set an external display's brightness, and it
         // does not always post a screen-change notification: re-probe cheaply and re-detect on a change.
-        let probe = externalScreens().map { "\($0.uuid)=\(Native.usable($0.id))" }.joined(separator: ",")
+        let probe = externalScreens().map { "\($0.uuid)=\(Native.usable($0.id)),\(Gamma.isHDR($0.id))" }.joined(separator: ",")
         if probe != lastProbe { let first = lastProbe == nil; lastProbe = probe; if !first { redetect(); return } }
         applyContrast()   // one left pending while idle, also with no source or paused on battery
         let battery = Power.onBattery
@@ -393,21 +416,50 @@ import DaylitCore
         guard mons.indices.contains(i) else { return }
         mons[i].level = v; mons[i].touched = true
         let m = mons[i]
-        if m.control == .native { Native.set(m.id, Int(v)); return }
+        if m.control == .native {
+            // Darker: the picture first, then the hardware; brighter: the other way round. Either way a refused picture
+            // step leaves the hardware alone, and the next tick shows where the monitor really is.
+            let (hw, f) = DimBelow.split(scale: v, dimBelow: m.dimBelow)
+            let darker = f < m.softFactor
+            if darker, !setPicture(i, f) { return }
+            Native.set(m.id, hw)
+            if !darker { _ = setPicture(i, f) }
+            return
+        }
         guard m.control == .ddc else { return }
         ddcWant[m.id] = Int(v)
         sendDDC(m.id, m.uuid)
     }
 
+    /// Sets a monitor's picture factor (software dimming). True when it is in force, or there was nothing to change.
+    /// A refusal is logged and a tick follows, so the level shown goes back to what the monitor really does.
+    @discardableResult func setPicture(_ i: Int, _ f: Double) -> Bool {
+        guard mons.indices.contains(i), f != mons[i].softFactor else { return true }
+        guard Gamma.apply(mons[i].id, factor: f) else {
+            Log.write("display: \(mons[i].label) did not take software dimming (\(Int((f * 100).rounded()))% of its light)")
+            refresh()
+            return false
+        }
+        mons[i].softFactor = f
+        return true
+    }
+
     /// Sends the newest waiting value unless a write to this monitor is still under way; that write sends it when done.
     func sendDDC(_ id: CGDirectDisplayID, _ uuid: String) {
         guard !ddcBusy.contains(id), let val = ddcWant.removeValue(forKey: id) else { return }
+        // `val` is a position on the scale: the monitor takes its hardware part, the picture factor is set here.
+        guard let i = mons.firstIndex(where: { $0.id == id }) else { return }
+        let (hw, f) = DimBelow.split(scale: Double(val), dimBelow: mons[i].dimBelow)
+        let darker = f < mons[i].softFactor
+        if darker, !setPicture(i, f) { sendDDC(id, uuid); return }   // a refused picture step: the hardware stays; the newest waiting value goes next
         ddcBusy.insert(id)
         ddcQ.async {
-            let ok = DDC.set(uuid, val)
+            let ok = DDC.set(uuid, hw)
             Task { @MainActor in
                 self.ddcBusy.remove(id)
-                self.userWrote(id, ok: ok, sent: val)
+                var took = ok
+                if ok, !darker, let j = self.mons.firstIndex(where: { $0.id == id }), !self.setPicture(j, f) { took = false }
+                self.userWrote(id, ok: took, sent: val)
                 self.sendDDC(id, uuid)
             }
         }
@@ -770,8 +822,10 @@ import DaylitCore
         var cur: [Int?] = []
         for m in snapshot {
             switch m.control {
-            case .native: cur.append(Native.get(m.id))   // NSScreen-backed API: main thread
-            case .ddc: cur.append(await withCheckedContinuation { c in ddcQ.async { c.resume(returning: DDC.get(m.uuid)) } })
+            case .native: cur.append(Native.get(m.id).map { scaleOf(m, hardware: $0) })   // NSScreen-backed API: main thread
+            case .ddc:
+                let hw = await withCheckedContinuation { c in ddcQ.async { c.resume(returning: DDC.get(m.uuid)) } }
+                cur.append(hw.map { scaleOf(m, hardware: $0) })
             case .none: cur.append(nil)
             }
         }
@@ -986,14 +1040,32 @@ import DaylitCore
         refresh()
     }
 
+    /// A hardware reading as a position on the monitor's scale, with the picture factor in force now.
+    func scaleOf(_ m: Mon, hardware: Int) -> Int {
+        let now = mons.first { $0.uuid == m.uuid } ?? m
+        return DimBelow.scale(hardware: hardware, factor: now.softFactor, dimBelow: now.dimBelow)
+    }
+
     /// Sends an automatic level; false when the monitor did not take it.
     func write(_ m: Mon, _ v: Int) async -> Bool {
         log("set \"\(m.label)\" → \(v)")
+        // `v` is a position on the scale (DimBelow): the hardware level, plus a picture factor below the hardware's lowest.
+        // Darker: the picture first, then the hardware; brighter: the other way round. Not a success unless both took.
+        let gen = generation
+        let (hw, f) = DimBelow.split(scale: Double(v), dimBelow: m.dimBelow)
+        let darker = f < (mons.first { $0.uuid == m.uuid }?.softFactor ?? 1)
+        func picture() -> Bool {   // after any wait: the displays may have changed meanwhile
+            guard gen == generation, let i = mons.firstIndex(where: { $0.uuid == m.uuid }) else { return false }
+            return setPicture(i, f)
+        }
+        if darker, !picture() { return false }
+        let ok: Bool
         switch m.control {
-        case .native: return Native.set(m.id, v)
-        case .ddc: let u = m.uuid; return await withCheckedContinuation { c in ddcQ.async { c.resume(returning: DDC.set(u, v)) } }
+        case .native: ok = Native.set(m.id, hw)
+        case .ddc: let u = m.uuid; ok = await withCheckedContinuation { c in ddcQ.async { c.resume(returning: DDC.set(u, hw)) } }
         case .none: return false
         }
+        return ok && (darker || picture())
     }
 
     /// Sun, blind, lights and levels from the configured source; nil when there is nothing to act on.

@@ -34,6 +34,9 @@
     {"name": "an empty input entry is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"inputs\": [null]}]}"}, "out": {"problem": "value", "source": "off"}},
     {"name": "a whole number written with a decimal point is read as that number", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"inputs\": [{\"value\": 17.0}], \"switchTo\": 17.0}]}"}, "out": {"problem": "none", "source": "off"}},
     {"name": "an input value with a fraction is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"inputs\": [{\"value\": 17.5}]}]}"}, "out": {"problem": "value", "source": "off"}},
-    {"name": "a switchTo with a fraction is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"inputs\": [{\"value\": 17}], \"switchTo\": 17.5}]}"}, "out": {"problem": "value", "source": "off"}}
+    {"name": "a switchTo with a fraction is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"inputs\": [{\"value\": 17}], \"switchTo\": 17.5}]}"}, "out": {"problem": "value", "source": "off"}},
+    {"name": "dimBelow in range loads", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"dimBelow\": 60}]}"}, "out": {"problem": "none", "source": "off"}},
+    {"name": "dimBelow above 90 is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"dimBelow\": 95}]}"}, "out": {"problem": "value", "source": "off"}},
+    {"name": "a negative dimBelow is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"dimBelow\": -1}]}"}, "out": {"problem": "value", "source": "off"}}
   ]
 }

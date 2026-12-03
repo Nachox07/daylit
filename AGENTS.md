@@ -106,7 +106,7 @@ An optional `tuning` block holds every threshold (sun elevations, light/dark swi
 see [docs/setup.md → Tuning](docs/setup.md#tuning). Leave it out unless the user asks for a change.
 
 Per monitor: `match`, optional `label`, local levels `day` / `blindDown` / `night` (0–100), an optional `nightLights` (0–100: the level after sunset with the room lights on; only with a Home Assistant lights entity), an
-optional fixed `contrast` (0–100, DDC monitors only, set at start and after a display change), optional `inputs` (`[{ "value": 17, "name": "Mac" }]`, VCP 0x60 values: a monitor gets input switching only with these) and `switchTo` (one of them; the value the `⌃⌥⌘I` / `Ctrl+Alt+I` hotkey sends the monitor to; [docs/setup.md → input switching](docs/setup.md#switching-the-monitors-input)), and with
+optional fixed `contrast` (0–100, DDC monitors only, set at start and after a display change), optional `inputs` (`[{ "value": 17, "name": "Mac" }]`, VCP 0x60 values: a monitor gets input switching only with these) and `switchTo` (one of them; the value the `⌃⌥⌘I` / `Ctrl+Alt+I` hotkey sends the monitor to; [docs/setup.md → input switching](docs/setup.md#switching-the-monitors-input)), an optional `dimBelow` (0–90: software dimming below the monitor's lowest level, one scale per monitor; off while a display is in HDR; docs/setup.md → Dim below minimum), and with
 Home Assistant a `homeAssistant` block naming three `input_number` entities (a fourth, `nightLights`, is optional), an optional `sensor`
 to publish and an optional `set` helper (change it in HA to set the monitor now, even when idle or Automatic is off). HA-wide entities (`autoSwitch`, `sun`, `cover`, `lights`, and `light`: a daylight sensor such as solar panel power, which needs `location`) are all optional.
 `homeAssistant.push` (on unless `false`) makes Home Assistant tell Daylit when one of those entities changes ([docs/setup.md → Push updates](docs/setup.md#push-updates-from-home-assistant); also Settings → Home Assistant → *Instant updates*); leave it on unless the user asks, or their proxy does not pass WebSockets.
@@ -151,7 +151,7 @@ computer right now, or no token stored yet) and which config entry matched which
 - macOS only: `--tv on|off|status` is TV mode for streaming to a 16:9 TV ([docs/setup.md → TV mode](docs/setup.md#tv-mode-for-streaming-macos)).
   It takes over the screens, so run it only when the user asks, never during their stream.
 - The gear menu's *Settings…* window lets the user change the source, location, levels, contrast (DDC
-  monitors) and Home Assistant entities later without editing JSON; it keeps every other key in the file.
+  monitors), dim below minimum and Home Assistant entities later without editing JSON; it keeps every other key in the file.
 - "Open at sign-in" / "Open at login", *Pause on battery* and *Light or dark mode from daylight* are
   in the panel's gear menu; the panel itself only has the monitor sliders, the link (sync) button
   and *Automatic*. A level set by hand keeps its distance from the
