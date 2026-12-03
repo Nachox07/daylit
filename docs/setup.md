@@ -520,6 +520,24 @@ is also always signed with the same Daylit certificate: `codesign -dv Daylit.app
 (today `Authority=Daylit Signing`). Neither replaces Apple notarization or a Windows code signature, which
 Daylit does not have; building from source is the way to trust only what you have read.
 
+## Resolution, sharp text and refresh rate (macOS)
+
+Settings → *Resolution* has, for each external monitor: a slider over the sizes macOS offers for it
+(*Looks like 2560 × 1440*), a *Sharp text* switch (double-density modes, where macOS lists any), and
+the refresh rates that size offers. The slider applies when you let go.
+
+- Every change starts as a trial: it is applied for Daylit only, so macOS puts the old mode back by itself
+  if Daylit quits or crashes. The pane shows *Keep* and *Go Back*; with no answer in 15 seconds the screen
+  goes back on its own (the case of a mode that leaves no picture), also while the menu is open or the slider
+  is held. Going back is for Daylit only, so it never changes the saved setting; *Keep* saves it, and
+  *Undo Last Change* steps back through the kept ones (10 per monitor, until Daylit quits). Only one monitor
+  can wait for *Keep* at a time, because keeping one saves the whole layout. If a monitor drops out during
+  the countdown, the trial goes on; a revert that macOS refuses stays queued and is retried every second and at each screen change until it works, you choose something else on that monitor, or Daylit quits. If the monitor is gone the queued revert is dropped (the change was for Daylit only, so macOS restores it itself). A change is refused when the monitor's current mode is not one macOS lists, because it could not be undone. *Go Back*, not *Keep*, answers Return. Other monitors cannot change meanwhile. Going back and *Undo* only use the exact saved mode, never a near one.
+- Only modes macOS lists are offered. A monitor with no double-density mode shows the switch off: making
+  one needs a virtual screen, which Daylit does not create for a real monitor. Rotation is not offered
+  (macOS has no public API for it). The built-in screen is not listed.
+- Nothing is written to `config.json`; macOS remembers the mode itself.
+
 ## TV mode for streaming (macOS)
 
 For streaming the Mac to a 16:9 TV (for example with Sunshine) when its monitor is not 16:9.
