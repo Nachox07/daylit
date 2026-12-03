@@ -87,7 +87,10 @@ import VirtualDisplay
         let vid = s.displayID
         let up = await waitFor(seconds: 3) { activeDisplays().contains(vid) }
         if let c = cancelStart { return fail(c) }
-        guard up else { return fail("the virtual screen did not come up") }
+        guard up else {
+            let online = onlineDisplays().contains(vid)
+            return fail("the virtual screen did not come up (display \(vid) \(online ? "online but not active: macOS may be asking how to use it" : "not online"))")
+        }
         guard configure(vid) else { return fail("macOS refused to make the virtual screen main") }
         let right = await waitFor(seconds: 3) { CGDisplayIsMain(vid) != 0 && Self.modeIsRight(vid, want) }
         if let c = cancelStart { return fail(c) }
@@ -130,9 +133,18 @@ import VirtualDisplay
     }
 
     /// Display changes: a virtual screen that is gone (macOS removed it) means TV mode is over.
+    /// Only once TV mode is on: while it starts, the screen list changes because of the start itself (the
+    /// new screen appearing, the mirror being set up), and the start checks the screen on its own. A change
+    /// can also list the screen as gone for a moment, so it must still be gone a second later.
     func screensChanged() {
-        guard let vid = displayID else { return }
-        if !activeDisplays().contains(vid) { stop("the virtual screen went away") }
+        guard !starting, let vid = displayID, !activeDisplays().contains(vid) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            MainActor.assumeIsolated {
+                let t = TVMode.shared
+                guard !t.starting, t.displayID == vid, !activeDisplays().contains(vid) else { return }
+                t.stop("the virtual screen went away")
+            }
+        }
     }
 
     /// Ends TV mode when that process exits. A kernel event, no polling. False when it is already gone.
@@ -176,6 +188,15 @@ import VirtualDisplay
         guard let m = CGDisplayCopyDisplayMode(id) else { return "no mode" }
         return "\(m.width)x\(m.height) points, \(m.pixelWidth)x\(m.pixelHeight) pixels, \(Int(m.refreshRate.rounded())) Hz, main: \(CGDisplayIsMain(id) != 0)"
     }
+}
+
+/// Displays macOS knows about, active or not.
+func onlineDisplays() -> [CGDirectDisplayID] {
+    var n: UInt32 = 0
+    guard CGGetOnlineDisplayList(0, nil, &n) == .success, n > 0 else { return [] }
+    var ids = [CGDirectDisplayID](repeating: 0, count: Int(n))
+    guard CGGetOnlineDisplayList(n, &ids, &n) == .success else { return [] }
+    return Array(ids.prefix(Int(n)))
 }
 
 /// Active displays, mirrored ones included.
