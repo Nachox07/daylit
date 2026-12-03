@@ -94,8 +94,16 @@ public enum LayoutProblem: Error, Equatable, Sendable {
 public enum DisplayLayouts {
     public static let maxLayouts = 20
     public static let maxNameLength = 40
-    /// Positions beyond this are damage, not a desktop.
-    static let limit = 1_000_000
+    /// Positions and sizes beyond this are damage, not a desktop. Checked before any arithmetic (abs(Int.min) traps).
+    static let limit = 100_000
+
+    /// Every number in the layout is inside `limit`: positions, and each display's mode size.
+    public static func sane(_ l: DisplayLayout) -> Bool {
+        func ok(_ v: Int) -> Bool { v >= -limit && v <= limit }
+        return l.displays.allSatisfy { d in
+            ok(d.x) && ok(d.y) && [d.mode.width, d.mode.height, d.mode.pixelWidth, d.mode.pixelHeight].allSatisfy { $0 >= 1 && $0 <= limit }
+        }
+    }
 
     public static func describe(_ m: DisplayMode) -> String {
         "\(m.width)x\(m.height)\(m.hiDPI ? " sharp" : "")" + (m.knownRefresh ? " \(DisplayModes.rateText(m.refresh))" : "")
@@ -106,14 +114,13 @@ public enum DisplayLayouts {
     /// The steps that turn what is connected into `layout`, or the reason it cannot be done. Checked in full
     /// before anything is touched: every saved display is connected and every connected one is in the layout
     /// (a display left out could overlap), exactly one non-mirrored display is main at 0,0, mirrors point at a
-    /// non-mirrored display of the layout, every non-mirrored display's exact mode is listed, and no two
+    /// non-mirrored display of the layout, every display's exact mode is listed, and no two
     /// screens overlap. With `current` only what differs becomes a step; with nil every display is set.
     public static func plan(_ layout: DisplayLayout, present: [LiveDisplay], current: DisplayLayout?) -> Result<[LayoutStep], LayoutProblem> {
         let ds = layout.displays
         guard !ds.isEmpty else { return .failure(.empty) }
         let uuids = ds.map(\.uuid)
-        guard Set(uuids).count == uuids.count, !uuids.contains(""),
-              ds.allSatisfy({ abs($0.x) <= limit && abs($0.y) <= limit }) else { return .failure(.unreadable) }
+        guard Set(uuids).count == uuids.count, !uuids.contains(""), sane(layout) else { return .failure(.unreadable) }
         let live = Dictionary(present.map { ($0.uuid, $0) }, uniquingKeysWith: { a, _ in a })
         let missing = ds.filter { live[$0.uuid] == nil }.map(\.name)
         if !missing.isEmpty { return .failure(.missing(missing)) }
@@ -131,9 +138,9 @@ public enum DisplayLayouts {
         }
 
         for d in solo where live[d.uuid]!.rotated != d.rotated { return .failure(.rotationChanged(d.name)) }
-        // Each non-mirrored display's mode, as macOS lists it.
+        // Each display's mode (mirrored ones too), as macOS lists it.
         var picks: [String: DisplayMode] = [:]
-        for d in solo {
+        for d in ds {
             guard let pick = DisplayModes.exact(DisplayModes.usable(live[d.uuid]!.modes), d.mode) else {
                 return .failure(.modeUnavailable(d.name, describe(d.mode)))
             }
@@ -151,8 +158,8 @@ public enum DisplayLayouts {
         var steps: [LayoutStep] = []
         for d in ds {
             let was = current?.display(d.uuid)
-            var setMode = picks[d.uuid]   // a mirrored display keeps its mode
-            if let was, was.mirrorOf == nil, let p = setMode, was.mode.same(as: p) { setMode = nil }
+            var setMode = picks[d.uuid]
+            if let was, let p = setMode, was.mode.same(as: p) { setMode = nil }
             let place = was == nil || was!.mirrorOf != d.mirrorOf || (d.mirrorOf == nil && (was!.x != d.x || was!.y != d.y))
             if setMode != nil || place {
                 steps.append(LayoutStep(uuid: d.uuid, setMode: setMode, place: place, mirrorOf: d.mirrorOf, x: d.x, y: d.y))
@@ -178,22 +185,34 @@ public enum DisplayLayouts {
         return r.indices.first { !seen.contains($0) }.map { r[$0].name }
     }
 
-    /// What can still be put back when the screens changed under a trial (a monitor plugged in or out): the
-    /// steps for displays that are in both `back` and `current` and whose exact mode is still listed. A mirror
-    /// of a display that is gone is left alone. Empty when nothing can be done.
-    public static func partialRollback(_ back: DisplayLayout, present: [LiveDisplay], current: DisplayLayout) -> [LayoutStep] {
+    /// What a rollback could do when the screens changed under a trial (a monitor plugged in or out).
+    public struct Partial: Equatable, Sendable {
+        public let steps: [LayoutStep]
+        /// False while some display is still at a mode that is not its original (the exact mode is not listed
+        /// right now): the rollback must stay pending and be tried again.
+        public let complete: Bool
+    }
+
+    /// What can still be put back: the steps for displays that are in both `back` and `current`. A display
+    /// whose exact mode is not listed is left entirely as it is (never unmirrored or moved with the wrong mode)
+    /// and makes the result incomplete. A mirror of a display that is gone cannot be restored and is skipped.
+    public static func partialRollback(_ back: DisplayLayout, present: [LiveDisplay], current: DisplayLayout) -> Partial {
         let live = Dictionary(present.map { ($0.uuid, $0) }, uniquingKeysWith: { a, _ in a })
         let here = Set(current.displays.map(\.uuid))
         var steps: [LayoutStep] = []
+        var complete = true
         for d in back.displays {
             guard let was = current.display(d.uuid), let l = live[d.uuid] else { continue }
             if let t = d.mirrorOf, !here.contains(t) { continue }   // its target is gone: leave it as it is
-            var setMode: DisplayMode? = nil
-            if d.mirrorOf == nil, let p = DisplayModes.exact(DisplayModes.usable(l.modes), d.mode), was.mirrorOf != nil || !was.mode.same(as: p) { setMode = p }
+            guard let p = DisplayModes.exact(DisplayModes.usable(l.modes), d.mode) else {
+                if !was.mode.same(as: d.mode) || was.mirrorOf != d.mirrorOf { complete = false }
+                continue
+            }
+            let setMode: DisplayMode? = was.mode.same(as: p) ? nil : p
             let place = was.mirrorOf != d.mirrorOf || (d.mirrorOf == nil && (was.x != d.x || was.y != d.y))
             if setMode != nil || place { steps.append(LayoutStep(uuid: d.uuid, setMode: setMode, place: place, mirrorOf: d.mirrorOf, x: d.x, y: d.y)) }
         }
-        return steps
+        return Partial(steps: steps, complete: complete)
     }
 
     /// True when the layout already is the current arrangement: nothing to try, no countdown.
@@ -201,7 +220,8 @@ public enum DisplayLayouts {
         guard layout.displays.count == current.displays.count else { return false }
         for d in layout.displays {
             guard let c = current.display(d.uuid), c.mirrorOf == d.mirrorOf else { return false }
-            if d.mirrorOf == nil && (c.x != d.x || c.y != d.y || c.main != d.main || !c.mode.same(as: d.mode)) { return false }
+            if !c.mode.same(as: d.mode) { return false }
+            if d.mirrorOf == nil && (c.x != d.x || c.y != d.y || c.main != d.main) { return false }
         }
         return true
     }
@@ -238,7 +258,7 @@ public enum DisplayLayouts {
     public static func decode(_ data: Data) -> [DisplayLayout]? {
         guard let f = try? JSONDecoder().decode(File.self, from: data) else { return nil }
         var seen = Set<String>()
-        return Array(f.layouts.filter { !$0.displays.isEmpty && cleanName($0.name) != nil && seen.insert($0.name.lowercased()).inserted }.prefix(maxLayouts))
+        return Array(f.layouts.filter { !$0.displays.isEmpty && sane($0) && cleanName($0.name) != nil && seen.insert($0.name.lowercased()).inserted }.prefix(maxLayouts))
     }
 }
 
@@ -277,8 +297,9 @@ public enum TurnOff {
 /// The displays Daylit turned off, with how each looked so it can come back exactly. Held in memory only: the
 /// change is for this app, so macOS brings them all back by itself when Daylit quits or crashes.
 public struct TurnedOff: Equatable, Sendable {
-    /// How long a turn-off may go unconfirmed (macOS not yet reporting the mirror) before it is forgotten.
-    public static let grace: Double = 3
+    /// How long a turn-off may go unconfirmed (macOS not yet reporting the mirror) before the display, seen
+    /// extended and not mirroring since, is forgotten. Long, so a late mirror still finds its record.
+    public static let grace: Double = 10
 
     public struct Place: Equatable, Sendable {
         public let name: String
@@ -300,7 +321,10 @@ public struct TurnedOff: Equatable, Sendable {
 
     /// Call once macOS accepted the change; `d` and `main` are the displays as they were before it.
     public mutating func turnedOff(_ d: LayoutDisplay, main: LayoutDisplay, now: Double) {
-        places[d.uuid] = Place(name: d.name, x: d.x, y: d.y, mode: d.mode, mainUUID: main.uuid, mainMode: main.mode, since: now)
+        // The main display's mode from before the FIRST turn-off: once one screen is mirrored into it, its
+        // current mode may be a lowered one that the mirror forced.
+        let original = places.values.first { $0.mainUUID == main.uuid }?.mainMode ?? main.mode
+        places[d.uuid] = Place(name: d.name, x: d.x, y: d.y, mode: d.mode, mainUUID: main.uuid, mainMode: original, since: now)
     }
     public mutating func turnedOn(_ uuid: String) { places[uuid] = nil }
 
@@ -320,28 +344,42 @@ public struct TurnedOff: Equatable, Sendable {
         return gone
     }
 
-    /// The steps that bring `uuid` back: its own mode and place, and the main display's mode as it was.
+    public enum TurnOnProblem: Error, Equatable, Sendable {
+        case notOff                    // not turned off by Daylit, not mirrored now, or not connected
+        case modeUnavailable(String)   // name of the screen whose original mode is not listed right now
+
+        public var text: String {
+            switch self {
+            case .notOff: return "That screen is not turned off any more."
+            case .modeUnavailable(let n): return "\(n)'s original resolution is not available right now, so it stays turned off. Try again in a moment."
+            }
+        }
+    }
+
+    /// The steps that bring `uuid` back: its own exact mode and place, and the main display's original mode.
     /// With a position stored it goes there. Without one (the main display changed) it goes at the right of
-    /// the rightmost screen that is there, next to it and never overlapping. Nil when it is not turned off,
-    /// not mirrored now, or not connected.
-    public func turnOnSteps(_ uuid: String, current: DisplayLayout, present: [LiveDisplay]) -> [LayoutStep]? {
-        guard let p = places[uuid], let d = current.display(uuid), d.mirrorOf != nil else { return nil }
+    /// the rightmost screen that is there, next to it and never overlapping. If an original mode is not listed
+    /// right now nothing is done and the record stays, so Turn On can be tried again (never unmirrored at the
+    /// wrong mode).
+    public func turnOnSteps(_ uuid: String, current: DisplayLayout, present: [LiveDisplay]) -> Result<[LayoutStep], TurnOnProblem> {
+        guard let p = places[uuid], let d = current.display(uuid), d.mirrorOf != nil else { return .failure(.notOff) }
         let live = Dictionary(present.map { ($0.uuid, $0) }, uniquingKeysWith: { a, _ in a })
-        guard let own = live[uuid] else { return nil }
+        guard let own = live[uuid] else { return .failure(.notOff) }
         let active = current.displays.filter { $0.mirrorOf == nil }
         var x = 0, y = 0
         if let px = p.x, let py = p.y { x = px; y = py }
         else {
-            guard let right = active.max(by: { $0.x + $0.size().w < $1.x + $1.size().w }) else { return nil }
+            guard let right = active.max(by: { $0.x + $0.size().w < $1.x + $1.size().w }) else { return .failure(.notOff) }
             x = right.x + right.size().w; y = right.y
         }
         var steps: [LayoutStep] = []
-        if let m = active.first(where: { $0.uuid == p.mainUUID }), let l = live[m.uuid],
-           let pick = DisplayModes.exact(DisplayModes.usable(l.modes), p.mainMode), !m.mode.same(as: pick) {
+        if let m = active.first(where: { $0.uuid == p.mainUUID }), let l = live[m.uuid], !m.mode.same(as: p.mainMode) {
+            guard let pick = DisplayModes.exact(DisplayModes.usable(l.modes), p.mainMode) else { return .failure(.modeUnavailable(m.name)) }
             steps.append(LayoutStep(uuid: m.uuid, setMode: pick, place: false, mirrorOf: nil, x: m.x, y: m.y))
         }
-        steps.append(LayoutStep(uuid: uuid, setMode: DisplayModes.exact(DisplayModes.usable(own.modes), p.mode), place: true, mirrorOf: nil, x: x, y: y))
-        return steps
+        guard let mine = DisplayModes.exact(DisplayModes.usable(own.modes), p.mode) else { return .failure(.modeUnavailable(p.name)) }
+        steps.append(LayoutStep(uuid: uuid, setMode: mine, place: true, mirrorOf: nil, x: x, y: y))
+        return .success(steps)
     }
 }
 

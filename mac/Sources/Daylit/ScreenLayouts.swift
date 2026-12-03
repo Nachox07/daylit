@@ -213,12 +213,20 @@ import DaylitCore
     }
 
     /// Keeps the layout: saved for good. The trial is closed first, so a Keep after the deadline is refused
-    /// (the rollback runs) and the time cannot run out during the save. If the save fails it goes back.
+    /// (the rollback runs) and the time cannot run out during the save. Only the arrangement that was tried
+    /// is saved: if the screens changed during the countdown (a move in System Settings, a plug), Keep is
+    /// refused and everything goes back. If the save fails it goes back too.
     func keep() {
         now = ProcessInfo.processInfo.systemUptime
         guard let t = trial.keep(now: now) else { tick(); return }
         if !preview {
-            guard let snap = read(), case .success(let steps) = DisplayLayouts.plan(t.applied, present: snap.live, current: nil),
+            guard let snap = read(), DisplayLayouts.isSame(t.applied, as: snap.layout) else {
+                message = "The screens changed during the countdown, so the layout was not kept; going back."
+                Log.write("layouts: \"\(t.name)\" not kept: the screens changed during the countdown")
+                trial.queueRollback(t.previous)
+                rollBack(); updateTimer(); return
+            }
+            guard case .success(let steps) = DisplayLayouts.plan(t.applied, present: snap.live, current: nil),
                   Self.commit(steps, ids: snap.ids, permanently: true) else {
                 message = "macOS would not save it; going back."
                 trial.queueRollback(t.previous)
@@ -265,9 +273,13 @@ import DaylitCore
     func turnOn(_ uuid: String) {
         guard let p = turnedOff.places[uuid] else { return }
         guard let snap = read() else { message = "Daylit could not read every screen, so nothing changed."; return }
-        guard let steps = turnedOff.turnOnSteps(uuid, current: snap.layout, present: snap.live) else {
-            message = "\(p.name) is not turned off any more."
-            refresh(); return
+        let steps: [LayoutStep]
+        switch turnedOff.turnOnSteps(uuid, current: snap.layout, present: snap.live) {
+        case .success(let s): steps = s
+        case .failure(let problem):
+            message = problem.text   // the record stays when an original mode is missing: Turn On can be tried again
+            if problem == .notOff { refresh() }
+            return
         }
         guard Self.commit(steps, ids: snap.ids, permanently: false) else {
             message = "macOS would not turn \(p.name) back on. Unplugging it or quitting Daylit brings it back."
@@ -300,9 +312,15 @@ import DaylitCore
             trial.restored()
             Log.write("layouts: went back to the arrangement from before")
         case .failure(let p):
-            let steps = DisplayLayouts.partialRollback(back, present: snap.live, current: snap.layout)
+            let partial = DisplayLayouts.partialRollback(back, present: snap.live, current: snap.layout)
+            let steps = partial.steps
             guard steps.isEmpty || Self.commit(steps, ids: snap.ids, permanently: false) else {
                 message = "The screens could not go back by themselves yet; Daylit keeps trying. Or use System Settings → Displays."
+                return
+            }
+            // Never settle while a screen is left at a mode that is not its original: keep trying until it is listed.
+            guard partial.complete else {
+                message = "A screen's original resolution is not available right now, so it could not go back yet; Daylit keeps trying. Or use System Settings → Displays."
                 return
             }
             trial.restored()
