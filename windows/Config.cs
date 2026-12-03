@@ -44,6 +44,8 @@ sealed class MonitorConfig {
     public double? Night { get; set; }
     public double? NightLights { get; set; }  // optional: after sunset with the room lights on (none: night + the lights boost)
     public double? Contrast { get; set; }     // fixed contrast 0–100 over DDC/CI (VCP 0x12), set at start and after a display change
+    public InputConfig[]? Inputs { get; set; }  // VCP 0x60 values and names (InputRule): names for the inputs the monitor lists; the only ones offered when it lists none
+    public int? SwitchTo { get; set; }        // the input the input hotkey sends this monitor to
     public MonitorHa? HomeAssistant { get; set; }
 }
 
@@ -148,6 +150,8 @@ sealed class Config {
         foreach (var m in c.Monitors ?? [])
             if (m?.NightLights is double nlv && !(double.IsFinite(nlv) && nlv >= 0 && nlv <= 100))
                 return $"config.json: monitor \"{m.Match}\" nightLights is 0 to 100";
+        foreach (var m in c.Monitors ?? [])
+            if (m != null && InputRule.Validate(m.Inputs, m.SwitchTo, m.Match) is { } inputProblem) return inputProblem;
         foreach (var (key, id) in ids)
             if (id != null && !IsEntityId(id)) return $"config.json: {key} is not an entity id like light.office";
         if (c.Location is { } l && (l.Latitude is < -90 or > 90 || l.Longitude is < -180 or > 180))

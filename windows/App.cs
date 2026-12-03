@@ -116,11 +116,22 @@ sealed partial class Controller {
         menu.Items.Add("Check for updates…", null, (_, _) => { ShowPanel(); _ = CheckForUpdates(manual: true); });
         menu.Items.Add(new WF.ToolStripSeparator());
         menu.Items.Add("Quit", null, (_, _) => Quit());
-        menu.Opening += (_, _) => token.Visible = Source == Source.HomeAssistant;
+        var inputItems = new List<WF.ToolStripItem>();
+        menu.Opening += (_, _) => {
+            token.Visible = Source == Source.HomeAssistant;
+            foreach (var old in inputItems) menu.Items.Remove(old);
+            inputItems.Clear();
+            int at = 2;   // after Open Daylit and Settings…
+            foreach (var (text, run) in InputActions()) {
+                var item = new WF.ToolStripMenuItem(text, null, (_, _) => run());
+                inputItems.Add(item); menu.Items.Insert(at++, item);
+            }
+            if (inputItems.Count > 0) { var sep = new WF.ToolStripSeparator(); inputItems.Add(sep); menu.Items.Insert(at, sep); }
+        };
         tray = new WF.NotifyIcon { Icon = Theme.SunIcon(), Text = "Daylit", Visible = true, ContextMenuStrip = menu };
         tray.MouseClick += (_, e) => { if (e.Button == WF.MouseButtons.Left) TogglePanel(); };
 
-        keys = new HotkeyWindow(Hotkey, ToggleDark);
+        keys = new HotkeyWindow(Hotkey, ToggleDark, InputHotkey);
         RegisterShortcuts();
 
         timer.Tick += (_, _) => _ = Tick("timer");
@@ -170,6 +181,7 @@ sealed partial class Controller {
             // The old helpers' row must not stand in for the new ones during an outage.
             if (HaCacheRule.Stale(was?.Url, now?.Url, LevelsKey(before), LevelsKey(after))) m.HaLevels = null;
         }
+        UpdateInputKey();
         Log.Write($"config: source {Source}" + (ConfigError != null ? $" — {ConfigError}" : ""));
     }
 
@@ -341,12 +353,51 @@ sealed partial class Controller {
         osd.Flash(m.Label, v, m.D.Gdi);
     }
 
+    /// "Switch to HDMI 1" for each monitor with inputs to offer; with several monitors the monitor's name goes first.
+    public List<(string Text, Action Run)> InputActions() {
+        var shown = Mons.Where(m => m.Inputs.Count > 0).ToList();
+        return shown.SelectMany(m => m.Inputs.Select(c => ((shown.Count > 1 ? $"{m.Label}: " : "") + $"Switch to {c.Name}",
+            (Action)(() => SwitchInput(m, c.Value))))).ToList();
+    }
+
+    /// Sends the monitor to `value` over DDC, only when it is one of its choices. Off the UI thread: DDC is slow.
+    public void SwitchInput(Mon m, int value) {
+        if (m.Inputs.FirstOrDefault(c => c.Value == value) is not { Name: { } name }) return;
+        var gdi = m.D.Gdi; var label = m.Label;
+        _ = Task.Run(() => {
+            bool ok; try { ok = Ddc.SetInput(gdi, value); } catch { ok = false; }
+            Log.Write(ok ? $"input: {label} switched to {name} ({value})" : $"input: {label} did not take {name} ({value})");
+        });
+    }
+
+    /// The input hotkey: the monitor with the active window (else the first with a target) goes to its `switchTo`.
+    void InputHotkey() {
+        int? Target(Mon x) => InputRule.Target(x.Spec?.SwitchTo, x.Inputs);
+        var gdi = Win.ForegroundScreen();
+        var m = Mons.FirstOrDefault(x => x.D.Gdi == gdi && Target(x) != null) ?? Mons.FirstOrDefault(x => Target(x) != null);
+        if (m != null && Target(m) is int v) SwitchInput(m, v);
+    }
+
+    bool inputKeyOn;
+    /// Registers the input hotkey while some monitor has a `switchTo` it may be sent to, and releases it otherwise,
+    /// so it never takes the combination from another app for nothing. `force` after something unregistered it.
+    void UpdateInputKey(bool force = false) {
+        bool want = Mons.Any(x => InputRule.Target(x.Spec?.SwitchTo, x.Inputs) != null);
+        if (want == inputKeyOn && !force) return;
+        inputKeyOn = false;
+        keys.UnregisterInput();
+        if (!want) return;
+        if (keys.RegisterInput(Shortcut.InputKey)) inputKeyOn = true;
+        else Log.Write($"hotkeys: {Shortcut.InputKey} (switch input) is taken by another app");
+    }
+
     void RegisterShortcuts() {
         // Registered apart, so a taken light/dark combination never stops the brightness ones.
         HotkeysOk = keys.Register(Settings.Up, Settings.Down);
         ThemeKeyOk = keys.RegisterTheme(Settings.ThemeKey);
         Log.Write($"hotkeys: {Shortcut.Pair(Settings.Up, Settings.Down)}" + (HotkeysOk ? "" : " are taken by another app"));
         if (!ThemeKeyOk) Log.Write($"hotkeys: {Settings.ThemeKey} (light/dark) is taken by another app");
+        UpdateInputKey(force: true);
     }
 
     /// The dialog tries each choice live; Cancel (or a failed try) puts the saved keys back.
@@ -484,6 +535,8 @@ sealed partial class Controller {
         }).ToList();
         bool changed = next.Count != Mons.Count || next.Where((m, i) => !ReferenceEquals(m, Mons[i])).Any();
         Mons = next;
+        foreach (var m in next) m.EnsureInputs(() => UpdateInputKey());
+        UpdateInputKey();
         foreach (var k in recorder.Pending.Keys.Where(k => !next.Any(m => m.Key == k)).ToList()) recorder.Drop(k);   // an unplugged monitor's change did not hold
         if (changed) {
             Log.Write("monitors: " + (ext.Count == 0 ? "none" : string.Join(", ", ext.Select(d => $"{d.Friendly} [{d.Gdi}{(d.Hdr ? ", HDR" : "")}]"))));

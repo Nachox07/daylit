@@ -122,7 +122,8 @@ import DaylitCore
         corrections = Self.loadCorrections()
         reload()
         if ProcessInfo.processInfo.environment["DAYLIT_NO_KEYS"] != "1" { Keys.shared.start(self) }   // tests: no Accessibility prompt
-        HotKeys.shared.start({ [weak self] up, fine in self?.hotkey(up: up, fine: fine) }, theme: { [weak self] in self?.toggleDark() })
+        HotKeys.shared.start({ [weak self] up, fine in self?.hotkey(up: up, fine: fine) }, theme: { [weak self] in self?.toggleDark() },
+                            input: { [weak self] in self?.inputHotkey() })
         // A cheap check every 5 s; the real work runs every 30 s (120 s on battery) or on an event.
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in Task { @MainActor in self.check() } }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
@@ -210,6 +211,8 @@ import DaylitCore
             var m = Mon(id: s.id, uuid: s.uuid, name: s.name, label: cfg?.label ?? s.name, control: control,
                         day: cfg?.day ?? 70, blindDown: cfg?.blindDown ?? 40, night: cfg?.night ?? 20, ha: cfg?.homeAssistant)
             m.contrast = cfg?.contrast
+            m.inputs = cfg?.inputs ?? []
+            m.switchTo = cfg?.switchTo
             m.nightLights = cfg?.nightLights
             m.haURL = config.homeAssistant?.url
             if control == .ddc { m.level = 50 }   // a starting guess until the monitor reports (or a write sets it)
@@ -254,6 +257,8 @@ import DaylitCore
         lastHALevels = lastHALevels.filter { present.contains($0.key) }
         for k in recorder.pending.keys where !present.contains(k) { recorder.drop(k) }   // an unplugged monitor's change did not hold
         builtIn = config.builtIn == false ? nil : builtInScreen()
+        HotKeys.shared.inputWanted = mons.contains { InputRule.target(switchTo: $0.switchTo, in: inputChoices($0)) != nil }
+        HotKeys.shared.registerInput()
         applyContrast()
         refresh()
     }
@@ -437,6 +442,32 @@ import DaylitCore
     func dragChanged(_ i: Int, _ editing: Bool) {
         guard mons.indices.contains(i) else { return }
         if editing { dragging.insert(mons[i].id) } else { dragging.remove(mons[i].id) }
+    }
+
+    /// The inputs this monitor may be switched to: the ones in config.json (m1ddc has no way to read what the
+    /// monitor itself lists), and none without DDC.
+    func inputChoices(_ m: Mon) -> [InputChoice] {
+        DDC.available ? InputRule.choices(listed: nil, configured: m.inputs) : []
+    }
+
+    /// Sends the monitor to `value` over DDC, only when it is one of its choices. On the serial DDC queue, so it
+    /// never overlaps a brightness write.
+    func switchInput(_ id: CGDirectDisplayID, to value: Int) {
+        guard let m = mons.first(where: { $0.id == id }), inputChoices(m).contains(where: { $0.value == value }) else { return }
+        let uuid = m.uuid, label = m.label
+        let name = inputChoices(m).first { $0.value == value }?.name ?? "input \(value)"
+        ddcQ.async {
+            let ok = DDC.setInput(uuid, value)
+            Log.write(ok ? "input: \(label) switched to \(name) (\(value))" : "input: \(label) did not take \(name) (\(value))")
+        }
+    }
+
+    /// The input hotkey: the monitor with the active window (else the first with a target) goes to its `switchTo`.
+    func inputHotkey() {
+        let focused = Focus.screenID().flatMap { s in mons.first { $0.id == s } }
+        let m = [focused].compactMap { $0 }.first { InputRule.target(switchTo: $0.switchTo, in: inputChoices($0)) != nil }
+            ?? mons.first { InputRule.target(switchTo: $0.switchTo, in: inputChoices($0)) != nil }
+        if let m, let v = InputRule.target(switchTo: m.switchTo, in: inputChoices(m)) { switchInput(m.id, to: v) }
     }
 
     /// Brightness keys: change the monitor that holds the focused window.

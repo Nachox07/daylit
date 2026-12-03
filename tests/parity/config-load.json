@@ -23,6 +23,11 @@
     {"name": "a comment inside a number does not join its digits", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"X\", \"day\": 1/* x */0}]}"}, "out": {"problem": "json", "source": "off"}},
     {"name": "a block comment that never closes does not load", "fn": "parse", "in": {"text": "{\"source\": \"off\"} /* never closed"}, "out": {"problem": "json", "source": "off"}},
     {"name": "a tv block (macOS only) is no problem, whatever it holds", "fn": "parse", "in": {"text": "{\"tv\": {\"width\": 99999, \"dim\": 5, \"hiDPI\": false, \"other\": [1]}}"}, "out": {"problem": "none", "source": "off"}},
-    {"name": "comment marks inside a string are text", "fn": "parse", "in": {"text": "{\"homeAssistant\": {\"url\": \"http://ha.example/*x*/\"}}"}, "out": {"problem": "none", "source": "homeAssistant"}}
+    {"name": "comment marks inside a string are text", "fn": "parse", "in": {"text": "{\"homeAssistant\": {\"url\": \"http://ha.example/*x*/\"}}"}, "out": {"problem": "none", "source": "homeAssistant"}},
+    {"name": "monitor inputs with names and a switchTo are no problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"inputs\": [{\"value\": 17, \"name\": \"Mac\"}, {\"value\": 15}], \"switchTo\": 15}]}"}, "out": {"problem": "none", "source": "off"}},
+    {"name": "an input without a value is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"inputs\": [{\"name\": \"Mac\"}]}]}"}, "out": {"problem": "value", "source": "off"}},
+    {"name": "an input value of zero is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"inputs\": [{\"value\": 0}]}]}"}, "out": {"problem": "value", "source": "off"}},
+    {"name": "an input value above 255 is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"inputs\": [{\"value\": 256}]}]}"}, "out": {"problem": "value", "source": "off"}},
+    {"name": "a switchTo above 255 is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"switchTo\": 300}]}"}, "out": {"problem": "value", "source": "off"}}
   ]
 }

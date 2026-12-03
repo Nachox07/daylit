@@ -139,6 +139,12 @@ enum DDC {
     static func get(_ uuid: String) -> Int? { run(["display", uuid, "get", "luminance"]).flatMap { Int($0) }.flatMap { (0...100).contains($0) ? $0 : nil } }   // a garbled DDC answer (48750) is no reading
     /// True when m1ddc reports success (the monitor acknowledged the write).
     @discardableResult static func set(_ uuid: String, _ v: Int) -> Bool { run(["display", uuid, "set", "luminance", String(v)]) != nil }
+    /// Switches the monitor's input (VCP 0x60). Callers send only values from `InputRule.choices`: m1ddc cannot read
+    /// what a monitor supports, so nothing here may guess one. True when the monitor acknowledged the write.
+    static func setInput(_ uuid: String, _ v: Int) -> Bool {
+        guard InputRule.valid.contains(v) else { return false }
+        return run(["display", uuid, "set", "input", String(v)]) != nil
+    }
     /// Contrast (VCP 0x12), 0–100 scaled to the monitor's reported maximum (100 when it reports none),
     /// as on Windows. True when the monitor acknowledged the write.
     static func setContrast(_ uuid: String, _ v: Int) -> Bool {
@@ -179,6 +185,8 @@ struct Mon: Identifiable {
     let control: Control
     let day, blindDown, night: Double
     let ha: MonitorHA?
+    var inputs: [InputConfig] = []   // config: the inputs to offer (macOS cannot read what the monitor lists)
+    var switchTo: Int? = nil         // config: where the input hotkey sends this monitor
     var contrast: Double? = nil   // config: fixed DDC contrast, written by Daylit.applyContrast
     var nightLights: Double? = nil   // config: the level after sunset with the room lights on (nil: night + the lights boost)
     var contrastSet: Int? = nil   // written since this monitor was (re)detected (ContrastRule)

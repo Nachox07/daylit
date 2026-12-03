@@ -11,7 +11,7 @@ final class ParityTests: XCTestCase {
     static let runners: [String: (String, [String: Any]) throws -> Any] = [
         "update.json": update, "ha-numbers.json": haNumbers, "levels.json": levels, "hold.json": hold,
         "config-load.json": config, "config-edit.json": configEdit, "suggest.json": suggest, "ha-cache.json": haCache, "read-state.json": readState,
-        "write-commit.json": writeCommitCase,
+        "write-commit.json": writeCommitCase, "inputs.json": inputs,
     ]
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -203,6 +203,22 @@ final class ParityTests: XCTestCase {
             let samples = nums(i["at"]).map { Sample(monitor: "m", chosen: 50, auto: 60, s: 1, p: 1, elev: 20, lights: false, levels: [70, 40, 20], at: $0) }
             return Suggest.nextChange(samples: samples, dismissedUntil: nums(i["dismissedUntil"]), now: num(i["now"])).map { $0 as Any } ?? NSNull()
         case "due": return Suggest.due(optNum(i["next"]), now: num(i["now"]))
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
+
+    static func inputs(_ fn: String, _ i: [String: Any]) throws -> Any {
+        func configured() -> [InputConfig] {
+            (i["configured"] as? [[String: Any]] ?? []).map { InputConfig(value: optInt($0["value"]), name: optStr($0["name"])) }
+        }
+        let listed: [Int]? = isNull(i["listed"]) ? nil : (i["listed"] as? [Any] ?? []).map { int($0) }
+        switch fn {
+        case "capabilities": return InputRule.capabilities(str(i["text"])).map { $0 as Any } ?? NSNull()
+        case "choices":
+            return InputRule.choices(listed: listed, configured: configured()).map { ["value": $0.value, "name": $0.name] as [String: Any] }
+        case "target":
+            let c = InputRule.choices(listed: listed, configured: configured())
+            return InputRule.target(switchTo: optInt(i["switchTo"]), in: c).map { $0 as Any } ?? NSNull()
         default: throw UnknownFunction(fn: fn)
         }
     }

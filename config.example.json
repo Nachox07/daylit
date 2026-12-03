@@ -20,6 +20,8 @@
       "control": "ddc",
       "day": 70, "blindDown": 40, "night": 20,
       "contrast": 60,
+      "inputs": [ { "value": 15, "name": "Work PC" }, { "value": 17, "name": "Mac" } ],
+      "switchTo": 15,
       "homeAssistant": {
         "sensor": "sensor.daylit_left_monitor",
         "day": "input_number.daylit_left_day",

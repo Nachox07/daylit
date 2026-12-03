@@ -80,6 +80,7 @@ struct Panel: View {
             Button("Settings…") { SettingsWindow.show(m) }
             if m.tvOn { Button("Turn Off TV Mode") { TVMode.shared.stop("turned off from the menu") } }
             else { Button("Turn On TV Mode") { TVMode.shared.turnOnFromMenu() } }
+            inputItems
             Divider()
             Button(m.dark ? "Switch to Light Mode" : "Switch to Dark Mode") { m.toggleDark() }
             Toggle("Light or Dark Mode from Daylight", isOn: Binding(get: { m.lookOn }, set: { m.setLook($0) }))
@@ -99,6 +100,19 @@ struct Panel: View {
         } label: { Image(systemName: "gearshape") }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .help("Settings").accessibilityLabel("Settings")
+    }
+
+    /// "Switch to HDMI 1", for each monitor with inputs to offer; with several monitors the monitor's name goes first.
+    @ViewBuilder var inputItems: some View {
+        let shown = m.mons.filter { !m.inputChoices($0).isEmpty }
+        if !shown.isEmpty {
+            Divider()
+            ForEach(shown) { mon in
+                ForEach(m.inputChoices(mon), id: \.value) { c in
+                    Button((shown.count > 1 ? "\(mon.label): " : "") + "Switch to \(c.name)") { m.switchInput(mon.id, to: c.value) }
+                }
+            }
+        }
     }
 
     /// The monitor cards; linked ones get an accent border.

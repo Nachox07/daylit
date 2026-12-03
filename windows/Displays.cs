@@ -94,6 +94,8 @@ static class Ddc {
     [DllImport("dxva2")] static extern bool DestroyPhysicalMonitors(uint n, Physical[] a);
     [DllImport("dxva2")] static extern bool GetVCPFeatureAndVCPFeatureReply(IntPtr h, byte code, IntPtr type, out uint cur, out uint max);
     [DllImport("dxva2")] static extern bool SetVCPFeature(IntPtr h, byte code, uint v);
+    [DllImport("dxva2")] static extern bool GetCapabilitiesStringLength(IntPtr h, out uint len);
+    [DllImport("dxva2")] static extern bool CapabilitiesRequestAndCapabilitiesReply(IntPtr h, [Out] byte[] buf, uint len);
     static readonly object gate = new();
 
     public static string? DeviceOf(IntPtr hMon) {
@@ -117,7 +119,19 @@ static class Ddc {
         uint m = GetVCPFeatureAndVCPFeatureReply(h, code, IntPtr.Zero, out _, out uint max) && max > 0 ? max : 100;
         return SetVCPFeature(h, code, (uint)Math.Round(v * m / 100.0));
     }, false);
-    public const byte Brightness = 0x10, Contrast = 0x12;
+    public const byte Brightness = 0x10, Contrast = 0x12, Input = 0x60;
+
+    /// The monitor's MCCS capabilities string, or null when it does not answer. Slow (often seconds), and it holds the
+    /// same lock as every other DDC call, so it runs on a background thread and only once in a while.
+    public static string? CapabilitiesString(string gdi) => With<string?>(gdi, h => {
+        if (!GetCapabilitiesStringLength(h, out uint len) || len == 0 || len > 16384) return null;
+        var buf = new byte[len];
+        return CapabilitiesRequestAndCapabilitiesReply(h, buf, len) ? System.Text.Encoding.ASCII.GetString(buf).TrimEnd('\0') : null;
+    }, null);
+
+    /// Switches the monitor's input (VCP 0x60). Callers send only values from `InputRule.Choices`: nothing here may
+    /// guess one. True when the monitor acknowledged the write.
+    public static bool SetInput(string gdi, int v) => InputRule.Valid(v) && With(gdi, h => SetVCPFeature(h, Input, (uint)v), false);
 }
 
 /// A detected external monitor plus its settings from config.json (if any entry matches).
@@ -150,6 +164,29 @@ sealed class Mon {
     public string Key => D.Key;
     public string Label => !string.IsNullOrWhiteSpace(Spec?.Label) ? Spec!.Label! : D.Friendly != "" ? D.Friendly : D.Gdi.Replace(@"\\.\", "");
     public bool On => Cur != null;
+
+    // Inputs (VCP 0x60): what the monitor lists in its capabilities string, read in the background. Until a read has
+    // finished nothing is offered, so no value is ever sent that the monitor was not seen to list.
+    List<int>? listedInputs; bool inputsRead, inputsBusy; DateTime inputsAt;
+    /// The inputs to offer and send (InputRule): the monitor's own list, named from config; its config entries only when it can't be read.
+    public List<InputChoice> Inputs => inputsRead ? InputRule.Choices(listedInputs, Spec?.Inputs) : [];
+    /// Reads the capabilities once (again after 30 minutes when the monitor never answered), then calls `done` on the UI thread.
+    public void EnsureInputs(Action done) {
+        if (inputsBusy || (inputsRead && (listedInputs != null || (DateTime.UtcNow - inputsAt).TotalMinutes < 30))) return;
+        inputsBusy = true;
+        var gdi = D.Gdi; var ui = SynchronizationContext.Current;
+        Task.Run(() => {
+            List<int>? listed = null;
+            try { if (Ddc.CapabilitiesString(gdi) is { } text) listed = InputRule.Capabilities(text); } catch { }
+            void Finish(object? _) {
+                listedInputs = listed; inputsRead = true; inputsBusy = false; inputsAt = DateTime.UtcNow;
+                Log.Write(listed == null ? $"display: {Label} did not report its inputs; only inputs from config are offered"
+                                         : $"display: {Label} lists inputs " + (listed.Count == 0 ? "none" : string.Join(", ", listed)));
+                done();
+            }
+            if (ui != null) ui.Post(Finish, null); else Finish(null);
+        });
+    }
     public double[]? HaLevels;                 // Home Assistant's last raw row [day, blindDown, night, nightLights] (-1: none), merged with the local levels each tick in the sun fallback
     public double Day => Spec?.Day ?? Config.DefaultDay;
     public double BlindDown => Spec?.BlindDown ?? Config.DefaultBlindDown;

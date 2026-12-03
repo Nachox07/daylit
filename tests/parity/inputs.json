@@ -1,0 +1,37 @@
+{
+  "about": "Switching a monitor's input (InputRule / Input.cs): reading VCP 0x60 from a capabilities string (null: unreadable), which inputs may be offered and sent, and what the hotkey may send. `listed` null means the monitor's list is unknown (macOS: m1ddc cannot read it).",
+  "cases": [
+    {"name": "the inputs of a typical capabilities string in the monitor's order", "fn": "capabilities", "in": {"text": "(prot(monitor)type(LCD)model(AW3821DW)cmds(01 02 03)vcp(02 04 10 12 14(05 08 0B) 60(11 0F 12) DC DF)mccs_ver(2.2))"}, "out": [17, 15, 18]},
+    {"name": "hex digits in lower case are read", "fn": "capabilities", "in": {"text": "(vcp(60(0f 1b)))"}, "out": [15, 27]},
+    {"name": "a value listed twice counts once", "fn": "capabilities", "in": {"text": "(vcp(60(11 11 12)))"}, "out": [17, 18]},
+    {"name": "values nested inside another feature are not inputs", "fn": "capabilities", "in": {"text": "(vcp(14(60 05) 60(11)))"}, "out": [17]},
+    {"name": "a feature whose name only ends in 60 is not the input control", "fn": "capabilities", "in": {"text": "(vcp(E60(11) 10))"}, "out": []},
+    {"name": "no input feature means nothing may be sent", "fn": "capabilities", "in": {"text": "(prot(monitor)vcp(10 12 14(05 08)))"}, "out": []},
+    {"name": "no vcp group means nothing may be sent", "fn": "capabilities", "in": {"text": "(prot(monitor)type(LCD))"}, "out": []},
+    {"name": "the vcp name ignores case", "fn": "capabilities", "in": {"text": "(VCP(60(11)))"}, "out": [17]},
+    {"name": "a trailing NUL and spaces are ignored", "fn": "capabilities", "in": {"text": "  (vcp(60(11 12)))\u0000 "}, "out": [17, 18]},
+    {"name": "zero and three-digit values are not inputs", "fn": "capabilities", "in": {"text": "(vcp(60(00 11 011 1FF)))"}, "out": [17]},
+    {"name": "a cut-off string is unreadable", "fn": "capabilities", "in": {"text": "(prot(monitor)vcp(10 12 60(11 12"}, "out": null},
+    {"name": "an extra closing bracket is unreadable", "fn": "capabilities", "in": {"text": "(vcp(60(11))))"}, "out": null},
+    {"name": "an empty string is unreadable", "fn": "capabilities", "in": {"text": ""}, "out": null},
+    {"name": "text without brackets is unreadable", "fn": "capabilities", "in": {"text": "vcp 60 11"}, "out": null},
+
+    {"name": "the monitor's list gives the choices with standard names", "fn": "choices", "in": {"listed": [17, 15], "configured": []}, "out": [{"value": 17, "name": "HDMI 1"}, {"value": 15, "name": "DisplayPort 1"}]},
+    {"name": "a configured name replaces the standard one", "fn": "choices", "in": {"listed": [17, 15], "configured": [{"value": 17, "name": "Work PC"}]}, "out": [{"value": 17, "name": "Work PC"}, {"value": 15, "name": "DisplayPort 1"}]},
+    {"name": "a configured input the monitor does not list is dropped", "fn": "choices", "in": {"listed": [17], "configured": [{"value": 18, "name": "Ghost"}]}, "out": [{"value": 17, "name": "HDMI 1"}]},
+    {"name": "a monitor that lists no inputs offers none even when config has some", "fn": "choices", "in": {"listed": [], "configured": [{"value": 17, "name": "Mac"}]}, "out": []},
+    {"name": "an unknown value is called Input and its number", "fn": "choices", "in": {"listed": [144], "configured": []}, "out": [{"value": 144, "name": "Input 144"}]},
+    {"name": "USB-C has its usual name", "fn": "choices", "in": {"listed": [27], "configured": []}, "out": [{"value": 27, "name": "USB-C"}]},
+    {"name": "without a list only the configured inputs are offered", "fn": "choices", "in": {"listed": null, "configured": [{"value": 17, "name": "Mac"}, {"value": 15}]}, "out": [{"value": 17, "name": "Mac"}, {"value": 15, "name": "DisplayPort 1"}]},
+    {"name": "without a list and without config nothing is offered", "fn": "choices", "in": {"listed": null, "configured": []}, "out": []},
+    {"name": "a blank configured name keeps the standard one", "fn": "choices", "in": {"listed": [18], "configured": [{"value": 18, "name": "   "}]}, "out": [{"value": 18, "name": "HDMI 2"}]},
+    {"name": "the first configured name for a value wins", "fn": "choices", "in": {"listed": null, "configured": [{"value": 17, "name": "First"}, {"value": 17, "name": "Second"}]}, "out": [{"value": 17, "name": "First"}]},
+    {"name": "a configured value listed twice is offered once", "fn": "choices", "in": {"listed": null, "configured": [{"value": 17}, {"value": 17}]}, "out": [{"value": 17, "name": "HDMI 1"}]},
+
+    {"name": "the hotkey sends a listed input", "fn": "target", "in": {"switchTo": 17, "listed": [15, 17], "configured": []}, "out": 17},
+    {"name": "the hotkey sends nothing for an input the monitor does not list", "fn": "target", "in": {"switchTo": 18, "listed": [15, 17], "configured": []}, "out": null},
+    {"name": "the hotkey sends nothing when no input is set", "fn": "target", "in": {"switchTo": null, "listed": [15, 17], "configured": []}, "out": null},
+    {"name": "without a list the hotkey sends only a configured input", "fn": "target", "in": {"switchTo": 17, "listed": null, "configured": [{"value": 17}]}, "out": 17},
+    {"name": "without a list the hotkey refuses an input that is not in config", "fn": "target", "in": {"switchTo": 17, "listed": null, "configured": []}, "out": null}
+  ]
+}
