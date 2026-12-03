@@ -135,6 +135,9 @@ struct MonitorDraft: Identifiable {
     var contrastLoaded = ""        // what the box showed on load: unchanged text keeps the file's value, decimals included
     var nightLights = ""           // "Lights on": empty = not set (night + the room-lights boost)
     var nightLightsLoaded = ""
+    let dimApplies: Bool           // the monitor has a brightness control: "Dim below minimum" is shown
+    var dimBelow = ""              // empty = not set (off)
+    var dimBelowLoaded = ""
     var colorNames: [String] = []  // display profiles to pick from; empty: no pickers, and the file's color keys are kept
     var colorProfile: String? = nil, colorProfileDark: String? = nil   // nil = leave the profile alone
     var colorByAppearance = false  // one profile for light mode and one for dark
@@ -294,6 +297,16 @@ struct SettingsView: View {
                         } label: { Row("Contrast", "circle.lefthalf.filled") }
                     }
                     if !d.colorNames.isEmpty { colorRows($d) }
+                    if d.dimApplies {
+                        LabeledContent {
+                            HStack(spacing: 6) {
+                                TextField("Dim below minimum", text: $d.dimBelow, prompt: Text("Off"))
+                                    .labelsHidden().multilineTextAlignment(.trailing).frame(width: 64)
+                                    .help(Self.dimBelowHelp)
+                                Text("%").foregroundStyle(.secondary).frame(width: 16, alignment: .leading)
+                            }
+                        } label: { Row("Dim below minimum", "light.min") }
+                    }
                     if let now = rightNow(d) {
                         LabeledContent("Right now") {
                             Text("\(now)%").font(.title3.weight(.semibold)).monospacedDigit()
@@ -639,6 +652,8 @@ struct SettingsView: View {
     }
     static let nightLightsHelp = "After sunset with the room lights on. Empty keeps Night plus the room-lights boost."
 
+    static let dimBelowHelp = "How far the picture may go darker than the monitor's own lowest level, 0 to 90. 60 lets it fall to 40% of that light. Empty is off."
+
     func caption(_ d: MonitorDraft) -> String {
         var s = coords == nil ? "Set a location to see the level right now."
             : previewLive == nil ? "Right now is a preview with the blind open; nothing changes until you save."
@@ -648,6 +663,7 @@ struct SettingsView: View {
         if d.contrastApplies { s += " Contrast is set when the monitor is detected; empty leaves it to the monitor." }
         if d.colorShared { s += " Another monitor with the same name uses the same entry in config.json, so color choices are saved for the first one only." }
         if !d.colorNames.isEmpty { s += " A color profile is set when you save and at each switch between light and dark mode; one you pick yourself stays until the next switch." }
+        if d.dimApplies { s += " With Dim below minimum on, the levels above are positions on one scale that continues below the monitor's lowest level; it is off while the display is in HDR." }
         return s
     }
 
@@ -682,6 +698,8 @@ struct SettingsView: View {
                                 contrastLoaded: cfg?.contrast.map { Self.fmt($0) } ?? "",
                                 nightLights: cfg?.nightLights.map { Self.fmt($0) } ?? "",
                                 nightLightsLoaded: cfg?.nightLights.map { Self.fmt($0) } ?? "",
+                                dimApplies: mon.control != .none, dimBelow: cfg?.dimBelow.map { Self.fmt($0) } ?? "",
+                                dimBelowLoaded: cfg?.dimBelow.map { Self.fmt($0) } ?? "",
                                 colorNames: shared ? [] : ColorProfiles.fixedNames ?? [], colorProfile: cfg?.colorProfile, colorProfileDark: cfg?.colorProfileDark,
                                 colorByAppearance: cfg?.colorByAppearance ?? false, colorShared: shared, colorPreset: cfg?.colorPreset, colorPresetDark: cfg?.colorPresetDark)
         }
@@ -724,6 +742,11 @@ struct SettingsView: View {
                 let (ok, v, keep) = ContrastRule.parseField(d.contrast, unchangedFrom: d.contrastLoaded)
                 if !ok { error = "Contrast for \(d.label) is 0 to 100, or empty to leave it unset."; return nil }
                 me.contrastEditable = !keep; me.contrast = v
+            }
+            if d.dimApplies {
+                let (ok, v, keep) = DimBelow.parseField(d.dimBelow, unchangedFrom: d.dimBelowLoaded)
+                if !ok { error = "Dim below minimum for \(d.label) is 0 to \(Int(DimBelow.maxDim)), or empty for off."; return nil }
+                me.dimBelowEditable = !keep; me.dimBelow = v
             }
             if showsNightLights {
                 // The same rule as contrast: 0 to 100, or empty for none.

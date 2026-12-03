@@ -718,6 +718,62 @@ static class ColorRule {
         && header.AsSpan(16, 4).SequenceEqual("RGB "u8);
 }
 
+/// Dimming below the monitor's own lowest level (config `dimBelow`, 0–90, default 0 = off). One scale per
+/// monitor, 0–100 as the slider and the automatic levels already use it, that continues below hardware 0:
+/// the scale covers `dimBelow` extra points of software dimming, then the 100 points of hardware level.
+///   extended level L = -dimBelow + scale * (100 + dimBelow) / 100       (L runs from -dimBelow to 100)
+///   hardware level   = max(0, L), rounded;   picture factor = 1 + min(0, L) / 100  (1 = untouched)
+/// So dimBelow 60 lets the picture fall to 40 % of the light the monitor has at hardware 0. The factor is only
+/// below 1 while the hardware sits at 0. With dimBelow 0 the scale is the hardware level, as before.
+/// Whole levels survive the round trip scale → hardware/factor → scale: a scale step is at least one hardware step.
+public static class DimBelow {
+    /// The largest `dimBelow`: the picture is never dimmed to black.
+    public const double MaxDim = 90;
+    /// The configured value as used: unset, not a number or below 0 is off; above the maximum is the maximum.
+    public static double Effective(double? configured) =>
+        configured is double c && double.IsFinite(c) && c > 0 ? Math.Min(c, MaxDim) : 0;
+    static double Round4(double x) => Math.Round(x * 10000, MidpointRounding.AwayFromZero) / 10000;
+    /// The Settings window's box: empty = not set (null), else a whole number 0–90 (a decimal comma is fine, halves
+    /// round up). `ok` is false for anything else. Text equal to what the window loaded (`original`) means "not
+    /// edited": the file keeps its value (`keep`).
+    public static (bool ok, int? value, bool keep) ParseField(string text, string original) {
+        if (text == original) return (true, null, true);
+        var (ok, value) = ParseField(text);
+        return (ok, value, false);
+    }
+    public static (bool ok, int? value) ParseField(string text) {
+        var t = text.Trim().Replace(',', '.');
+        if (t == "") return (true, null);
+        if (!double.TryParse(t, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v)
+            || !double.IsFinite(v) || v < 0 || v > MaxDim) return (false, null);
+        return (true, (int)Math.Round(v, MidpointRounding.AwayFromZero));
+    }
+    /// What to set for a scale position: the hardware level and the factor to multiply the picture by.
+    public static (int hardware, double factor) Split(double scale, double dimBelow) {
+        double d = Effective(dimBelow);
+        double s = double.IsFinite(scale) ? Math.Clamp(scale, 0, 100) : 0;
+        if (d == 0) return ((int)Math.Round(s, MidpointRounding.AwayFromZero), 1);
+        double l = -d + s * (100 + d) / 100;
+        if (l >= 0) return ((int)Math.Round(l, MidpointRounding.AwayFromZero), 1);
+        return (0, Round4(1 + l / 100));
+    }
+    /// The scale position for what the monitor shows: its hardware level and the factor in force (1 = none).
+    /// A hardware level above 0 ignores the factor.
+    public static int Scale(int hardware, double factor, double dimBelow) {
+        double d = Effective(dimBelow);
+        if (d == 0) return Math.Clamp(hardware, 0, 100);
+        double l = hardware > 0 ? hardware : double.IsFinite(factor) ? Math.Min(0, 100 * Math.Min(1, factor) - 100) : 0;
+        double s = (l + d) * 100 / (100 + d);
+        return (int)Math.Round(Math.Clamp(s, 0, 100), MidpointRounding.AwayFromZero);
+    }
+    /// Windows refuses a ramp that darkens the picture by much more than half (unless the GdiIcmGammaRange policy
+    /// is set): the next `dimBelow` to try after a refused write. Above 50 → 50, then 5 less each time, down to 0 (off).
+    public static double NextAfterRefusal(double dimBelow) {
+        double d = Effective(dimBelow);
+        return d > 50 ? 50 : Math.Max(0, d - 5);
+    }
+}
+
 static class Layout {
     /// Label centres for lines drawn at `ys` (top = 0), moved apart so labels `gap` tall never overlap
     /// and stay inside 0…height. The upper label stays on its line when it can; the lower one moves down.

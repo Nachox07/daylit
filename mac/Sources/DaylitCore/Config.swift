@@ -46,6 +46,7 @@ public struct MonitorConfig: Decodable {
     public var colorPreset: Int?        // DDC color preset (VCP 0x14) value; Windows only, ignored on macOS (m1ddc cannot write it)
     public var colorPresetDark: Int?    // the same in dark mode, with colorByAppearance
     public var colorByAppearance: Bool? // true: colorProfile / colorPreset are for light mode and the *Dark ones for dark mode
+    public var dimBelow: Double?        // 0–90: how far software dimming may go below hardware 0 (DimBelow); missing or 0 = off
     public var homeAssistant: MonitorHA?
 }
 
@@ -152,6 +153,9 @@ public struct Config: Decodable {
             }
             for (key, v) in [("colorPreset", m.colorPreset), ("colorPresetDark", m.colorPresetDark)] {
                 if let v, !ColorRule.validPreset(v) { return "config.json: monitor \"\(m.match)\" \(key) is a whole number 0 to 255" }
+            }
+            if let v = m.dimBelow, !(v.isFinite && (0...DimBelow.maxDim).contains(v)) {
+                return "config.json: monitor \"\(m.match)\" dimBelow is 0 to \(Int(DimBelow.maxDim))"
             }
         }
         for (key, v) in ids { if let v, !Self.isEntityId(v) { return "config.json: \(key) is not an entity id like light.office" } }

@@ -26,6 +26,9 @@
     {"name": "comment marks inside a string are text", "fn": "parse", "in": {"text": "{\"homeAssistant\": {\"url\": \"http://ha.example/*x*/\"}}"}, "out": {"problem": "none", "source": "homeAssistant"}},
     {"name": "color choices on a monitor load", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"A\", \"colorProfile\": \"sRGB\", \"colorPreset\": 5, \"colorProfileDark\": \"P3\", \"colorPresetDark\": 8, \"colorByAppearance\": true}]}"}, "out": {"problem": "none", "source": "off"}},
     {"name": "a color preset above 255 is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"A\", \"colorPreset\": 256}]}"}, "out": {"problem": "value", "source": "off"}},
-    {"name": "a negative dark color preset is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"A\", \"colorPresetDark\": -1}]}"}, "out": {"problem": "value", "source": "off"}}
+    {"name": "a negative dark color preset is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"A\", \"colorPresetDark\": -1}]}"}, "out": {"problem": "value", "source": "off"}},
+    {"name": "dimBelow in range loads", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"dimBelow\": 60}]}"}, "out": {"problem": "none", "source": "off"}},
+    {"name": "dimBelow above 90 is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"dimBelow\": 95}]}"}, "out": {"problem": "value", "source": "off"}},
+    {"name": "a negative dimBelow is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"dimBelow\": -1}]}"}, "out": {"problem": "value", "source": "off"}}
   ]
 }

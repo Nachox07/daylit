@@ -49,6 +49,7 @@ sealed class MonitorConfig {
     public int? ColorPreset { get; set; }          // DDC color preset (VCP 0x14) value, one of those the monitor lists
     public int? ColorPresetDark { get; set; }      // the same in dark mode, with ColorByAppearance
     public bool? ColorByAppearance { get; set; }   // true: colorProfile / colorPreset are for light mode and the *Dark ones for dark mode
+    public double? DimBelow { get; set; }     // 0–90: how far software dimming may go below hardware 0 (Rules.cs DimBelow); missing or 0 = off
     public MonitorHa? HomeAssistant { get; set; }
 }
 
@@ -156,6 +157,9 @@ sealed class Config {
         foreach (var m in c.Monitors ?? [])
             foreach (var (key, pv) in new[] { ("colorPreset", m?.ColorPreset), ("colorPresetDark", m?.ColorPresetDark) })
                 if (pv is int pr && !ColorRule.ValidPreset(pr)) return $"config.json: monitor \"{m!.Match}\" {key} is a whole number 0 to 255";
+        foreach (var m in c.Monitors ?? [])
+            if (m?.DimBelow is double dbv && !(double.IsFinite(dbv) && dbv >= 0 && dbv <= Daylit.DimBelow.MaxDim))
+                return $"config.json: monitor \"{m.Match}\" dimBelow is 0 to {(int)Daylit.DimBelow.MaxDim}";
         foreach (var (key, id) in ids)
             if (id != null && !IsEntityId(id)) return $"config.json: {key} is not an entity id like light.office";
         if (c.Location is { } l && (l.Latitude is < -90 or > 90 || l.Longitude is < -180 or > 180))
@@ -207,9 +211,11 @@ sealed record SettingsEdit(string Source, double? Latitude, double? Longitude, I
     /// `ContrastEditable`: the window shows a contrast box for it (DDC only); otherwise `contrast` in the file is kept.
     /// `Contrast` null = not set: the key is removed. `NightLightsEditable`: the window shows the Lights on box;
     /// otherwise `nightLights` in the file is kept. `NightLights` null = not set: the key is removed.
+    /// `DimBelowEditable`: the window shows the Dim below minimum box; otherwise `dimBelow` in the file is kept.
     public sealed record Monitor(string Name, string SuggestedMatch, string Label, int Day, int BlindDown, int Night,
                                  int? Contrast = null, bool ContrastEditable = false,
-                                 int? NightLights = null, bool NightLightsEditable = false) {
+                                 int? NightLights = null, bool NightLightsEditable = false,
+                                 int? DimBelow = null, bool DimBelowEditable = false) {
         /// `ColorEditable`: the window shows the color pickers for it; otherwise the `color*` keys in the file are kept.
         /// A null choice is not set: the key is removed. `ColorByAppearance` false removes its key (off is the default).
         public bool ColorEditable { get; init; }
@@ -313,6 +319,9 @@ static class ConfigPatch {
                 SetOrRemove(entry, "colorPreset", m.ColorPreset is int cp ? (int?)Math.Clamp(cp, 0, 255) : null);
                 SetOrRemove(entry, "colorPresetDark", m.ColorPresetDark is int cd ? (int?)Math.Clamp(cd, 0, 255) : null);
                 if (m.ColorByAppearance) entry["colorByAppearance"] = true; else entry.Remove("colorByAppearance");
+            }
+            if (m.DimBelowEditable) {
+                if (m.DimBelow is int db) entry["dimBelow"] = Math.Clamp(db, 0, (int)Daylit.DimBelow.MaxDim); else entry.Remove("dimBelow");
             }
         }
         if (list.Count > 0) root["monitors"] = list;

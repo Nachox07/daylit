@@ -71,6 +71,9 @@ public struct SettingsEdit: Equatable {
         public var colorProfile: String? = nil, colorProfileDark: String? = nil   // nil = not set: the key is removed
         public var colorPreset: Int? = nil, colorPresetDark: Int? = nil
         public var colorByAppearance = false   // false removes the key (off is the default)
+        /// The window shows the "Dim below minimum" box for this monitor. When false, `dimBelow` in the file is kept as it is.
+        public var dimBelowEditable = false
+        public var dimBelow: Int? = nil       // nil = not set: the key is removed
         public init(name: String, suggestedMatch: String, label: String, day: Int, blindDown: Int, night: Int) {
             self.name = name; self.suggestedMatch = suggestedMatch; self.label = label
             self.day = day; self.blindDown = blindDown; self.night = night
@@ -158,6 +161,9 @@ public enum ConfigPatch {
                 entry["colorPreset"] = m.colorPreset.map { min(255, max(0, $0)) }
                 entry["colorPresetDark"] = m.colorPresetDark.map { min(255, max(0, $0)) }
                 entry["colorByAppearance"] = m.colorByAppearance ? true : nil   // off is the default
+            }
+            if m.dimBelowEditable {
+                if let v = m.dimBelow { entry["dimBelow"] = min(Int(DimBelow.maxDim), max(0, v)) } else { entry["dimBelow"] = nil }
             }
             // A new entry is claimed too: a second monitor of the same model keeps the first one's levels (as on Windows).
             if let i { list[i] = entry } else { list.append(entry); claimed.insert(list.count - 1) }

@@ -25,6 +25,7 @@
       "colorPreset": 5,
       "colorPresetDark": 8,
       "colorByAppearance": true,
+      "dimBelow": 50,
       "homeAssistant": {
         "sensor": "sensor.daylit_left_monitor",
         "day": "input_number.daylit_left_day",
