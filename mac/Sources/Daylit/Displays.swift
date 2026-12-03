@@ -233,6 +233,7 @@ struct Mon: Identifiable {
     var contrastSet: Int? = nil   // written since this monitor was (re)detected (ContrastRule)
     var colorProfile: String? = nil, colorProfileDark: String? = nil   // config: the color profile choice (ColorRule)
     var colorByAppearance = false                                      // config: the choice follows light / dark mode
+    var colorRestoreFailed = false   // putting the profile back was refused: not tried again until the next redetect
     var colorMissing = 0   // passes that did not find the profile yet (ColorSync may still be filling its list)
     var colorFailed: ColorRule.Seen? = nil   // the settlement a refused write was for: not retried until the next redetect
     var level: Double = 0

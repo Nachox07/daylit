@@ -20,14 +20,6 @@ static class ColorProfiles {
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
     }
-    /// ENUMTYPEW: which profiles to list (here: those associated with one device).
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    struct EnumType {
-        public uint Size, Version, Fields;
-        public string? DeviceName;
-        public uint MediaType, Dithering, Resolution0, Resolution1, CmmType, Class, DataColorSpace, ConnectionSpace, Signature,
-                    Platform, ProfileFlags, Manufacturer, Model, Attributes, RenderingIntent, Creator, DeviceClass;
-    }
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern bool EnumDisplayDevicesW(string? device, uint index, ref DisplayDevice dd, uint flags);
     [DllImport("mscms", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool GetColorDirectoryW(string? machine, StringBuilder buffer, ref uint bytes);
     [DllImport("mscms", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool InstallColorProfileW(string? machine, string profile);
@@ -87,8 +79,11 @@ static class ColorProfiles {
     /// The profile the monitor uses now for this user (file name); null when it cannot be read.
     public static string? Current(Display d) => DeviceKey(d) is string key ? CurrentOf(key) : null;
 
+    /// The default profile of the device: the user's own while per-user profiles are on for it, else the system's (what
+    /// every program sees then).
     static string? CurrentOf(string key) {
-        foreach (int scope in new[] { ScopeUser, ScopeSystem }) {
+        bool perUser = WcsGetUsePerUserProfiles(key, ClassMonitor, out bool on) && on;
+        foreach (int scope in perUser ? new[] { ScopeUser, ScopeSystem } : new[] { ScopeSystem }) {
             if (!WcsGetDefaultColorProfileSize(scope, key, TypeIcc, SubNone, 0, out uint bytes) || bytes <= 2) continue;
             var sb = new StringBuilder((int)bytes / 2 + 1);
             if (WcsGetDefaultColorProfile(scope, key, TypeIcc, SubNone, 0, bytes, sb) && sb.Length > 0) return Path.GetFileName(sb.ToString());
@@ -107,13 +102,11 @@ static class ColorProfiles {
         return Encoding.Unicode.GetString(buf).Split('\0', StringSplitOptions.RemoveEmptyEntries).Select(Path.GetFileName).Select(n => n!).ToList();
     }
 
-    /// What Daylit changed for a monitor, so that a failed change and a cleared choice put back only that.
-    sealed class Undo {
-        public bool PerUserWas;                      // use-per-user-profiles before Daylit first turned it on
-        public string? DefaultWas;                   // the default profile before Daylit first set one
-        public readonly HashSet<string> Added = new(StringComparer.OrdinalIgnoreCase);   // associations Daylit made
-    }
-    static readonly Dictionary<string, Undo> undo = new();
+    // What Daylit changed, by monitor device path, kept on disk (ColorUndoStore) so a quit, a crash or a restart does not
+    // lose it: clearing the choice later still puts back only what Daylit changed.
+    static Dictionary<string, ColorUndoRecord>? records;
+    static Dictionary<string, ColorUndoRecord> Records { get { lock (typeof(ColorProfiles)) return records ??= ColorUndoStore.Load(ColorUndoStore.PathName); } }
+    static void Save() { lock (typeof(ColorProfiles)) ColorUndoStore.Save(ColorUndoStore.PathName, Records); }
 
     /// Makes `file` this monitor's profile for the current user. Null on success, else why not. A step that fails puts
     /// back what this call already changed (the per-user mode it turned on, the association it added), so a refused
@@ -140,35 +133,46 @@ static class ColorProfiles {
             associated = true;
         }
         if (!WcsSetDefaultColorProfile(ScopeUser, key, TypeIcc, SubNone, 0, file)) { int e = Marshal.GetLastWin32Error(); Rollback(); return $"Windows refused it as the default (error {e})"; }
-        lock (undo) {
-            if (!undo.TryGetValue(key, out var u)) undo[key] = u = new Undo { PerUserWas = perUserWas, DefaultWas = defaultWas };
-            if (associated) u.Added.Add(file);
+        lock (typeof(ColorProfiles)) {
+            if (!Records.TryGetValue(d.DevicePath, out var u)) Records[d.DevicePath] = u = new ColorUndoRecord { PerUserWas = perUserWas, DefaultWas = defaultWas };
+            u.Last = file;
+            if (associated && !u.Added.Contains(file, StringComparer.OrdinalIgnoreCase)) u.Added.Add(file);
         }
+        Save();
         return null;
     }
 
     /// True while Daylit has changed any monitor's profile and not put it back (a cheap check before asking which one).
-    public static bool AnyChanges { get { lock (undo) return undo.Count > 0; } }
+    public static bool AnyChanges { get { lock (typeof(ColorProfiles)) return Records.Count > 0; } }
 
     /// True when Daylit has changed this monitor's profile and not put it back.
-    public static bool HasChanges(Display d) => DeviceKey(d) is string key && Has(key);
-    static bool Has(string key) { lock (undo) return undo.ContainsKey(key); }
+    public static bool HasChanges(Display d) { lock (typeof(ColorProfiles)) return d.DevicePath != "" && Records.ContainsKey(d.DevicePath); }
 
-    /// Puts back what Daylit changed for this monitor: removes the associations it added, restores the default profile it
-    /// found and the per-user mode it found. Nothing else is touched. Null on success, else why not.
+    /// Puts back what Daylit changed for this monitor, and only that:
+    ///  - the profile Daylit set is replaced by the default it found, but only while it is still the default (a profile
+    ///    picked by hand since stays), and only when per-user profiles were already on (when they were off, Daylit's own
+    ///    turning them on is undone below, which brings the system default back; nothing is written into the user scope);
+    ///  - the associations Daylit added are removed, except one the user has since made the default;
+    ///  - per-user profiles go back off when Daylit turned them on and the default is not a hand pick.
+    /// Null on success, else why not. The record stays until everything it holds is put back.
     public static string? Restore(Display d) {
         if (DeviceKey(d) is not string key) return "no device key for this monitor";
-        Undo? u;
-        lock (undo) undo.TryGetValue(key, out u);
+        ColorUndoRecord? u;
+        lock (typeof(ColorProfiles)) Records.TryGetValue(d.DevicePath, out u);
         if (u == null) return null;
         string? problem = null;
-        if (u.DefaultWas != null && !string.Equals(CurrentOf(key), u.DefaultWas, StringComparison.OrdinalIgnoreCase)
+        var current = CurrentOf(key);
+        bool mine = ColorRule.ShouldRestore(u.Last, current);
+        if (mine && u.PerUserWas && u.DefaultWas != null && !ColorRule.Same(current, u.DefaultWas)
             && !WcsSetDefaultColorProfile(ScopeUser, key, TypeIcc, SubNone, 0, u.DefaultWas)) problem = $"Windows would not put back \"{u.DefaultWas}\"";
-        foreach (var file in u.Added.ToList())
+        foreach (var file in u.Added.ToList()) {
+            if (!mine && ColorRule.Same(file, current)) { u.Added.Remove(file); continue; }   // the user's own default now: keep it
             if (WcsDisassociateColorProfileFromDevice(ScopeUser, file, key)) u.Added.Remove(file);
             else problem ??= $"Windows would not remove the association with \"{file}\"";
-        if (!u.PerUserWas && !WcsSetUsePerUserProfiles(key, ClassMonitor, false)) problem ??= "Windows would not turn per-user profiles back off";
-        if (problem == null) lock (undo) undo.Remove(key);
+        }
+        if (!u.PerUserWas && (mine || current == null) && !WcsSetUsePerUserProfiles(key, ClassMonitor, false)) problem ??= "Windows would not turn per-user profiles back off";
+        if (problem == null) lock (typeof(ColorProfiles)) Records.Remove(d.DevicePath);
+        Save();
         return problem;
     }
 }
@@ -178,18 +182,23 @@ static class ColorPresets {
     /// Snapshots show these presets for every monitor.
     public static int[]? Fixed;
     static readonly Dictionary<string, List<int>> cache = new();
+    static readonly Dictionary<string, DateTime> failed = new();
+    static readonly TimeSpan retryAfter = TimeSpan.FromMinutes(5);
 
     /// The presets the monitor lists, read once per run and monitor (a capabilities request takes seconds and holds the
     /// DDC lock), so call it off the UI thread. null when the monitor did not answer or its answer cannot be read:
-    /// nothing is offered or sent then, and the next call asks again. Empty with HDR on (the monitor ignores DDC then) or
+    /// nothing is offered or sent then, and it is asked again after 5 minutes. Empty with HDR on (the monitor ignores DDC then) or
     /// when it lists none.
     public static List<int>? For(Display d) {
         if (Fixed != null) return Fixed.ToList();
         if (d.Hdr || d.SharedGdi) return [];
-        lock (cache) if (cache.TryGetValue(d.Key, out var known)) return known;
+        lock (cache) {
+            if (cache.TryGetValue(d.Key, out var known)) return known;
+            if (failed.TryGetValue(d.Key, out var at) && DateTime.UtcNow - at < retryAfter) return null;   // a request that failed is not repeated at every Settings window
+        }
         string? caps;
         try { caps = Ddc.Capabilities(d.Key); } catch { caps = null; }
-        if (caps == null || ColorRule.PresetsFromCapabilities(caps) is not { } found) return null;
+        if (caps == null || ColorRule.PresetsFromCapabilities(caps) is not { } found) { lock (cache) failed[d.Key] = DateTime.UtcNow; return null; }
         lock (cache) cache[d.Key] = found;
         return found;
     }

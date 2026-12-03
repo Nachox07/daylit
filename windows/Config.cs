@@ -315,9 +315,9 @@ static class ConfigPatch {
             }
             if (m.ColorEditable) {
                 SetOrRemove(entry, "colorProfile", m.ColorProfile);
-                SetOrRemove(entry, "colorProfileDark", m.ColorProfileDark);
+                SetOrRemove(entry, "colorProfileDark", m.ColorByAppearance ? m.ColorProfileDark : null);   // the dark choice only exists with the switch on
                 SetOrRemove(entry, "colorPreset", m.ColorPreset is int cp ? (int?)Math.Clamp(cp, 0, 255) : null);
-                SetOrRemove(entry, "colorPresetDark", m.ColorPresetDark is int cd ? (int?)Math.Clamp(cd, 0, 255) : null);
+                SetOrRemove(entry, "colorPresetDark", m.ColorByAppearance && m.ColorPresetDark is int cd ? (int?)Math.Clamp(cd, 0, 255) : null);
                 if (m.ColorByAppearance) entry["colorByAppearance"] = true; else entry.Remove("colorByAppearance");
             }
             if (m.DimBelowEditable) {

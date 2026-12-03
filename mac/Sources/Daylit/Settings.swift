@@ -257,7 +257,11 @@ struct SettingsView: View {
     func colorPicker(_ title: String, _ choice: Binding<String?>, _ names: [String]) -> some View {
         // A profile named in the file that is not installed here stays pickable, so opening Settings never drops it.
         let all = names + (choice.wrappedValue.map { c in names.contains { ColorRule.same($0, c) } ? [] : [c] } ?? [])
-        return Picker(selection: choice) {
+        // The file's name may differ from the listed one in case: the matching listed name is the one shown as picked.
+        let shown = Binding<String?>(
+            get: { choice.wrappedValue.map { c in names.first { ColorRule.same($0, c) } ?? c } },
+            set: { choice.wrappedValue = $0 })
+        return Picker(selection: shown) {
             Text("Don't change").tag(String?.none)
             ForEach(all, id: \.self) { n in Text(names.contains(n) ? n : n + " (not installed)").tag(String?.some(n)) }
         } label: { Row(title, "paintpalette") }
@@ -713,7 +717,10 @@ struct SettingsView: View {
     func loadColorNames() {
         let ids = monitors.map(\.id)
         Task { @MainActor in
-            let installed = await Task.detached(priority: .userInitiated) { ColorProfiles.installed() }.value
+            let installed: [ColorProfiles.Option]
+            if let known = ColorProfiles.cached() { installed = known } else {
+                installed = await Task.detached(priority: .userInitiated) { ColorProfiles.installed() }.value
+            }
             guard monitors.map(\.id) == ids else { return }   // the window was reloaded meanwhile
             for i in monitors.indices where !monitors[i].colorShared {
                 monitors[i].colorNames = ColorProfiles.names(for: monitors[i].id, installed: installed)

@@ -157,9 +157,9 @@ public enum ConfigPatch {
             }
             if m.colorEditable {
                 entry["colorProfile"] = m.colorProfile
-                entry["colorProfileDark"] = m.colorProfileDark
+                entry["colorProfileDark"] = m.colorByAppearance ? m.colorProfileDark : nil   // the dark choice only exists with the switch on
                 entry["colorPreset"] = m.colorPreset.map { min(255, max(0, $0)) }
-                entry["colorPresetDark"] = m.colorPresetDark.map { min(255, max(0, $0)) }
+                entry["colorPresetDark"] = m.colorByAppearance ? m.colorPresetDark.map { min(255, max(0, $0)) } : nil
                 entry["colorByAppearance"] = m.colorByAppearance ? true : nil   // off is the default
             }
             if m.dimBelowEditable {

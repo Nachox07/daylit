@@ -220,6 +220,8 @@ public class ParityTests {
                     shown.Add(display);
                 }
                 return shown;
+            case "shouldRestore": return ColorRule.ShouldRestore(OptStr(i["lastWritten"]), OptStr(i["current"]));
+            case "profileCleared": return ColorRule.ProfileCleared(OptStr(i["profile"]), OptStr(i["darkProfile"]), Bool(i["byAppearance"]));
             case "presets": return ColorRule.PresetsFromCapabilities(Str(i["caps"])) is { } list ? new JsonArray(list.Select(n => (JsonNode)n).ToArray()) : null;
             case "presetToSend":
                 int[]? listed = IsNull(i["listed"]) ? null : Nums(i["listed"]).Select(n => (int)n).ToArray();

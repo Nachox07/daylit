@@ -189,6 +189,8 @@ final class ParityTests: XCTestCase {
                 shown.append(display ?? NSNull())
             }
             return shown
+        case "shouldRestore": return ColorRule.shouldRestore(lastWritten: optStr(i["lastWritten"]), current: optStr(i["current"]))
+        case "profileCleared": return ColorRule.profileCleared(profile: optStr(i["profile"]), darkProfile: optStr(i["darkProfile"]), byAppearance: bool(i["byAppearance"]))
         case "presets": return ColorRule.presets(fromCapabilities: str(i["caps"])).map { $0 as Any } ?? NSNull()
         case "presetToSend":
             let listed = isNull(i["listed"]) ? nil : (i["listed"] as? [Any] ?? []).map { int($0) }

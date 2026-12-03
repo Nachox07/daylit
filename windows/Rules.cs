@@ -600,6 +600,14 @@ static class ColorRule {
         return Clean(current) != null && Same(current, target) ? Action.Record : Action.Write;
     }
 
+    /// Clearing a profile choice puts back what was there before Daylit's first write, but only while the display still has
+    /// the profile Daylit set: a different one was picked by hand since, and stays.
+    public static bool ShouldRestore(string? lastWritten, string? current) => Clean(lastWritten) != null && Clean(current) != null && Same(lastWritten, current);
+    /// The whole profile choice is "Don't change": no profile, and, when it follows the appearance, no dark profile either.
+    /// A dark profile in the file is ignored while the switch is off.
+    public static bool ProfileCleared(string? profile, string? darkProfile, bool byAppearance) =>
+        Clean(profile) == null && (!byAppearance || Clean(darkProfile) == null);
+
     /// A DDC color preset (VCP 0x14) value is one byte.
     public static bool ValidPreset(int v) => v is >= 0 and <= 255;
 

@@ -280,6 +280,8 @@ import DaylitCore
         }
         applyContrast()
         applyColor()
+        // Profiles installed since the last scan are found: the scan runs in the background and applies again when done.
+        ColorProfiles.refresh { [weak self] in Task { @MainActor in self?.applyColor() } }
         refresh()
     }
 
@@ -289,9 +291,18 @@ import DaylitCore
     /// UUID) for the whole run, so a monitor that is unplugged and plugged back in the same stretch is not written over.
     func applyColor() {
         let dark = Appearance.isDark
-        var installed: [ColorProfiles.Option]? = nil   // scanned when something is to be written, once per pass
         for i in mons.indices {
             let m = mons[i]
+            // The whole profile choice is cleared (a dark one counts only with the switch on): put back what Daylit changed.
+            if !m.colorRestoreFailed, ColorRule.profileCleared(profile: m.colorProfile, darkProfile: m.colorProfileDark, byAppearance: m.colorByAppearance),
+               ColorProfiles.hasUndo(uuid: m.uuid) {
+                if let why = ColorProfiles.restore(uuid: m.uuid, id: m.id) {
+                    mons[i].colorRestoreFailed = true
+                    Log.write("color: \(m.label) could not put its profile back: \(why)")
+                } else {
+                    Log.write("color: \(m.label) profile put back")
+                }
+            }
             let target = ColorRule.choice(profile: m.colorProfile, preset: nil, darkProfile: m.colorProfileDark, darkPreset: nil,
                                           byAppearance: m.colorByAppearance, dark: dark).profile
             let period = ColorRule.period(byAppearance: m.colorByAppearance, dark: dark)
@@ -305,8 +316,11 @@ import DaylitCore
             case .skip: break
             case .record: colorSeen[m.uuid] = settled
             case .write:
-                let list = installed ?? ColorProfiles.installed()
-                installed = list
+                // The installed profiles come from a cache refreshed in the background, never a scan on the main thread.
+                guard let list = ColorProfiles.cached() else {
+                    ColorProfiles.refresh { [weak self] in Task { @MainActor in self?.applyColor() } }
+                    continue
+                }
                 switch ColorProfiles.set(target, uuid: m.uuid, installed: list) {
                 case .done:
                     colorSeen[m.uuid] = settled
@@ -314,7 +328,7 @@ import DaylitCore
                 case .missing:
                     // Right after login ColorSync may still be filling its list: look again at the next checks (every 5 s)
                     // before giving up, and give up for this display until the next display change, wake or reload.
-                    installed = nil
+                    ColorProfiles.refresh()
                     mons[i].colorMissing += 1
                     if mons[i].colorMissing >= 6 {
                         mons[i].colorFailed = settled

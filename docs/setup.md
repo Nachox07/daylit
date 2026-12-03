@@ -327,9 +327,19 @@ When it writes, and when it holds back (the same on both apps, `tests/parity/col
   set them apart.
 - Windows: a monitor whose screen name another display shares (Duplicate mode, or a laptop panel) gets no color pickers and is
   not changed, because the name no longer says which monitor is meant. The profile is set for your user (per-user color
-  profiles are turned on for that monitor if they were off). If Windows refuses a step, what Daylit had already changed is put
-  back; clearing the choice in Settings puts back the default profile, the per-user setting and only the associations Daylit
-  added (until Daylit quits: it keeps no record on disk).
+  profiles are turned on for that monitor if they were off). If Windows refuses a step, what Daylit had already changed is put back.
+- **Putting a profile back.** Choosing "Don't change" again (and, with the light and dark switch on, for both modes; the dark
+  choice is not kept while the switch is off) puts back what was there before Daylit's first write, on both apps:
+  - macOS: the custom profile you had set before (none: the display's own profile comes back).
+  - Windows: the default profile you had before, the per-user setting, and removes only the associations Daylit added. When
+    per-user profiles were off before, nothing is written into your user scope: Daylit turns them off again, which brings the
+    system default back.
+  - It happens only while the display still has the profile Daylit set. If you picked another one by hand since, that one stays
+    (Daylit then only drops what it remembers, and on Windows keeps an association you made your default).
+  - What Daylit remembers is kept on disk (macOS: in the app's preferences, by display; Windows:
+    `%LOCALAPPDATA%\Daylit\color-undo.json`, by monitor), so a quit, a crash or a restart does not lose it.
+- Reading the monitor's capabilities for presets takes a few seconds, is done once per monitor and run, and is not repeated for
+  5 minutes after a failure.
 
 On macOS only the profile is supported: `m1ddc`, which Daylit uses for DDC, can neither read a monitor's capabilities nor
 write the color preset code. `colorPreset` keys in the file are kept and ignored there.

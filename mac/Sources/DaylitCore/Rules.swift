@@ -662,6 +662,17 @@ public enum ColorRule {
         return clean(current) != nil && same(current, target) ? .record : .write
     }
 
+    /// Clearing a profile choice puts back what was there before Daylit's first write, but only while the display still has
+    /// the profile Daylit set: a different one was picked by hand since, and stays.
+    public static func shouldRestore(lastWritten: String?, current: String?) -> Bool {
+        clean(lastWritten) != nil && clean(current) != nil && same(lastWritten, current)
+    }
+    /// The whole profile choice is "Don't change": no profile, and, when it follows the appearance, no dark profile either.
+    /// A dark profile in the file is ignored while the switch is off.
+    public static func profileCleared(profile: String?, darkProfile: String?, byAppearance: Bool) -> Bool {
+        clean(profile) == nil && (!byAppearance || clean(darkProfile) == nil)
+    }
+
     /// A DDC color preset (VCP 0x14) value is one byte.
     public static func validPreset(_ v: Int) -> Bool { (0...255).contains(v) }
 

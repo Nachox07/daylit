@@ -661,8 +661,8 @@ sealed partial class Controller {
             var d = m.D;
             if (d.SharedGdi) continue;
 
-            // No profile chosen at all any more (cleared in Settings or the file): put back what Daylit changed, nothing else.
-            if (string.IsNullOrWhiteSpace(spec?.ColorProfile) && string.IsNullOrWhiteSpace(spec?.ColorProfileDark) && ColorProfiles.AnyChanges) {
+            // No profile chosen any more (cleared in Settings or the file; a dark profile counts only with the switch on): put back what Daylit changed, nothing else.
+            if (ColorRule.ProfileCleared(spec?.ColorProfile, spec?.ColorProfileDark, by) && ColorProfiles.AnyChanges) {
                 var undone = await Task.Run(() => { try { return ColorProfiles.HasChanges(d) ? ColorProfiles.Restore(d) : null; } catch (Exception e) { return e.Message; } });
                 if (undone != null) Log.Write($"color: {m.Label} could not put its profile back: {undone}");
             }
