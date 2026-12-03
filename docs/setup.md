@@ -223,7 +223,8 @@ The Settings window's *Home Assistant* pane has the field and shows what the sen
 
 - **macOS keychain.** Daylit reads and writes the token itself, and its keychain item trusts only
   Daylit: another program asking for it gets a keychain prompt. The release builds are signed with
-  the same certificate every time, so updates keep reading it without asking. A token saved by an
+  the same certificate every time, but it has no Apple Team ID, so macOS also ties the item to the exact
+  build: after an update the keychain asks once more (*Always Allow*), then not again for that version. A token saved by an
   older Daylit, or added from Terminal with `security add-generic-password`, trusts
   `/usr/bin/security` instead; Daylit reads it once that way (an older Daylit's item without a
   question, a Terminal one asks once, naming `security`), then replaces it with an item only Daylit
