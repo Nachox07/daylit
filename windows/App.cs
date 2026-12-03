@@ -121,12 +121,13 @@ sealed partial class Controller {
             token.Visible = Source == Source.HomeAssistant;
             foreach (var old in inputItems) menu.Items.Remove(old);
             inputItems.Clear();
-            int at = 2;   // after Open Daylit and Settings…
-            foreach (var (text, run) in InputActions()) {
+            int at = 2;   // after Open Daylit and Settings…; the separator that was there follows the inputs
+            var actions = InputActions();
+            if (actions.Count > 0) { var sep = new WF.ToolStripSeparator(); inputItems.Add(sep); menu.Items.Insert(at++, sep); }
+            foreach (var (text, run) in actions) {
                 var item = new WF.ToolStripMenuItem(text, null, (_, _) => run());
                 inputItems.Add(item); menu.Items.Insert(at++, item);
             }
-            if (inputItems.Count > 0) { var sep = new WF.ToolStripSeparator(); inputItems.Add(sep); menu.Items.Insert(at, sep); }
         };
         tray = new WF.NotifyIcon { Icon = Theme.SunIcon(), Text = "Daylit", Visible = true, ContextMenuStrip = menu };
         tray.MouseClick += (_, e) => { if (e.Button == WF.MouseButtons.Left) TogglePanel(); };
@@ -403,7 +404,9 @@ sealed partial class Controller {
         if (keys.RegisterInput(Shortcut.InputKey)) inputKey = InputKeyState.On;
         else {
             inputKey = InputKeyState.Taken;
-            if (before != InputKeyState.Taken) Log.Write($"hotkeys: {Shortcut.InputKey} (switch input) is taken by another app");
+            var mine = Shortcut.InputKey == Settings.Up || Shortcut.InputKey == Settings.Down ? "your brightness shortcut"
+                     : Shortcut.InputKey == Settings.ThemeKey ? "your light/dark shortcut" : null;
+            if (before != InputKeyState.Taken) Log.Write($"hotkeys: {Shortcut.InputKey} (switch input) is " + (mine != null ? $"used by {mine}" : "taken by another app"));
         }
     }
 

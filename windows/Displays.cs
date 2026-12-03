@@ -185,7 +185,7 @@ sealed class Mon {
     // background, a few seconds after it is seen). Until that read succeeded nothing is offered, so no value is ever
     // sent that the monitor was not seen to list. The answer is kept by the monitor's identity (its device path), so a
     // reconnect does not lose it; a failed read is tried again after 10 s, 60 s, then every 5 minutes.
-    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (List<int>? Listed, DateTime At, int Fails)> inputLists = new();
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (List<int>? Listed, DateTime At, int Fails, bool Final)> inputLists = new();
     static readonly TimeSpan[] inputRetry = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(60), TimeSpan.FromMinutes(5)];
     bool inputsBusy;
     bool WantsInputs => Spec?.Inputs?.Any(c => c?.Value != null) == true;
@@ -199,23 +199,26 @@ sealed class Mon {
     public void EnsureInputs(Action done, Func<bool> alive) {
         if (!WantsInputs || inputsBusy) return;
         if (inputLists.TryGetValue(Key, out var e)) {
-            if (e.Listed != null) return;
+            if (e.Listed != null || e.Final) return;   // read, or answered with a string that cannot be read: asking again would say the same
             if (DateTime.UtcNow - e.At < inputRetry[Math.Clamp(e.Fails, 1, inputRetry.Length) - 1]) return;
         }
         inputsBusy = true;
         var key = Key; var label = Label; var ui = SynchronizationContext.Current;
         Task.Run(async () => {
             await Task.Delay(3000);
-            List<int>? listed = null;
-            try { if (Ddc.CapabilitiesString(key) is { } text) listed = InputRule.Capabilities(text); } catch { }
+            List<int>? listed = null; bool answered = false;
+            try { if (Ddc.CapabilitiesString(key) is { } text) { answered = true; listed = InputRule.Capabilities(text); } } catch { }
             void Finish(object? _) {
                 int fails = listed != null ? 0 : (inputLists.TryGetValue(key, out var old) ? old.Fails : 0) + 1;
-                inputLists[key] = (listed, DateTime.UtcNow, fails);
+                bool final = answered && listed == null;   // answered but unreadable: final for this session
+                inputLists[key] = (listed, DateTime.UtcNow, fails, final);
                 inputsBusy = false;
-                if (listed != null || fails == 1) Log.Write(listed == null ? $"display: {label} did not report its inputs; none are offered until it does"
-                                                                          : $"display: {label} lists inputs " + (listed.Count == 0 ? "none" : string.Join(", ", listed)));
+                if (listed != null || final || fails == 1)
+                    Log.Write(final ? $"display: {label} answered with a capabilities string Daylit cannot read; no inputs are offered"
+                              : listed == null ? $"display: {label} did not report its inputs; none are offered until it does"
+                              : $"display: {label} lists inputs " + (listed.Count == 0 ? "none" : string.Join(", ", listed)));
                 done();
-                if (listed != null) return;
+                if (listed != null || final) return;
                 var wait = inputRetry[Math.Min(fails, inputRetry.Length) - 1] + TimeSpan.FromMilliseconds(200);
                 _ = Task.Delay(wait).ContinueWith(_ => {
                     void Again(object? __) { if (alive()) EnsureInputs(done, alive); }

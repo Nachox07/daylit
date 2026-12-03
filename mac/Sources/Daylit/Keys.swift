@@ -187,7 +187,12 @@ final class Keys {
         let st = RegisterEventHotKey(Self.inputCombo.key, Self.inputCombo.mods, EventHotKeyID(signature: 0x444C_5954 /* DLYT */, id: 6),
                                      GetApplicationEventTarget(), 0, &ref)
         if st == noErr, let ref { inputRef = ref }
-        else if log { Log.write("hotkeys: \(Self.inputCombo.text) (switch input) is taken by another app") }
+        else if log {
+            let c = Self.inputCombo
+            func same(_ o: Combo) -> Bool { o.key == c.key && o.mods == c.mods }
+            let mine = same(up) || same(down) ? "your brightness shortcut" : same(theme) ? "your light/dark shortcut" : nil
+            Log.write("hotkeys: \(c.text) (switch input) is " + (mine.map { "used by \($0)" } ?? "taken by another app"))
+        }
     }
 
     /// Registers all four; false (and nothing registered) if any is taken or not allowed.
