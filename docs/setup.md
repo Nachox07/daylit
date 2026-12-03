@@ -5,7 +5,7 @@ This page covers everything else: automatic mode, Home Assistant, permissions an
 
 ## Settings window
 
-Gear menu → **Settings…** (on Windows also in the tray icon's menu) sets the common things without
+Gear menu → **Settings…** (also in the menu you get by right-clicking the menu-bar icon on macOS, or the tray icon on Windows) sets the common things without
 editing a file: what brightness follows (nothing, the sun or Home Assistant), your location (typed,
 or **Locate me** asks the system once), the day / blind closed / night levels and name of each
 connected monitor, and Home Assistant's URL, token and room entities, with a connection test.
@@ -157,7 +157,7 @@ into another computer right now) and which config entry matched which monitor.
    is a ready package. The blind and the lights are optional.
 2. Create a long-lived access token: your Home Assistant profile → Security.
 3. Store the token (it never goes in the config file):
-   - macOS: the app asks on first start and saves it in the keychain. Gear menu → *Home Assistant
+   - macOS: the app asks on first start and saves it in the keychain. Gear menu (or right-click on the menu-bar icon) → *Home Assistant
      token…* changes it. From Terminal instead:
      `security add-generic-password -s daylit-home-assistant -a homeassistant -w` (it prompts).
      The next time Daylit reads it, it moves the token to a keychain item only Daylit can read
