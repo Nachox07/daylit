@@ -44,6 +44,8 @@ import VirtualDisplay
     private var settings = TV.Settings.standard
 
     var isOn: Bool { screen != nil }
+    /// Starting or on: the screen arrangement is TV mode's, so the extra virtual screens are not added or removed meanwhile.
+    var isBusy: Bool { starting || active }
     var displayID: CGDirectDisplayID? { screen?.displayID }
 
     /// Listens for requests from the command line. A distributed-notification observer costs nothing while idle.
@@ -73,7 +75,7 @@ import VirtualDisplay
     }
 
     private func send(_ a: TV.Answer) {
-        DistributedNotificationCenter.default().postNotificationName(Notification.Name(TV.answerName), object: nil, userInfo: a.userInfo, deliverImmediately: true)
+        AnswerFiles.write(a)
     }
 
     /// The gear menu's *Turn On TV Mode*: no watched program, so it ends only from the menu, `--tv off` or the
@@ -308,7 +310,7 @@ import VirtualDisplay
         else { CGCancelDisplayConfiguration(cfg); Log.write("tv: no \(want.width)x\(want.height)\(want.hiDPI ? " HiDPI" : "") mode among \(modes.count)"); return false }
         var ok = CGConfigureDisplayWithDisplayMode(cfg, vid, mode, nil) == .success
             && CGConfigureDisplayOrigin(cfg, vid, 0, 0) == .success
-        let targets = TV.mirrorTargets(active: activeDisplays(), virtual: vid)
+        let targets = TV.mirrorTargets(active: activeDisplays(), virtual: vid, excluding: VirtualScreens.shared.entries.map(\.displayID))
         for p in targets where ok {
             ok = CGConfigureDisplayMirrorOfDisplay(cfg, p, vid) == .success
         }
@@ -326,6 +328,53 @@ import VirtualDisplay
     static func describe(_ id: CGDirectDisplayID) -> String {
         guard let m = CGDisplayCopyDisplayMode(id) else { return "no mode" }
         return "\(m.width)x\(m.height) points, \(m.pixelWidth)x\(m.pixelHeight) pixels, \(Int(m.refreshRate.rounded())) Hz, main: \(CGDisplayIsMain(id) != 0)"
+    }
+}
+
+/// How the app answers the command line (`--tv`, `--screen`). A distributed notification can be posted by any
+/// program, so the answer is not trusted from one: the app writes it to a file in Daylit's own folder
+/// (~/Library/Application Support/Daylit/answers, mode 0700; the file 0600), named by the request id, and the
+/// command line reads it there, refusing a file that is not its own user's or is readable by others. The threat
+/// model is other users and careless programs; a process running as the same user can do what the user can.
+enum AnswerFiles {
+    static var folder: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Daylit/answers", isDirectory: true)
+    }
+
+    static func write(_ a: TV.Answer) {
+        guard TV.isSafeRequestID(a.id) else { return }
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            // Answers nobody collected (the command line gave up) are cleared after an hour.
+            for f in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+                let m = (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                if let m, Date().timeIntervalSince(m) > 3600 { try? fm.removeItem(at: f) }
+            }
+            let url = folder.appendingPathComponent(a.id + ".json")
+            let data = try JSONSerialization.data(withJSONObject: a.userInfo)
+            try? fm.removeItem(at: url)
+            guard fm.createFile(atPath: url.path, contents: data, attributes: [.posixPermissions: 0o600]) else { throw CocoaError(.fileWriteUnknown) }
+        } catch {
+            Log.write("answer: could not write the answer for request \(a.id.prefix(8)): \(error.localizedDescription)")
+        }
+    }
+
+    static func read(_ id: String) -> TV.Answer? {
+        guard TV.isSafeRequestID(id) else { return nil }
+        let url = folder.appendingPathComponent(id + ".json")
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              (attrs[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
+              ((attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0o777) & 0o077 == 0,
+              let data = try? Data(contentsOf: url),
+              let info = (try? JSONSerialization.jsonObject(with: data)) as? [String: String],
+              let a = TV.Answer(info), a.id == id else { return nil }
+        return a
+    }
+
+    static func remove(_ id: String) {
+        guard TV.isSafeRequestID(id) else { return }
+        try? FileManager.default.removeItem(at: folder.appendingPathComponent(id + ".json"))
     }
 }
 
@@ -405,32 +454,27 @@ enum TVClient {
         fail(a.message); return 1
     }
 
-    final class Box<T>: @unchecked Sendable { var answer: T?; var started: Bool? }
+    final class Box<T>: @unchecked Sendable { var started: T? }
 
-    /// Posts the request every half second (the app may still be starting) until its answer arrives.
-    /// `match` picks this request's answer out of the answer notification's user info. Shared with `--screen`.
-    static func ask<T>(post requestName: String, info: [String: String], answerName: String, deadline: Date,
-                       match: @escaping ([AnyHashable: Any]) -> T?) -> T? {
-        let box = Box<T>(), center = DistributedNotificationCenter.default()
-        let obs = center.addObserver(forName: Notification.Name(answerName), object: nil, queue: .main) { n in
-            if let a = n.userInfo.flatMap(match) { box.answer = a }
-        }
-        defer { center.removeObserver(obs) }
+    /// Posts the request every half second (the app may still be starting) until its answer file appears.
+    /// The answer is read from the file the app wrote (AnswerFiles), not from a notification. Shared with `--screen`.
+    static func ask(post requestName: String, info: [String: String], id: String, deadline: Date) -> TV.Answer? {
+        let center = DistributedNotificationCenter.default()
+        defer { AnswerFiles.remove(id) }
         var nextPost = Date.distantPast
-        while box.answer == nil && Date() < deadline {
+        while Date() < deadline {
+            if let a = AnswerFiles.read(id) { return a }
             if Date() >= nextPost {
                 center.postNotificationName(Notification.Name(requestName), object: nil, userInfo: info, deliverImmediately: true)
                 nextPost = Date().addingTimeInterval(0.5)
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         }
-        return box.answer
+        return AnswerFiles.read(id)
     }
 
     private static func ask(_ req: TV.Request, deadline: Date) -> TV.Answer? {
-        ask(post: TV.requestName, info: req.userInfo, answerName: TV.answerName, deadline: deadline) { info in
-            TV.Answer(info).flatMap { $0.id == req.id ? $0 : nil }
-        }
+        ask(post: TV.requestName, info: req.userInfo, id: req.id, deadline: deadline)
     }
 
     static func appRunning() -> Bool {

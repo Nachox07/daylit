@@ -563,13 +563,22 @@ The command line asks the running app (starting it for `add`), like `--tv`:
 ```
 
 `add` prints the new screen's line and exits 1 with the reason if macOS refuses (size out of range, no virtual
-screen support, the screen did not come up). It answers within 10 seconds.
+screen support, the screen did not come up). Starting Daylit has its own wait; after that it waits up to 15 seconds for the
+answer. Each command carries one request id and Daylit ignores an id it has seen, so a repeated request never makes a
+second screen; if the command gave up, the screen may still exist (`--screen list`, and the log says so). While TV mode
+is on, `add` and `remove` (and the Screens window's buttons) are refused with a message: TV mode owns the arrangement, and it
+does not mirror the extra screens.
+
+The command line reads Daylit's answer from a file, not from the notification (any program can post one): Daylit writes
+it to `~/Library/Application Support/Daylit/answers/<request id>.json` (folder 0700, file 0600) and the command refuses a file that is
+not its own user's or is readable by others. This also applies to `--tv`. The threat model is other users and careless
+programs; a program running as you can already do whatever the command can.
 
 **A screen in a window.** *Open in Window* next to any screen shows it live in a resizable window that stays above
 other windows. It uses ScreenCaptureKit, so macOS needs the **Screen Recording** permission: Daylit explains this and
 asks only when you open the first window. After you allow it in System Settings → Privacy & Security → Screen
-Recording, open the window again (macOS may ask you to quit and reopen Daylit first). The window leaves itself out of
-the picture, so a window on the screen it shows does not repeat itself. Frames are never saved or sent anywhere.
+Recording, open the window again (macOS may ask you to quit and reopen Daylit first). Every Daylit window (each preview and the
+Screens window) is left out of the picture, so a window on the screen it shows does not repeat itself. Frames are never saved or sent anywhere.
 
 Nothing runs while there is no virtual screen and no window: no timers, no capture. Closing a window stops its
 capture; removing a screen closes the windows showing it.

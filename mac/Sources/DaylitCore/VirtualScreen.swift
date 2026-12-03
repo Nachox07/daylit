@@ -117,6 +117,7 @@ public enum VirtualScreen {
 
     public enum Action: Equatable, Sendable {
         case add(Spec), list, remove(Int)
+        public var isAdd: Bool { if case .add = self { return true } else { return false } }
     }
 
     /// The words after `--screen`; the text names what is wrong.
@@ -150,12 +151,15 @@ public enum VirtualScreen {
     }
 
     // MARK: messages between the command line and the running app (distributed notifications)
-    // The answer is a `TV.Answer` (id, ok, message): the same shape, so one type.
+    // The answer is a `TV.Answer` (id, ok, message): the same shape, so one type, delivered the same way (a file).
 
     public static let requestName = "app.daylit.mac.screen"
-    public static let answerName = "app.daylit.mac.screen.answer"
-    /// `--screen add` must answer within this: creating a screen takes a few seconds at most.
-    public static let deadline: TimeInterval = 10
+    /// How long the command line waits for the answer once the app is running: creating a screen takes a few
+    /// seconds at most. Starting the app has its own wait, so a slow launch does not eat into this.
+    public static let answerWait: TimeInterval = 15
+
+    /// While TV mode is on (or starting) the screen arrangement is TV mode's: adding or removing a screen then would fight it.
+    public static let refusedDuringTV = "TV mode is on. Turn it off before adding or removing virtual screens."
 
     public struct Request: Equatable, Sendable {
         public let id: String, action: Action
@@ -176,7 +180,7 @@ public enum VirtualScreen {
 
         /// Anyone on this Mac can post the notification, so everything in it is checked (the app also checks `problem`).
         public init?(_ info: [AnyHashable: Any]) {
-            guard let id = info["id"] as? String, !id.isEmpty, id.count <= 64, let a = info["action"] as? String else { return nil }
+            guard let id = info["id"] as? String, TV.isSafeRequestID(id), let a = info["action"] as? String else { return nil }
             self.id = id
             switch a {
             case "list": action = .list

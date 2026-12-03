@@ -34,7 +34,8 @@ import VirtualDisplay
     // MARK: making and removing
 
     /// The new screen, or why not (with nothing left behind).
-    func add(_ spec: VirtualScreen.Spec) async -> Result<Entry, VirtualScreensError> {
+    func add(_ spec: VirtualScreen.Spec, request: String? = nil) async -> Result<Entry, VirtualScreensError> {
+        if TVMode.shared.isBusy { return .failure(.init(VirtualScreen.refusedDuringTV)) }
         if let p = VirtualScreen.problem(spec) { return .failure(.init(p)) }
         guard DLVirtualScreen.available() else { return .failure(.init("This macOS has no virtual screen support.")) }
         guard entries.count < VirtualScreen.maxScreens else { return .failure(.init("There can be at most \(VirtualScreen.maxScreens) virtual screens. Remove one first.")) }
@@ -62,14 +63,15 @@ import VirtualDisplay
         entries.append(entry)
         entries.sort { $0.id < $1.id }
         watchDisplays()
-        Log.write("screen: added \(entry.name) \(spec.summary), display \(vid)")
+        Log.write("screen: added \(entry.name) \(spec.summary), display \(vid)" + (request.map { " (request \($0.prefix(8)); if the command line had given up, the screen exists anyway)" } ?? ""))
         return .success(entry)
     }
 
-    @discardableResult func remove(number: Int) -> Bool {
-        guard let i = entries.firstIndex(where: { $0.id == number }) else { return false }
+    func remove(number: Int) -> Result<Void, VirtualScreensError> {
+        if TVMode.shared.isBusy { return .failure(.init(VirtualScreen.refusedDuringTV)) }
+        guard let i = entries.firstIndex(where: { $0.id == number }) else { return .failure(.init("There is no virtual screen \(number).")) }
         drop(i, why: "removed")
-        return true
+        return .success(())
     }
 
     private func drop(_ i: Int, why: String) {
@@ -110,15 +112,16 @@ import VirtualDisplay
         observer = nil
     }
 
-    /// A screen no longer active (macOS removed it) must still be gone a second later: a change can list it as missing for a moment.
+    /// A screen macOS no longer lists at all (not online) must still be gone a second later: a change can list it as missing
+    /// for a moment. Leaving the active list is not enough: a mirrored or sleeping screen is inactive but still there.
     private func screensChanged() {
-        let gone = entries.filter { !activeDisplays().contains($0.displayID) }.map(\.id)
+        let gone = entries.filter { !onlineDisplays().contains($0.displayID) }.map(\.id)
         guard !gone.isEmpty else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
             MainActor.assumeIsolated {
                 let me = VirtualScreens.shared
                 for n in gone {
-                    guard let i = me.entries.firstIndex(where: { $0.id == n }), !activeDisplays().contains(me.entries[i].displayID) else { continue }
+                    guard let i = me.entries.firstIndex(where: { $0.id == n }), !onlineDisplays().contains(me.entries[i].displayID) else { continue }
                     me.drop(i, why: "went away")
                 }
             }
@@ -143,10 +146,12 @@ import VirtualDisplay
         switch r.action {
         case .list: a = TV.Answer(id: r.id, ok: true, message: entries.map { "\($0.id)\t\($0.name)\t\($0.spec.summary)\tdisplay \($0.displayID)" }.joined(separator: "\n"))
         case .remove(let n):
-            let ok = remove(number: n)
-            a = TV.Answer(id: r.id, ok: ok, message: ok ? "removed \(n)" : "no virtual screen \(n)")
+            switch remove(number: n) {
+            case .success: a = TV.Answer(id: r.id, ok: true, message: "removed \(n)")
+            case .failure(let err): a = TV.Answer(id: r.id, ok: false, message: err.message)
+            }
         case .add(let spec):
-            switch await add(spec) {
+            switch await add(spec, request: r.id) {
             case .success(let e): a = TV.Answer(id: r.id, ok: true, message: "\(e.id)\t\(e.name)\t\(e.spec.summary)\tdisplay \(e.displayID)")
             case .failure(let err): a = TV.Answer(id: r.id, ok: false, message: err.message)
             }
@@ -157,7 +162,7 @@ import VirtualDisplay
     }
 
     private func send(_ a: TV.Answer) {
-        DistributedNotificationCenter.default().postNotificationName(Notification.Name(VirtualScreen.answerName), object: nil, userInfo: a.userInfo, deliverImmediately: true)
+        AnswerFiles.write(a)
     }
 }
 
@@ -173,16 +178,20 @@ enum ScreenClient {
         case .success(let a): action = a
         case .failure(let why): TVClient.fail(why.message); return 2
         }
-        let end = Date().addingTimeInterval(VirtualScreen.deadline)
         if !TVClient.appRunning() {
             // Screens vanish with the app, so with it not running there is nothing to list or remove.
             guard case .add = action else { if case .remove(let n) = action { TVClient.fail("no virtual screen \(n)"); return 1 }; return 0 }
             guard TVClient.launchApp(until: Date().addingTimeInterval(5)) else { TVClient.fail("could not start Daylit"); return 1 }
         }
+        // The wait starts now, after the app is up: starting it has its own limit above. One request id for the whole
+        // wait, and the app ignores an id it has seen, so the repeated posts cannot make a second screen.
         let req = VirtualScreen.Request(id: UUID().uuidString, action: action)
-        guard let a = TVClient.ask(post: VirtualScreen.requestName, info: req.userInfo, answerName: VirtualScreen.answerName, deadline: end, match: { info in
-            TV.Answer(info).flatMap { $0.id == req.id ? $0 : nil }
-        }) else { TVClient.fail("Daylit did not answer within \(Int(VirtualScreen.deadline)) s"); return 1 }
+        let wait = Int(VirtualScreen.answerWait)
+        guard let a = TVClient.ask(post: VirtualScreen.requestName, info: req.userInfo, id: req.id, deadline: Date().addingTimeInterval(VirtualScreen.answerWait))
+        else {
+            TVClient.fail("Daylit did not answer within \(wait) s" + (action.isAdd ? "; the screen may still have been created: run --screen list" : ""))
+            return 1
+        }
         if a.ok { if !a.message.isEmpty { print(a.message) }; return 0 }
         TVClient.fail(a.message); return 1
     }

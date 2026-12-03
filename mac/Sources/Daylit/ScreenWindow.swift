@@ -28,7 +28,19 @@ import SwiftUI
         for w in open where w.displayID == id { w.window.close() }
     }
 
-    fileprivate static func closed(_ w: PictureWindow) { open.removeAll { $0 === w } }
+    fileprivate static func closed(_ w: PictureWindow) { open.removeAll { $0 === w }; refreshFilters() }
+
+    /// Every stream leaves out every Daylit window (each preview and the Screens window), so a window on the
+    /// screen it shows never repeats itself. The list is fixed per filter, so it is refreshed when a window
+    /// opens or closes.
+    static func refreshFilters(except skip: PictureWindow? = nil) {
+        for w in open where w !== skip { Task { await w.refreshFilter() } }
+    }
+
+    /// The Daylit windows that are on screen now and should not be captured.
+    fileprivate static var ownWindowIDs: Set<CGWindowID> {
+        Set((open.map(\.window) + [ScreensWindow.window].compactMap { $0 }).filter(\.isVisible).map { CGWindowID($0.windowNumber) })
+    }
 }
 
 /// The Screen Recording permission, asked only when a window is opened and only after explaining it.
@@ -106,11 +118,7 @@ private final class FrameSink: NSObject, SCStreamOutput, SCStreamDelegate, @unch
     func start() {
         Task { @MainActor in
             do {
-                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-                guard let display = content.displays.first(where: { $0.displayID == displayID }) else { throw CaptureError.noDisplay }
-                // Without this, a window on the screen it shows would show itself, again and again.
-                let own = content.windows.filter { $0.windowID == CGWindowID(window.windowNumber) }
-                let filter = SCContentFilter(display: display, excludingWindows: own)
+                let (filter, display) = try await Self.filter(for: displayID)
                 let cfg = SCStreamConfiguration()
                 let mode = CGDisplayCopyDisplayMode(displayID)
                 let size = VirtualScreen.captureSize(sourceWidth: mode.map { Int($0.pixelWidth) } ?? display.width, sourceHeight: mode.map { Int($0.pixelHeight) } ?? display.height)
@@ -125,6 +133,7 @@ private final class FrameSink: NSObject, SCStreamOutput, SCStreamDelegate, @unch
                 stream = s
                 try await s.startCapture()
                 if stopped { try? await s.stopCapture() }
+                PictureWindows.refreshFilters(except: self)   // the other previews now leave this window out too
             } catch {
                 guard !stopped else { return }
                 Log.write("screen: window for display \(displayID) could not start: \(error.localizedDescription)")
@@ -136,6 +145,35 @@ private final class FrameSink: NSObject, SCStreamOutput, SCStreamDelegate, @unch
                 a.runModal()
             }
         }
+    }
+
+    /// A filter for `displayID` that leaves out all Daylit windows. A window shown a moment ago may not be in
+    /// ScreenCaptureKit's snapshot yet, so the snapshot is asked again for up to a second until every Daylit
+    /// window is in it; capture never starts with the list silently missing a window. Gives up quietly after that
+    /// (a window that is not capturable has nothing to exclude).
+    private static func filter(for displayID: CGDirectDisplayID) async throws -> (SCContentFilter, SCDisplay) {
+        let wanted = PictureWindows.ownWindowIDs
+        var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        var tries = 0
+        while !wanted.isSubset(of: Set(content.windows.map(\.windowID))) && tries < 10 {
+            tries += 1
+            try await Task.sleep(nanoseconds: 100_000_000)
+            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        }
+        if !wanted.isSubset(of: Set(content.windows.map(\.windowID))) { Log.write("screen: a Daylit window is not in the capture snapshot after 1 s; it may show in the picture") }
+        guard let display = content.displays.first(where: { $0.displayID == displayID }) else { throw CaptureError.noDisplay }
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let own = content.windows.filter { $0.owningApplication?.processID == pid && wanted.contains($0.windowID) }
+        return (SCContentFilter(display: display, excludingWindows: own), display)
+    }
+
+    func refreshFilter() async {
+        guard let s = stream, !stopped else { return }
+        do {
+            let (f, _) = try await Self.filter(for: displayID)
+            guard !stopped else { return }
+            try await s.updateContentFilter(f)
+        } catch { Log.write("screen: could not refresh what window \(displayID) leaves out: \(error.localizedDescription)") }
     }
 
     private enum CaptureError: LocalizedError {
@@ -155,6 +193,8 @@ private final class FrameSink: NSObject, SCStreamOutput, SCStreamDelegate, @unch
 
 @MainActor enum ScreensWindow {
     static var window: NSWindow?
+    /// Kept so it can be removed when the window closes: a block observer stays registered until it is.
+    private static var closeObserver: NSObjectProtocol?
     static func show() {
         StatusController.shared?.close()
         if let w = window { AppMenu.opened(w); w.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
@@ -162,10 +202,16 @@ private final class FrameSink: NSObject, SCStreamOutput, SCStreamDelegate, @unch
         w.title = "Daylit — Screens"; w.isReleasedWhenClosed = false
         w.contentViewController = NSHostingController(rootView: ScreensView())
         w.center(); window = w; AppMenu.opened(w)
-        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
-            Task { @MainActor in window = nil }
+        closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
+            Task { @MainActor in
+                window = nil
+                if let t = closeObserver { NotificationCenter.default.removeObserver(t) }
+                closeObserver = nil
+                PictureWindows.refreshFilters()
+            }
         }
         NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil)
+        PictureWindows.refreshFilters()   // the open previews leave this window out too
     }
 }
 
@@ -224,7 +270,7 @@ struct ScreensView: View {
                         LabeledContent(e.name) {
                             HStack {
                                 Text(e.spec.summary).foregroundStyle(.secondary)
-                                Button("Remove") { screens.remove(number: e.id) }
+                                Button("Remove") { if case .failure(let err) = screens.remove(number: e.id) { error = err.message } else { error = nil } }
                             }
                         }
                     }
