@@ -774,8 +774,12 @@ sealed partial class Controller {
             if (remote && !m.WriteFailing) Log.Write($"remote: {m.Label} {c}% → {step.Remote}% from Home Assistant");
             else if (step.Write is int w && !m.WriteFailing) Log.Write($"auto: {m.Label} {c}% → {w}%");
             bool ok = true;
+            // HDR boost (Rules.cs HdrBoost): above the slider's top only in automatic mode, never on a hand-set level.
+            int boostAsk = 0;
+            if (AutoOn && here && !step.Manual && !dragging && m.Spec?.HdrBoost is > 0 && m.PeakNits() is double peakNits)
+                boostAsk = HdrBoost.ExtraRaw(peakNits, m.Spec.HdrBoost, 100, Math.Round(HdrBoost.Strength(s.Elev, s.HasBlind ? s.Pos : null, s.LightRatio) * 10) / 10);
             if (step.Write is int v) {
-                ok = await Task.Run(() => m.Write(v));
+                ok = await Task.Run(() => m.Write(v, boostAsk));
                 // Logged once when it starts and once when it ends, not every tick while it lasts.
                 if (ok == m.WriteFailing)
                     Log.Write(ok ? $"display: {m.Label} takes brightness changes again"
@@ -784,6 +788,11 @@ sealed partial class Controller {
                 m.Applied = ReadRules.AppliedAfter(ok, v, m.Applied);
                 // Reloaded during the write: Load already reset this monitor's hold, and the new config's tick
                 // decides again from the level it reads; publishing this old decision there would be wrong.
+                if (gen != generation) return;
+            } else if (c >= 100 && boostAsk != m.BoostRaw && !dragging && !step.Manual && (here || m.BoostRaw > 0 && !AutoOn)) {
+                // The level stays at the top, but the boost above it changed (or Automatic went off with one in force).
+                int ask = AutoOn ? boostAsk : 0;
+                if (await Task.Run(() => m.Write(100, ask))) Log.Write($"hdr boost: {m.Label} {(ask > 0 ? $"+{ask / 1000.0 * 80:0} nits above the slider's top" : "off")}");
                 if (gen != generation) return;
             }
             // Apply cleared this monitor's offset while the write was under way: merge that clear into our result.

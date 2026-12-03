@@ -70,12 +70,56 @@ static class Native {
     public static int? GetSdr(Display d) {
         var w = new WhiteGet { H = H<WhiteGet>(GET_SDR_WHITE, d.Adapter, d.TargetId) };
         if (Get(ref w) != 0 || w.Level < 1000) return null;
-        return (int)Math.Round((w.Level - 1000) / 50.0, MidpointRounding.AwayFromZero);
+        return Math.Min(100, (int)Math.Round((w.Level - 1000) / 50.0, MidpointRounding.AwayFromZero));   // a boosted level reads as the top
     }
-    /// True when Windows accepted the change.
-    public static bool SetSdr(Display d, int v) {
-        var w = new WhiteSet { H = H<WhiteSet>(SET_SDR_WHITE, d.Adapter, d.TargetId), Level = (uint)(1000 + Math.Clamp(v, 0, 100) * 50), Final = 1 };
+    /// True when Windows accepted the change. `extraRaw` (HdrBoost.ExtraRaw) goes above the slider's top, 1000 per 80 nits.
+    public static bool SetSdr(Display d, int v, int extraRaw = 0) {
+        int level = 1000 + Math.Clamp(v, 0, 100) * 50 + (v >= 100 ? Math.Clamp(extraRaw, 0, 20000) : 0);
+        var w = new WhiteSet { H = H<WhiteSet>(SET_SDR_WHITE, d.Adapter, d.TargetId), Level = (uint)level, Final = 1 };
         return Set(ref w) == 0;
+    }
+}
+
+/// The peak light a display reports (DXGI output description 1, the public way to ask), in nits.
+/// Called through the interfaces' method tables so no COM wrappers are needed; any failure means "unknown",
+/// and unknown means no boost.
+static class Dxgi {
+    [DllImport("dxgi")] static extern int CreateDXGIFactory1(ref Guid riid, out IntPtr factory);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int EnumFn(IntPtr self, uint index, out IntPtr obj);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int QueryFn(IntPtr self, ref Guid iid, out IntPtr obj);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int DescFn(IntPtr self, IntPtr desc);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate uint ReleaseFn(IntPtr self);
+    static T Slot<T>(IntPtr obj, int index) where T : Delegate =>
+        Marshal.GetDelegateForFunctionPointer<T>(Marshal.ReadIntPtr(Marshal.ReadIntPtr(obj), index * IntPtr.Size));
+    static void Release(IntPtr obj) { if (obj != IntPtr.Zero) Slot<ReleaseFn>(obj, 2)(obj); }
+    const int QUERY = 0, ENUM_ADAPTERS1 = 12, ENUM_OUTPUTS = 7, GET_DESC1 = 27;   // method table positions
+    const int DESC_SIZE = 256, MAX_LUMINANCE_AT = 140;                              // DXGI_OUTPUT_DESC1 (x64)
+
+    /// Peak nits of the display on this GDI device ("\\.\DISPLAY1"), or null when it is not reported.
+    public static double? PeakNits(string gdi) {
+        IntPtr factory = IntPtr.Zero, desc = Marshal.AllocHGlobal(DESC_SIZE);
+        try {
+            var f1 = new Guid("770aae78-f26f-4dba-a829-253c83d1b387"); var o6 = new Guid("068346e8-aaec-4b84-add7-137f513f77a1");
+            if (CreateDXGIFactory1(ref f1, out factory) != 0) return null;
+            for (uint a = 0; Slot<EnumFn>(factory, ENUM_ADAPTERS1)(factory, a, out var adapter) == 0; a++) {
+                try {
+                    for (uint o = 0; Slot<EnumFn>(adapter, ENUM_OUTPUTS)(adapter, o, out var output) == 0; o++) {
+                        try {
+                            if (Slot<QueryFn>(output, QUERY)(output, ref o6, out var output6) != 0) continue;
+                            try {
+                                for (int i = 0; i < DESC_SIZE; i += 8) Marshal.WriteInt64(desc, i, 0);
+                                if (Slot<DescFn>(output6, GET_DESC1)(output6, desc) != 0) continue;
+                                if (!string.Equals(Marshal.PtrToStringUni(desc, 32).Split('\0')[0], gdi, StringComparison.OrdinalIgnoreCase)) continue;
+                                float peak = BitConverter.Int32BitsToSingle(Marshal.ReadInt32(desc, MAX_LUMINANCE_AT));
+                                return float.IsFinite(peak) && peak > 0 ? peak : null;
+                            } finally { Release(output6); }
+                        } finally { Release(output); }
+                    }
+                } finally { Release(adapter); }
+            }
+            return null;
+        } catch (Exception) { return null; }
+        finally { Release(factory); Marshal.FreeHGlobal(desc); }
     }
 }
 
@@ -275,7 +319,21 @@ sealed class Mon {
     /// The monitor's level as a position on its scale: DDC or SDR white level, with the picture factor in force.
     public int? Read() => D.Hdr ? Native.GetSdr(D) : Ddc.Get(D.Gdi) is int h ? DimBelow.Scale(h, Gamma.Applied(D.Gdi), Dim) : null;
     /// An automatic level; false when the monitor did not take it.
-    public bool Write(int v) => D.Hdr ? Native.SetSdr(D, v) : WriteScale(v);
+    public bool Write(int v, int extraRaw = 0) {
+        if (!D.Hdr) return WriteScale(v);
+        bool ok = Native.SetSdr(D, v, extraRaw);
+        if (ok) BoostRaw = v >= 100 ? extraRaw : 0;
+        return ok;
+    }
+    /// The HDR boost Daylit last put above the slider's top (HdrBoost.ExtraRaw units); 0 = none.
+    public int BoostRaw;
+    double? peak; bool peakAsked;
+    /// The display's reported peak light in nits (Dxgi), asked once per display change and only when `hdrBoost` is set.
+    public double? PeakNits() {
+        if (!D.Hdr || HdrBoost.Effective(Spec?.HdrBoost) <= 0) return null;
+        if (!peakAsked) { peakAsked = true; peak = Dxgi.PeakNits(D.Gdi); Log.Write($"hdr boost: {Label} reports a peak of {(peak is double p ? $"{p:0} nits" : "unknown (no boost)")}"); }
+        return peak;
+    }
     /// `v` is a position on the scale: the hardware level over DDC, plus a picture factor below the hardware's lowest.
     /// Darker: the picture first, then the hardware; brighter: the other way round. A refused picture step is a failed
     /// write, and with the picture first the hardware stays where it was.
@@ -296,7 +354,7 @@ sealed class Mon {
     /// for it and only the newest waiting value is sent.
     public void WriteSoon(int v, Action? reverted = null) {
         var d = D;
-        if (d.Hdr) { Native.SetSdr(d, v); return; }
+        if (d.Hdr) { if (Native.SetSdr(d, v)) BoostRaw = 0; return; }   // by hand: the slider's own range, no boost
         var ui = SynchronizationContext.Current;   // the answer is recorded on the UI thread
         lock (writeLock) { want = v; if (writing) return; writing = true; }
         Task.Run(() => {

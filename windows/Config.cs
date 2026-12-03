@@ -45,6 +45,7 @@ sealed class MonitorConfig {
     public double? NightLights { get; set; }  // optional: after sunset with the room lights on (none: night + the lights boost)
     public double? Contrast { get; set; }     // fixed contrast 0–100 over DDC/CI (VCP 0x12), set at start and after a display change
     public double? DimBelow { get; set; }     // 0–90: how far software dimming may go below hardware 0 (Rules.cs DimBelow); missing or 0 = off
+    public double? HdrBoost { get; set; }     // 0–100: share of the display's reported HDR headroom automatic mode may use on the brightest days (Rules.cs HdrBoost); missing or 0 = off
     public MonitorHa? HomeAssistant { get; set; }
 }
 
@@ -152,6 +153,9 @@ sealed class Config {
         foreach (var m in c.Monitors ?? [])
             if (m?.DimBelow is double dbv && !(double.IsFinite(dbv) && dbv >= 0 && dbv <= Daylit.DimBelow.MaxDim))
                 return $"config.json: monitor \"{m.Match}\" dimBelow is 0 to {(int)Daylit.DimBelow.MaxDim}";
+        foreach (var m in c.Monitors ?? [])
+            if (m?.HdrBoost is double hbv && !(double.IsFinite(hbv) && hbv >= 0 && hbv <= Daylit.HdrBoost.MaxCap))
+                return $"config.json: monitor \"{m.Match}\" hdrBoost is 0 to {(int)Daylit.HdrBoost.MaxCap}";
         foreach (var (key, id) in ids)
             if (id != null && !IsEntityId(id)) return $"config.json: {key} is not an entity id like light.office";
         if (c.Location is { } l && (l.Latitude is < -90 or > 90 || l.Longitude is < -180 or > 180))

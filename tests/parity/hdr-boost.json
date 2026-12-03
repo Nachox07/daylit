@@ -1,0 +1,28 @@
+{
+  "about": "HDR brightness boost (HdrBoost in Rules): how strongly the situation calls for it, how much raw SDR white level it adds above the slider's top (1000 per 80 nits) and the configured cap.",
+  "cases": [
+    {"name": "high sun, blind up and a clear sky call for the full boost", "fn": "boostStrength", "in": {"elev": 60, "blind": 100, "sky": 1}, "out": 1},
+    {"name": "no blind and no sensor do not hold it back", "fn": "boostStrength", "in": {"elev": 70, "blind": null, "sky": null}, "out": 1},
+    {"name": "a sun halfway up the ramp is half", "fn": "boostStrength", "in": {"elev": 50, "blind": 100, "sky": 1}, "out": 0.5},
+    {"name": "a low sun gives none", "fn": "boostStrength", "in": {"elev": 30, "blind": 100, "sky": 1}, "out": 0},
+    {"name": "a half-closed blind gives none", "fn": "boostStrength", "in": {"elev": 70, "blind": 70, "sky": 1}, "out": 0},
+    {"name": "a blind nearly up is half", "fn": "boostStrength", "in": {"elev": 70, "blind": 90, "sky": 1}, "out": 0.5},
+    {"name": "an overcast sky gives none", "fn": "boostStrength", "in": {"elev": 70, "blind": 100, "sky": 0.7}, "out": 0},
+    {"name": "the weakest of the three decides", "fn": "boostStrength", "in": {"elev": 60, "blind": 90, "sky": 1}, "out": 0.5},
+    {"name": "a reading that is not a number gives none", "fn": "boostStrength", "in": {"elev": "NaN", "blind": 100, "sky": 1}, "out": 0},
+    {"name": "the whole allowed headroom at full strength", "fn": "boostExtraRaw", "in": {"peak": 1000, "cap": 100, "level": 100, "strength": 1}, "out": 6500},
+    {"name": "a cap of 50 uses half the headroom", "fn": "boostExtraRaw", "in": {"peak": 1000, "cap": 50, "level": 100, "strength": 1}, "out": 3250},
+    {"name": "half strength uses half the headroom", "fn": "boostExtraRaw", "in": {"peak": 1000, "cap": 100, "level": 100, "strength": 0.5}, "out": 3250},
+    {"name": "a cap above 100 counts as 100", "fn": "boostExtraRaw", "in": {"peak": 1000, "cap": 300, "level": 100, "strength": 1}, "out": 6500},
+    {"name": "no cap in the config is off", "fn": "boostExtraRaw", "in": {"peak": 1000, "cap": null, "level": 100, "strength": 1}, "out": 0},
+    {"name": "a cap of 0 is off", "fn": "boostExtraRaw", "in": {"peak": 1000, "cap": 0, "level": 100, "strength": 1}, "out": 0},
+    {"name": "a level below the top gets none", "fn": "boostExtraRaw", "in": {"peak": 1000, "cap": 100, "level": 70, "strength": 1}, "out": 0},
+    {"name": "a display that reports no peak gets none", "fn": "boostExtraRaw", "in": {"peak": null, "cap": 100, "level": 100, "strength": 1}, "out": 0},
+    {"name": "a display with under 10 percent headroom gets none", "fn": "boostExtraRaw", "in": {"peak": 520, "cap": 100, "level": 100, "strength": 1}, "out": 0},
+    {"name": "a display at the slider's top has no headroom", "fn": "boostExtraRaw", "in": {"peak": 400, "cap": 100, "level": 100, "strength": 1}, "out": 0},
+    {"name": "a cap in range is used", "fn": "boostEffective", "in": {"v": 40}, "out": 40},
+    {"name": "unset cap is off", "fn": "boostEffective", "in": {"v": null}, "out": 0},
+    {"name": "a negative cap is off", "fn": "boostEffective", "in": {"v": -5}, "out": 0},
+    {"name": "a cap above 100 is 100", "fn": "boostEffective", "in": {"v": 250}, "out": 100}
+  ]
+}

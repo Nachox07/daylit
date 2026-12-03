@@ -21,6 +21,7 @@
       "day": 70, "blindDown": 40, "night": 20,
       "contrast": 60,
       "dimBelow": 50,
+      "hdrBoost": 50,
       "homeAssistant": {
         "sensor": "sensor.daylit_left_monitor",
         "day": "input_number.daylit_left_day",

@@ -42,6 +42,7 @@ public struct MonitorConfig: Decodable {
     public var nightLights: Double?     // optional: after sunset with the room lights on (none: night + the lights boost)
     public var contrast: Double?        // fixed contrast 0–100 over DDC (VCP 0x12), set at start and after a display change
     public var dimBelow: Double?        // 0–90: how far software dimming may go below hardware 0 (DimBelow); missing or 0 = off
+    public var hdrBoost: Double?        // 0–100: share of the display's reported HDR headroom automatic mode may use on the brightest days (HdrBoost); Windows only; missing or 0 = off
     public var homeAssistant: MonitorHA?
 }
 
@@ -148,6 +149,9 @@ public struct Config: Decodable {
             }
             if let v = m.dimBelow, !(v.isFinite && (0...DimBelow.maxDim).contains(v)) {
                 return "config.json: monitor \"\(m.match)\" dimBelow is 0 to \(Int(DimBelow.maxDim))"
+            }
+            if let v = m.hdrBoost, !(v.isFinite && (0...HdrBoost.maxCap).contains(v)) {
+                return "config.json: monitor \"\(m.match)\" hdrBoost is 0 to \(Int(HdrBoost.maxCap))"
             }
         }
         for (key, v) in ids { if let v, !Self.isEntityId(v) { return "config.json: \(key) is not an entity id like light.office" } }

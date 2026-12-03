@@ -665,6 +665,45 @@ public enum DimBelow {
     }
 }
 
+/// HDR brightness boost (config `hdrBoost`, 0–100, default 0 = off): on a display that reports more peak light than
+/// the SDR slider reaches, the level may go above the slider's top on the brightest days. `hdrBoost` is the share of
+/// the display's reported headroom (its peak nits above the slider's top, 480) Daylit may use.
+/// Only automatic mode uses it, only while the target is already at the top (100), and only with the sun high,
+/// the blind fully up and a clear sky: `strength` is the least of those three, 0…1, each ramping over a short span.
+/// A display reporting under 10 % headroom has none.
+public enum HdrBoost {
+    public static let maxCap: Double = 100
+    /// Nits at the top of the SDR slider (Windows: raw level 6000 = 6 x 80).
+    public static let sliderTopNits: Double = 480
+    /// The sun's height where the boost starts, and where it is complete.
+    public static let sunFrom: Double = 40, sunFull: Double = 60
+    /// The blind position (100 = open) where it starts, and where it is complete.
+    public static let blindFrom: Double = 80, blindFull: Double = 100
+    /// The clear-sky share (0…1, a daylight sensor) where it starts, and where it is complete.
+    public static let skyFrom: Double = 0.8, skyFull: Double = 1
+    public static func effective(_ configured: Double?) -> Double {
+        guard let c = configured, c.isFinite, c > 0 else { return 0 }
+        return min(c, maxCap)
+    }
+    static func ramp(_ v: Double, _ from: Double, _ full: Double) -> Double {
+        guard v.isFinite else { return 0 }
+        return min(1, max(0, (v - from) / (full - from)))
+    }
+    /// 0…1: how much of the allowed boost the situation calls for. `blind` is nil without a blind and `sky` nil
+    /// without a daylight sensor: neither then holds the boost back.
+    public static func strength(elev: Double, blind: Double?, sky: Double?) -> Double {
+        min(ramp(elev, sunFrom, sunFull), blind.map { ramp($0, blindFrom, blindFull) } ?? 1, sky.map { ramp($0, skyFrom, skyFull) } ?? 1)
+    }
+    /// Raw SDR white level to add above the slider's top (1000 per 80 nits), 0 when there is nothing to add.
+    public static func extraRaw(peakNits: Double?, cap: Double?, level: Int, strength: Double) -> Int {
+        guard level >= 100, let peak = peakNits, peak.isFinite, strength.isFinite else { return 0 }
+        let headroom = peak - sliderTopNits
+        guard headroom >= sliderTopNits * 0.1 else { return 0 }
+        let nits = headroom * effective(cap) / 100 * min(1, max(0, strength))
+        return Int((nits / 80 * 1000).rounded(.toNearestOrAwayFromZero))
+    }
+}
+
 /// Keyboard shortcuts that would fight over the same keys.
 public enum ShortcutRule {
     /// Indices of the first two combinations with the same key and modifiers, or nil.
