@@ -210,6 +210,7 @@ import DaylitCore
             var m = Mon(id: s.id, uuid: s.uuid, name: s.name, label: cfg?.label ?? s.name, control: control,
                         day: cfg?.day ?? 70, blindDown: cfg?.blindDown ?? 40, night: cfg?.night ?? 20, ha: cfg?.homeAssistant)
             m.contrast = cfg?.contrast
+            m.colorProfile = cfg?.colorProfile; m.colorProfileDark = cfg?.colorProfileDark; m.colorByAppearance = cfg?.colorByAppearance ?? false
             m.nightLights = cfg?.nightLights
             m.haURL = config.homeAssistant?.url
             if control == .ddc { m.level = 50 }   // a starting guess until the monitor reports (or a write sets it)
@@ -220,6 +221,7 @@ import DaylitCore
             }
             if let o = old[s.uuid] {
                 m.level = o.level
+                m.colorSeen = o.colorSeen
                 // Another "set" helper, or another Home Assistant: its current value is not a command (HACacheRule).
                 if !HACacheRule.stale(oldURL: o.haURL, newURL: m.haURL, oldEntity: o.ha?.set, newEntity: m.ha?.set) {
                     m.remoteSeen = o.remoteSeen; m.remoteValue = o.remoteValue
@@ -255,7 +257,37 @@ import DaylitCore
         for k in recorder.pending.keys where !present.contains(k) { recorder.drop(k) }   // an unplugged monitor's change did not hold
         builtIn = config.builtIn == false ? nil : builtInScreen()
         applyContrast()
+        applyColor()
         refresh()
+    }
+
+    /// The color profile each display should have now (ColorRule): written when its choice is new for this stretch of
+    /// light or dark mode, never over a change made by hand in the same stretch. Local to this Mac, so it does not wait
+    /// for the user to be back, and it runs with no source and on battery too.
+    func applyColor() {
+        let dark = Appearance.isDark
+        for i in mons.indices {
+            let m = mons[i]
+            let target = ColorRule.choice(profile: m.colorProfile, preset: nil, darkProfile: m.colorProfileDark, darkPreset: nil,
+                                          byAppearance: m.colorByAppearance, dark: dark).profile
+            let period = ColorRule.period(byAppearance: m.colorByAppearance, dark: dark)
+            guard let target, ColorRule.isFresh(target: target, seen: m.colorSeen, period: period) else { continue }
+            let settled = ColorRule.Seen(period: period, target: target)
+            if m.colorFailed == settled { continue }
+            switch ColorRule.decide(target: target, current: ColorProfiles.current(m.id), seen: m.colorSeen, period: period) {
+            case .skip: break
+            case .record: mons[i].colorSeen = settled
+            case .write:
+                if let why = ColorProfiles.set(target, uuid: m.uuid) {
+                    // Not recorded as settled, and not tried again until the next display change, wake or reload.
+                    Log.write("color: \(m.label) did not take \"\(target)\": \(why)")
+                    mons[i].colorFailed = settled
+                } else {
+                    mons[i].colorSeen = settled
+                    Log.write("color: \(m.label) set to \"\(target)\"" + (m.colorByAppearance ? " (\(dark ? "dark" : "light") mode)" : ""))
+                }
+            }
+        }
     }
 
     /// The configured contrast, written once per redetect (start, reload, display change, wake), ahead
@@ -295,6 +327,7 @@ import DaylitCore
         let probe = externalScreens().map { "\($0.uuid)=\(Native.usable($0.id))" }.joined(separator: ",")
         if probe != lastProbe { let first = lastProbe == nil; lastProbe = probe; if !first { redetect(); return } }
         applyContrast()   // one left pending while idle, also with no source or paused on battery
+        applyColor()      // a switch of light / dark mode, from the system or from Daylit
         let battery = Power.onBattery
         if battery != onBattery {
             onBattery = battery

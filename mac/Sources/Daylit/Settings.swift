@@ -135,6 +135,10 @@ struct MonitorDraft: Identifiable {
     var contrastLoaded = ""        // what the box showed on load: unchanged text keeps the file's value, decimals included
     var nightLights = ""           // "Lights on": empty = not set (night + the room-lights boost)
     var nightLightsLoaded = ""
+    var colorNames: [String] = []  // display profiles to pick from; empty: no pickers, and the file's color keys are kept
+    var colorProfile: String? = nil, colorProfileDark: String? = nil   // nil = leave the profile alone
+    var colorByAppearance = false  // one profile for light mode and one for dark
+    var colorPreset: Int? = nil, colorPresetDark: Int? = nil   // kept as loaded: color presets are set on Windows only
 }
 
 struct SettingsView: View {
@@ -239,6 +243,22 @@ struct SettingsView: View {
         .overlay(alignment: .top) { Divider() }
     }
 
+    /// The profile pickers of a display: one, or a light and a dark one when it follows the appearance.
+    @ViewBuilder func colorRows(_ d: Binding<MonitorDraft>) -> some View {
+        colorPicker(d.colorByAppearance.wrappedValue ? "Light mode profile" : "Color profile", d.colorProfile, d.wrappedValue.colorNames)
+        Toggle(isOn: d.colorByAppearance) { Row("Switch with light and dark mode", "circle.lefthalf.filled") }
+        if d.colorByAppearance.wrappedValue { colorPicker("Dark mode profile", d.colorProfileDark, d.wrappedValue.colorNames) }
+    }
+
+    func colorPicker(_ title: String, _ choice: Binding<String?>, _ names: [String]) -> some View {
+        // A profile named in the file that is not installed here stays pickable, so opening Settings never drops it.
+        let all = names + (choice.wrappedValue.map { c in names.contains { ColorRule.same($0, c) } ? [] : [c] } ?? [])
+        return Picker(selection: choice) {
+            Text("Don't change").tag(String?.none)
+            ForEach(all, id: \.self) { n in Text(names.contains(n) ? n : n + " (not installed)").tag(String?.some(n)) }
+        } label: { Row(title, "paintpalette") }
+    }
+
     var displaysPane: some View {
         Form {
             if monitors.isEmpty {
@@ -272,6 +292,7 @@ struct SettingsView: View {
                             }
                         } label: { Row("Contrast", "circle.lefthalf.filled") }
                     }
+                    if !d.colorNames.isEmpty { colorRows($d) }
                     if let now = rightNow(d) {
                         LabeledContent("Right now") {
                             Text("\(now)%").font(.title3.weight(.semibold)).monospacedDigit()
@@ -624,6 +645,7 @@ struct SettingsView: View {
         if showsNightLights { s += " Lights on: after sunset with the room lights on; empty keeps Night plus the room-lights boost." }
         if d.haLevels { s += " Home Assistant helpers set these levels; these apply only when it cannot be reached." }
         if d.contrastApplies { s += " Contrast is set when the monitor is detected; empty leaves it to the monitor." }
+        if !d.colorNames.isEmpty { s += " A color profile is set when you save and at each switch between light and dark mode; one you pick yourself stays until the next switch." }
         return s
     }
 
@@ -653,7 +675,9 @@ struct SettingsView: View {
                                 contrastApplies: mon.control == .ddc, contrast: cfg?.contrast.map { Self.fmt($0) } ?? "",
                                 contrastLoaded: cfg?.contrast.map { Self.fmt($0) } ?? "",
                                 nightLights: cfg?.nightLights.map { Self.fmt($0) } ?? "",
-                                nightLightsLoaded: cfg?.nightLights.map { Self.fmt($0) } ?? "")
+                                nightLightsLoaded: cfg?.nightLights.map { Self.fmt($0) } ?? "",
+                                colorNames: ColorProfiles.names(for: mon.uuid), colorProfile: cfg?.colorProfile, colorProfileDark: cfg?.colorProfileDark,
+                                colorByAppearance: cfg?.colorByAppearance ?? false, colorPreset: cfg?.colorPreset, colorPresetDark: cfg?.colorPresetDark)
         }
         error = opened.blockedReason   // an evicted or unreadable file shows defaults here; save() refuses until it reads
         note = opened.data.map(ConfigText.hasComments) == true ? "Saving removes the comments in config.json." : nil
@@ -687,6 +711,9 @@ struct SettingsView: View {
                 if !ok { error = "Lights on for \(d.label) is 0 to 100, or empty to keep Night plus the room-lights boost."; return nil }
                 me.nightLightsEditable = !keep; me.nightLights = v
             }
+            me.colorEditable = !d.colorNames.isEmpty
+            me.colorProfile = d.colorProfile; me.colorProfileDark = d.colorProfileDark; me.colorByAppearance = d.colorByAppearance
+            me.colorPreset = d.colorPreset; me.colorPresetDark = d.colorPresetDark
             mons.append(me)
         }
         var e = SettingsEdit(source: source, latitude: coords?.0, longitude: coords?.1,
