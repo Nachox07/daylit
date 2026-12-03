@@ -74,28 +74,11 @@ struct Panel: View {
         .frame(width: 320)
     }
 
-    /// Everything that is set once and left alone lives here, so the panel stays short.
+    /// Everything that is set once and left alone lives here, so the panel stays short. The items are in
+    /// GearMenu.swift, shared with the menu-bar icon's right-click menu.
     var gearMenu: some View {
         Menu {
-            Button("Settings…") { SettingsWindow.show(m) }
-            if m.tvOn { Button("Turn Off TV Mode") { TVMode.shared.stop("turned off from the menu") } }
-            else { Button("Turn On TV Mode") { TVMode.shared.turnOnFromMenu() } }
-            Divider()
-            Button(m.dark ? "Switch to Light Mode" : "Switch to Dark Mode") { m.toggleDark() }
-            Toggle("Light or Dark Mode from Daylight", isOn: Binding(get: { m.lookOn }, set: { m.setLook($0) }))
-                .disabled(m.source == .off)
-            if m.hasBattery {
-                Toggle("Pause on Battery", isOn: Binding(get: { m.pauseOnBattery }, set: { m.setPause($0) }))
-            }
-            Toggle("Open at Login", isOn: Binding(get: { m.login }, set: { m.setLogin($0) }))
-            Divider()
-            Button("Keyboard Shortcuts…") { ShortcutsWindow.show() }
-            if m.source == .homeAssistant { Button("Home Assistant Token…") { TokenWindow.show(m) } }
-            Button("Open Config File…") { m.openConfig() }
-            Button("Reload Config") { m.reload() }
-            Button("Check for Updates…") { Task { await m.checkForUpdates(manual: true) } }
-            Divider()
-            Button("Quit Daylit") { NSApp.terminate(nil) }
+            GearMenuContent(m: m)
         } label: { Image(systemName: "gearshape") }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .help("Settings").accessibilityLabel("Settings")

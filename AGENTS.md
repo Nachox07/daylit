@@ -150,6 +150,8 @@ computer right now, or no token stored yet) and which config entry matched which
   shows the installed version; `--version` prints it.
 - macOS only: `--tv on|off|status` is TV mode for streaming to a 16:9 TV ([docs/setup.md → TV mode](docs/setup.md#tv-mode-for-streaming-macos)).
   It takes over the screens, so run it only when the user asks, never during their stream.
+- On macOS, right-click or control-click on the menu-bar icon shows the gear menu's items (one list in
+  `GearMenu.swift` feeds both); a left click opens the panel.
 - The gear menu's *Settings…* window lets the user change the source, location, levels, contrast (DDC
   monitors), dim below minimum, software brightness and Home Assistant entities later without editing JSON; it keeps every other key in the file.
 - "Open at sign-in" / "Open at login", *Pause on battery* and *Light or dark mode from daylight* are
