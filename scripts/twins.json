@@ -13,7 +13,7 @@
     { "name": "update check (app)", "mac": ["mac/Sources/Daylit/Updates.swift"], "windows": ["windows/Updates.cs"] },
     { "name": "controller and the tick", "mac": ["mac/Sources/Daylit/Model.swift"], "windows": ["windows/App.cs"] },
     { "name": "app shell: menu-bar / tray item, startup", "mac": ["mac/Sources/Daylit/App.swift"], "windows": ["windows/App.cs", "windows/Ui.cs"] },
-    { "name": "panel, indicator, shortcuts window", "mac": ["mac/Sources/Daylit/UI.swift"], "windows": ["windows/Ui.cs"] },
+    { "name": "panel, indicator, shortcuts window", "mac": ["mac/Sources/Daylit/UI.swift", "mac/Sources/Daylit/GearMenu.swift"], "windows": ["windows/Ui.cs"] },
     { "name": "brightness keys and global shortcuts", "mac": ["mac/Sources/Daylit/Keys.swift"], "windows": ["windows/Ui.cs", "windows/App.cs"] },
     { "name": "token dialog and credential store", "mac": ["mac/Sources/Daylit/Token.swift"], "windows": ["windows/Ui.cs", "windows/Sources.cs"] },
     { "name": "Home Assistant calls", "mac": ["mac/Sources/Daylit/Sources.swift"], "windows": ["windows/Sources.cs"] },
