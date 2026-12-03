@@ -27,6 +27,7 @@ import DaylitCore
     @Published private(set) var now: Double = ProcessInfo.processInfo.systemUptime
     @Published var message: String?
     private var timer: Timer?
+    private var observer: NSObjectProtocol?
     /// Snapshots and tests: made-up displays, and nothing is ever applied.
     private let preview: Bool
 
@@ -39,11 +40,15 @@ import DaylitCore
     }
 
     func session(_ uuid: String) -> ModeSession { trials.session(uuid) }
-    /// Nothing can be changed while any display waits for its answer: keeping one saves the whole layout.
-    func canChange(_ uuid: String) -> Bool { !trials.anyTrying && trials.canChange(uuid) }
+    /// Nothing can be changed while a display waits for its answer or for its rollback.
+    func canChange(_ uuid: String) -> Bool { trials.canChange(uuid) }
 
-    /// Reads the displays again: when the pane opens, when the screens change, and while a revert waits for
-    /// its display. A trial outlives its display going away for a moment.
+    /// The displays that exist right now, by UUID, read fresh: never from `entries`, which can be stale.
+    private func live() -> [String: CGDirectDisplayID] {
+        Dictionary(externalScreens().map { ($0.uuid, $0.id) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// Reads the displays again (the pane opens, the screens change) and retries any rollback.
     func refresh() {
         guard !preview else { return }
         entries = externalScreens().compactMap { s -> Entry? in
@@ -51,7 +56,7 @@ import DaylitCore
             return Entry(id: s.uuid, displayID: s.id, name: s.name, modes: Self.modes(s.id).map(\.info), current: cur)
         }
         now = ProcessInfo.processInfo.systemUptime
-        for r in trials.arrived(present: Set(entries.map(\.id)), now: now) { restore(r, why: "went back after the screen returned") }
+        rollBack()
         updateTimer()
     }
 
@@ -59,15 +64,16 @@ import DaylitCore
 
     /// Applies the mode for `size` and density, keeping the refresh rate when the size has it.
     func choose(_ uuid: String, size: DisplaySize, hiDPI: Bool, refresh: Double?) {
-        guard trials.canChange(uuid),
-              let e = entries.first(where: { $0.id == uuid }),
-              let want = DisplayModes.pick(e.modes, size: size, hiDPI: hiDPI, refresh: refresh) else { return }
-        guard !e.current.same(as: want) else { return }
+        guard trials.canChange(uuid), let e = entries.first(where: { $0.id == uuid }),
+              let want = DisplayModes.pick(e.modes, size: size, hiDPI: hiDPI, refresh: refresh),
+              !e.current.same(as: want) else { return }
         message = nil
-        if !preview && !Self.apply(e.displayID, want, permanently: false) {
-            message = "macOS would not switch \(e.name) to \(Self.describe(want))."
-            Log.write("screen: \(e.name): macOS refused \(Self.describe(want))")
-            return
+        if !preview {
+            guard let id = live()[uuid], Self.apply(id, want, permanently: false) else {
+                message = "macOS would not switch \(e.name) to \(Self.describe(want))."
+                Log.write("screen: \(e.name): macOS refused \(Self.describe(want))")
+                return
+            }
         }
         now = ProcessInfo.processInfo.systemUptime   // the countdown starts from this moment
         trials.started(uuid, from: e.current, now: now)
@@ -81,9 +87,11 @@ import DaylitCore
         now = ProcessInfo.processInfo.systemUptime
         guard let e = entries.first(where: { $0.id == uuid }) else { return }
         guard trials.canKeep(uuid, now: now) else { tick(); return }
-        if !preview && !Self.apply(e.displayID, e.current, permanently: true) {
-            message = "macOS would not save it; going back."
-            revert(uuid); return
+        if !preview {
+            guard let id = live()[uuid], Self.apply(id, e.current, permanently: true) else {
+                message = "macOS would not save it; going back."
+                revert(uuid); return
+            }
         }
         trials.keep(uuid, now: now)
         Log.write("screen: kept \(Self.describe(e.current)) on \(e.name)")
@@ -91,68 +99,73 @@ import DaylitCore
     }
 
     func revert(_ uuid: String) {
-        guard let back = trials.revert(uuid) else { return }
-        restore(.init(uuid: uuid, mode: back), why: "reverted")
+        trials.revert(uuid)
+        rollBack()
         updateTimer()
     }
 
-    /// Goes back to the previous kept mode, saved for good (it is what was saved before).
+    /// Goes back to the previous kept mode, saved for good (it is what was saved before). Only that exact
+    /// mode: if macOS does not list it now, nothing changes and the history entry stays.
     func undo(_ uuid: String) {
-        guard let e = entries.first(where: { $0.id == uuid }), let back = trials.undo(uuid) else { return }
-        if !preview && !Self.apply(e.displayID, back, permanently: true) {
-            message = "macOS would not switch \(e.name) back. Use System Settings → Displays."
-            Log.write("screen: \(e.name): could not undo to \(Self.describe(back))")
-            return
+        guard let e = entries.first(where: { $0.id == uuid }), let back = trials.undoTarget(uuid) else { return }
+        if !preview {
+            guard let id = live()[uuid], Self.apply(id, back, permanently: true) else {
+                message = "\(e.name) could not go back to \(Self.describe(back)) right now. Use System Settings → Displays."
+                Log.write("screen: \(e.name): could not undo to \(Self.describe(back))")
+                return
+            }
         }
+        trials.undone(uuid)
         if let i = entries.firstIndex(where: { $0.id == uuid }) { entries[i].current = back }
         Log.write("screen: \(e.name) undone: \(Self.describe(back))")
     }
 
     // MARK: internals
 
-    /// Puts a mode back for this app only: a trial that is rejected must not change what is saved. If macOS
-    /// refuses, the user is told; the whole saved layout is not restored behind their back.
-    private func restore(_ r: ModeTrials.Restore, why: String) {
-        guard let e = entries.first(where: { $0.id == r.uuid }) else { return }
-        let name = e.name, id = e.displayID
-        if preview {
-            if let i = entries.firstIndex(where: { $0.id == r.uuid }) { entries[i].current = r.mode }
-            return
+    /// Applies every queued rollback whose display is there right now (by UUID, fresh read), for this app
+    /// only: a rejected trial must not change what is saved. A rollback that macOS does not take stays
+    /// queued and is tried again every second and at every screen change.
+    private func rollBack() {
+        let present = preview ? Set(entries.map(\.id)) : Set(live().keys)
+        for r in trials.due(present: present) {
+            let name = entries.first(where: { $0.id == r.uuid })?.name ?? "A screen"
+            if !preview {
+                guard let id = live()[r.uuid], Self.apply(id, r.mode, permanently: false) else { continue }
+                if let i = entries.firstIndex(where: { $0.id == r.uuid }), let cur = Self.currentMode(id) { entries[i].current = cur }
+            } else if let i = entries.firstIndex(where: { $0.id == r.uuid }) { entries[i].current = r.mode }
+            trials.restored(r.uuid)
+            Log.write("screen: \(name) went back to \(Self.describe(r.mode))")
         }
-        if Self.apply(id, r.mode, permanently: false) {
-            Log.write("screen: \(name) \(why): \(Self.describe(r.mode))")
-        } else {
-            message = "\(name) could not go back by itself. Pick its size again, or use System Settings → Displays."
-            Log.write("screen: \(name) could not go back to \(Self.describe(r.mode))")
+        if trials.pending.keys.contains(where: { present.contains($0) }) {
+            message = "A screen could not go back by itself yet; Daylit keeps trying. Or use System Settings → Displays."
         }
-        refreshEntryOnly(r.uuid)
     }
 
-    /// Re-reads one display's current mode (after an apply), without touching timers or pending reverts.
-    private func refreshEntryOnly(_ uuid: String) {
-        guard let i = entries.firstIndex(where: { $0.id == uuid }), let cur = Self.currentMode(entries[i].displayID) else { return }
-        entries[i].current = cur
-    }
-
+    /// The timer, and the screen-change observer, exist only while a trial or a rollback is open.
     private func updateTimer() {
         if trials.needsTimer {
-            guard timer == nil else { return }
-            let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
-            t.tolerance = 0.1
-            RunLoop.main.add(t, forMode: .common)   // also while a menu is open or the slider is held
-            timer = t
+            if timer == nil {
+                let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+                t.tolerance = 0.1
+                RunLoop.main.add(t, forMode: .common)   // also while a menu is open or the slider is held
+                timer = t
+            }
+            if observer == nil && !preview {
+                observer = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.refresh() }
+                }
+            }
         } else {
             timer?.invalidate(); timer = nil
+            if let o = observer { NotificationCenter.default.removeObserver(o); observer = nil }
         }
     }
 
     private func tick() {
         now = ProcessInfo.processInfo.systemUptime
-        let present = Set(entries.map(\.id))
-        let backs = trials.tick(now: now, present: present)
-        if !backs.isEmpty { message = "No answer in \(Int(ModeSession.window)) seconds, so the screen went back." }
-        for r in backs { restore(r, why: "no answer in \(Int(ModeSession.window)) s, went back") }
-        if !preview && !trials.pending.isEmpty { refresh() } else { updateTimer() }
+        if !trials.tick(now: now).isEmpty { message = "No answer in \(Int(ModeSession.window)) seconds, so the screen went back." }
+        rollBack()
+        updateTimer()
     }
 
     // MARK: CoreGraphics
@@ -174,14 +187,12 @@ import DaylitCore
     /// A refusal at any step cancels the whole transaction, so nothing is half-applied.
     private static func apply(_ id: CGDirectDisplayID, _ want: DisplayMode, permanently: Bool) -> Bool {
         let all = modes(id)
-        guard let pick = DisplayModes.match(all.map(\.info), to: want), let target = all.first(where: { $0.info.id == pick.id })?.cg else { return false }
+        guard let pick = DisplayModes.exact(all.map(\.info), want), let target = all.first(where: { $0.info.id == pick.id })?.cg else { return false }
         var cfg: CGDisplayConfigRef?
         guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { return false }
         guard CGConfigureDisplayWithDisplayMode(cfg, id, target, nil) == .success else { CGCancelDisplayConfiguration(cfg); return false }
-        guard CGCompleteDisplayConfiguration(cfg, permanently ? .permanently : .forAppOnly) == .success else {
-            CGCancelDisplayConfiguration(cfg); return false
-        }
-        return true
+        // Complete consumes the handle, so a failure here is not cancelled.
+        return CGCompleteDisplayConfiguration(cfg, permanently ? .permanently : .forAppOnly) == .success
     }
 
     static func describe(_ m: DisplayMode) -> String {
@@ -230,6 +241,9 @@ private struct ScreenSection: View {
     var shown: Int { min(max(Int((dragging ?? Double(here)).rounded()), 0), max(stops.count - 1, 0)) }
     var rates: [Double] { DisplayModes.rates(e.modes, size: e.current.size, hiDPI: sharp) }
 
+    /// Any other action on this display drops a queued slider apply.
+    func dropSlider() { settle?.cancel(); settle = nil; dragging = nil }
+
     func applySlider() {
         guard let d = dragging, !stops.isEmpty else { return }
         dragging = nil
@@ -243,7 +257,7 @@ private struct ScreenSection: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("Keep this screen setting? Going back in \(left) s.", systemImage: "timer").font(.callout.weight(.semibold))
                     HStack {
-                        Button("Keep") { c.keep(e.id) }.keyboardShortcut(.defaultAction)
+                        Button("Keep") { dropSlider(); c.keep(e.id) }.keyboardShortcut(.defaultAction)
                         Button("Go Back") { c.revert(e.id) }
                     }
                 }
@@ -271,6 +285,7 @@ private struct ScreenSection: View {
                 }
             }
             Toggle(isOn: Binding(get: { sharp }, set: { on in
+                dropSlider()
                 // Same look, doubled pixels: the nearest size the other density offers.
                 let other = DisplayModes.stops(e.modes, hiDPI: on)
                 guard let i = DisplayModes.nearestStop(other, to: e.current.size) else { return }
@@ -278,16 +293,17 @@ private struct ScreenSection: View {
             })) { Row("Sharp text", "textformat.size") }
             .disabled(!hasSharp || locked)
             if rates.count > 1, e.current.knownRefresh {
-                Picker(selection: Binding(get: { Int(e.current.refresh.rounded()) }, set: { hz in
-                    c.choose(e.id, size: e.current.size, hiDPI: sharp, refresh: Double(hz))
+                Picker(selection: Binding(get: { rates.first { abs($0 - e.current.refresh) < 0.01 } ?? e.current.refresh }, set: { hz in
+                    dropSlider()
+                    c.choose(e.id, size: e.current.size, hiDPI: sharp, refresh: hz)
                 })) {
-                    ForEach(rates, id: \.self) { Text(DisplayModes.rateText($0)).tag(Int($0.rounded())) }
+                    ForEach(rates, id: \.self) { Text(DisplayModes.rateText($0)).tag($0) }
                 } label: { Row("Refresh rate", "gauge.with.dots.needle.33percent") }
                 .disabled(locked)
             }
             HStack {
                 Spacer()
-                Button("Undo Last Change") { c.undo(e.id) }.disabled(!c.trials.canUndo(e.id) || locked)
+                Button("Undo Last Change") { dropSlider(); c.undo(e.id) }.disabled(!c.trials.canUndo(e.id) || locked)
             }
         } header: {
             Label(e.name, systemImage: "display")

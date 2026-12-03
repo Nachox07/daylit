@@ -81,10 +81,10 @@ public enum DisplayModes {
         return ordered(Array(byWidth.values))
     }
 
-    /// The refresh rates one size offers, lowest first, each once (59.94 and 60 count as one).
+    /// The refresh rates one size offers, lowest first, each once (59.94 and 60 are two).
     public static func rates(_ modes: [DisplayMode], size: DisplaySize, hiDPI: Bool) -> [Double] {
-        var seen = Set<Int>(), out: [Double] = []
-        for m in usable(modes) where m.knownRefresh && m.size == size && m.hiDPI == hiDPI && seen.insert(Int(m.refresh.rounded())).inserted { out.append(m.refresh) }
+        var seen = Set<Int>(), out: [Double] = []   // 59.94 and 60 are two rates
+        for m in usable(modes) where m.knownRefresh && m.size == size && m.hiDPI == hiDPI && seen.insert(Int((m.refresh * 100).rounded())).inserted { out.append(m.refresh) }
         return out.sorted()
     }
 
@@ -94,7 +94,8 @@ public enum DisplayModes {
         let fits = usable(modes).filter { $0.size == size && $0.hiDPI == hiDPI }
         guard !fits.isEmpty else { return nil }
         guard let refresh, refresh.isFinite, refresh > 0 else { return fits.max { ($0.refresh, -Double($0.id)) < ($1.refresh, -Double($1.id)) } }
-        return fits.min { a, b in
+        let known = fits.filter(\.knownRefresh)   // a mode with no known rate never beats one that has it
+        return (known.isEmpty ? fits : known).min { a, b in
             let da = abs(a.refresh - refresh), db = abs(b.refresh - refresh)
             if da != db { return da < db }
             if a.refresh != b.refresh { return a.refresh > b.refresh }
@@ -102,12 +103,10 @@ public enum DisplayModes {
         }
     }
 
-    /// The listed mode to apply for `want` (a mode kept earlier, possibly listed again under another id): the
-    /// same size and density, the exact rate first (59.94 before 60 when 59.94 was wanted), then the same id.
-    public static func match(_ modes: [DisplayMode], to want: DisplayMode) -> DisplayMode? {
-        modes.filter { $0.sameShape(as: want) }.min { a, b in
-            let da = abs(a.refresh - want.refresh), db = abs(b.refresh - want.refresh)
-            if da != db { return da < db }
+    /// The listed mode that is exactly `want` (size, pixels and rate, within 0.01 Hz), for putting a saved
+    /// mode back: never a near one. A mode macOS lists twice under two ids is one mode; the same id wins.
+    public static func exact(_ modes: [DisplayMode], _ want: DisplayMode) -> DisplayMode? {
+        modes.filter { $0.same(as: want) }.min { a, b in
             if (a.id == want.id) != (b.id == want.id) { return a.id == want.id }
             return a.id < b.id
         }
@@ -185,77 +184,78 @@ public struct ModeSession: Equatable, Sendable {
         return max(0, Int((deadline - now).rounded(.up)))
     }
 
-    /// The mode Undo goes back to. Not while a change waits for its answer (Revert is that). The mode is
-    /// taken off the history, and applying it needs no countdown: it showed a picture before.
-    public mutating func undo() -> DisplayMode? {
-        guard canUndo else { return nil }
-        return history.removeLast()
-    }
+    /// The mode Undo goes back to, left in the history until the switch worked (`undone()`). Not while a
+    /// change waits for its answer. No countdown: it showed a picture before.
+    public var undoTarget: DisplayMode? { canUndo ? history.last : nil }
+    public mutating func undone() { if canUndo { history.removeLast() } }
 }
 
 /// Every display's "Keep this?" session, keyed by the display's UUID: a numeric display id can be reused by
 /// another monitor, and a monitor that briefly drops out after a mode change comes back under the same UUID.
-/// Only one display may try a change at a time: keeping one change saves the whole layout, and that
-/// must never save another display's untested mode.
+/// A trial that ends (Go Back, or time up) becomes a pending rollback: it stays until it was applied
+/// (`restored`), the user picks something else on that display, or Daylit quits. While any display has a
+/// trial or a rollback waiting, no other display may change: keeping one change saves the whole layout, and
+/// that must never save another display's untested mode.
 public struct ModeTrials: Equatable, Sendable {
-    /// How long a revert that could not run (its display was gone) keeps retrying.
-    public static let retryWindow: Double = 120
-    public struct Pending: Equatable, Sendable { public let mode: DisplayMode; public let until: Double }
     public private(set) var sessions: [String: ModeSession] = [:]
-    public private(set) var pending: [String: Pending] = [:]
+    public private(set) var pending: [String: DisplayMode] = [:]
     public init() {}
 
     public func session(_ uuid: String) -> ModeSession { sessions[uuid] ?? ModeSession() }
     public var anyTrying: Bool { sessions.values.contains { $0.isTrying } }
-    /// A change may start unless another display is waiting for its answer.
-    public func canChange(_ uuid: String) -> Bool { !sessions.contains { $0.key != uuid && $0.value.isTrying } }
-    public func canUndo(_ uuid: String) -> Bool { canChange(uuid) && session(uuid).canUndo }
-    /// The timer runs while a change waits or a revert is waiting for its display to come back.
+    /// No display is trying a change, and no other display has a rollback waiting.
+    public func canChange(_ uuid: String) -> Bool { !anyTrying && !pending.keys.contains { $0 != uuid } }
+    public func canUndo(_ uuid: String) -> Bool { canChange(uuid) && pending[uuid] == nil && session(uuid).canUndo }
+    /// The timer runs while a change waits or a rollback has not been applied yet.
     public var needsTimer: Bool { anyTrying || !pending.isEmpty }
 
-    public mutating func started(_ uuid: String, from current: DisplayMode, now: Double) {
+    /// A change macOS accepted on `uuid`. Refused while any display is mid-trial, so the original mode
+    /// stays the rollback target. Any rollback waiting for this display is dropped: the user chose again.
+    @discardableResult public mutating func started(_ uuid: String, from current: DisplayMode, now: Double) -> Bool {
+        guard canChange(uuid) else { return false }
         var s = session(uuid)
         s.applied(from: current, now: now)
         sessions[uuid] = s
         pending[uuid] = nil
+        return true
     }
     public func canKeep(_ uuid: String, now: Double) -> Bool { session(uuid).canKeep(now: now) }
     @discardableResult public mutating func keep(_ uuid: String, now: Double) -> Bool {
         var s = session(uuid); let ok = s.keep(now: now); sessions[uuid] = s; return ok
     }
-    public mutating func revert(_ uuid: String) -> DisplayMode? {
-        var s = session(uuid); let m = s.revert(); sessions[uuid] = s; return m
+    /// Go Back: the trial ends and its rollback is queued (see `due`).
+    public mutating func revert(_ uuid: String) {
+        var s = session(uuid)
+        if let back = s.revert() { pending[uuid] = back }
+        sessions[uuid] = s
     }
-    public mutating func undo(_ uuid: String) -> DisplayMode? {
-        guard canUndo(uuid) else { return nil }
-        var s = session(uuid); let m = s.undo(); sessions[uuid] = s; return m
+    /// Once a second: trials whose time is up become pending rollbacks. The uuids that expired.
+    public mutating func tick(now: Double) -> [String] {
+        var out: [String] = []
+        for uuid in sessions.keys.sorted() {
+            var s = sessions[uuid]!
+            guard let back = s.tick(now: now) else { continue }
+            sessions[uuid] = s
+            pending[uuid] = back
+            out.append(uuid)
+        }
+        return out
     }
 
     public struct Restore: Equatable, Sendable {
         public let uuid: String, mode: DisplayMode
         public init(uuid: String, mode: DisplayMode) { self.uuid = uuid; self.mode = mode }
     }
-
-    /// Once a second. Changes whose time is up: for a display that is present the revert is returned to
-    /// apply now; for one that is gone the trial ends and the revert waits for the display to come back.
-    public mutating func tick(now: Double, present: Set<String>) -> [Restore] {
-        var out: [Restore] = []
-        for uuid in sessions.keys.sorted() {
-            var s = sessions[uuid]!
-            guard let back = s.tick(now: now) else { continue }
-            sessions[uuid] = s
-            if present.contains(uuid) { out.append(Restore(uuid: uuid, mode: back)) }
-            else { pending[uuid] = Pending(mode: back, until: now + Self.retryWindow) }
-        }
-        pending = pending.filter { $0.value.until > now }
-        return out
+    /// Rollbacks whose display is present (decided by UUID from a fresh read). They stay pending until `restored`.
+    public func due(present: Set<String>) -> [Restore] {
+        pending.keys.sorted().filter { present.contains($0) }.map { Restore(uuid: $0, mode: pending[$0]!) }
     }
+    public mutating func restored(_ uuid: String) { pending[uuid] = nil }
 
-    /// Displays that came back while a revert waited for them.
-    public mutating func arrived(present: Set<String>, now: Double) -> [Restore] {
-        pending = pending.filter { $0.value.until > now }
-        let back = pending.filter { present.contains($0.key) }
-        for k in back.keys { pending[k] = nil }
-        return back.keys.sorted().map { Restore(uuid: $0, mode: back[$0]!.mode) }
+    /// What Undo goes back to, and the call that drops it from the history once the switch worked.
+    public func undoTarget(_ uuid: String) -> DisplayMode? { canUndo(uuid) ? session(uuid).undoTarget : nil }
+    public mutating func undone(_ uuid: String) {
+        guard canUndo(uuid) else { return }
+        var s = session(uuid); s.undone(); sessions[uuid] = s
     }
 }
