@@ -17,10 +17,16 @@ public struct DisplayMode: Hashable, Sendable {
     }
     public var hiDPI: Bool { pixelWidth > width }
     public var size: DisplaySize { DisplaySize(width: width, height: height) }
-    /// The same mode, whatever macOS numbered it: macOS lists some modes twice under different ids.
-    public func same(as o: DisplayMode) -> Bool {
+    /// CoreGraphics reports 0 for the rate on some adapters: that is "unknown", never "0 Hz".
+    public var knownRefresh: Bool { refresh.isFinite && refresh > 0 }
+    /// The same size and density, whatever the rate.
+    public func sameShape(as o: DisplayMode) -> Bool {
         width == o.width && height == o.height && pixelWidth == o.pixelWidth && pixelHeight == o.pixelHeight
-            && Int(refresh.rounded()) == Int(o.refresh.rounded())
+    }
+    /// The same mode, whatever macOS numbered it (it lists some modes twice under different ids). 59.94 Hz
+    /// and 60 Hz are different modes.
+    public func same(as o: DisplayMode) -> Bool {
+        sameShape(as: o) && abs(refresh - o.refresh) < 0.01
     }
 }
 
@@ -40,10 +46,20 @@ public enum DisplayModes {
     /// needs a virtual screen, which Daylit does not do for a real monitor.
     public static func hasHiDPI(_ modes: [DisplayMode]) -> Bool { usable(modes).contains { $0.hiDPI } }
 
-    /// The panel's own shape: the largest single-density mode's width over height.
+    /// The panel's own shape. The largest mode usually shows it, but one outlier (a 4096×2160 mode on a
+    /// 16:9 TV) would hide it, so of the three largest sizes the shape most modes share wins; a tie goes
+    /// to the larger.
     static func nativeAspect(_ modes: [DisplayMode]) -> Double? {
-        usable(modes).filter { !$0.hiDPI }.max { $0.pixelWidth * $0.pixelHeight < $1.pixelWidth * $1.pixelHeight }
-            .map { Double($0.width) / Double($0.height) }
+        let singles = usable(modes).filter { !$0.hiDPI }
+        let aspects = singles.map { Double($0.width) / Double($0.height) }
+        let largest = Array(Set(singles.map(\.size))).sorted { $0.width * $0.height > $1.width * $1.height }.prefix(3)
+        var best: (count: Int, aspect: Double)?
+        for s in largest {
+            let a = Double(s.width) / Double(s.height)
+            let count = aspects.filter { abs($0 - a) / a <= 0.02 }.count
+            if best == nil || count > best!.count { best = (count, a) }
+        }
+        return best?.aspect
     }
 
     /// Slider stops for one density, smallest first. Only sizes with the panel's shape (within 2 %): macOS
@@ -68,20 +84,31 @@ public enum DisplayModes {
     /// The refresh rates one size offers, lowest first, each once (59.94 and 60 count as one).
     public static func rates(_ modes: [DisplayMode], size: DisplaySize, hiDPI: Bool) -> [Double] {
         var seen = Set<Int>(), out: [Double] = []
-        for m in usable(modes) where m.size == size && m.hiDPI == hiDPI && seen.insert(Int(m.refresh.rounded())).inserted { out.append(m.refresh) }
+        for m in usable(modes) where m.knownRefresh && m.size == size && m.hiDPI == hiDPI && seen.insert(Int(m.refresh.rounded())).inserted { out.append(m.refresh) }
         return out.sorted()
     }
 
-    /// The mode for a size, density and refresh rate. With no rate, or one this size lacks, the nearest
+    /// The mode for a size, density and refresh rate. With no rate (or an unknown one: 0), or one this size lacks, the nearest
     /// rate (the higher when two are equally near). Nil when macOS lists no such size and density.
     public static func pick(_ modes: [DisplayMode], size: DisplaySize, hiDPI: Bool, refresh: Double?) -> DisplayMode? {
         let fits = usable(modes).filter { $0.size == size && $0.hiDPI == hiDPI }
         guard !fits.isEmpty else { return nil }
-        guard let refresh, refresh.isFinite else { return fits.max { ($0.refresh, -Double($0.id)) < ($1.refresh, -Double($1.id)) } }
+        guard let refresh, refresh.isFinite, refresh > 0 else { return fits.max { ($0.refresh, -Double($0.id)) < ($1.refresh, -Double($1.id)) } }
         return fits.min { a, b in
             let da = abs(a.refresh - refresh), db = abs(b.refresh - refresh)
             if da != db { return da < db }
             if a.refresh != b.refresh { return a.refresh > b.refresh }
+            return a.id < b.id
+        }
+    }
+
+    /// The listed mode to apply for `want` (a mode kept earlier, possibly listed again under another id): the
+    /// same size and density, the exact rate first (59.94 before 60 when 59.94 was wanted), then the same id.
+    public static func match(_ modes: [DisplayMode], to want: DisplayMode) -> DisplayMode? {
+        modes.filter { $0.sameShape(as: want) }.min { a, b in
+            let da = abs(a.refresh - want.refresh), db = abs(b.refresh - want.refresh)
+            if da != db { return da < db }
+            if (a.id == want.id) != (b.id == want.id) { return a.id == want.id }
             return a.id < b.id
         }
     }
@@ -93,7 +120,8 @@ public enum DisplayModes {
 
     /// "144 Hz" or "59.94 Hz".
     public static func rateText(_ hz: Double) -> String {
-        hz == hz.rounded() ? "\(Int(hz)) Hz" : String(format: "%.2f Hz", hz)
+        guard hz.isFinite, hz > 0 else { return "" }
+        return hz == hz.rounded() ? "\(Int(hz)) Hz" : String(format: "%.2f Hz", hz)
     }
 }
 
@@ -123,12 +151,19 @@ public struct ModeSession: Equatable, Sendable {
         state = .trying(previous: previous, deadline: now + Self.window)
     }
 
-    /// The user pressed Keep: the old mode joins the history.
-    public mutating func keep() {
-        guard case .trying(let previous, _) = state else { return }
+    /// Keep is still allowed: a change waits and its time is not up (the revert is about to run).
+    public func canKeep(now: Double) -> Bool {
+        guard case .trying(_, let deadline) = state else { return false }
+        return now < deadline
+    }
+
+    /// The user pressed Keep: the old mode joins the history. Refused (false) once the time is up.
+    @discardableResult public mutating func keep(now: Double) -> Bool {
+        guard canKeep(now: now), case .trying(let previous, _) = state else { return false }
         history.append(previous)
         if history.count > Self.historyLimit { history.removeFirst(history.count - Self.historyLimit) }
         state = .idle
+        return true
     }
 
     /// The user pressed Revert: the mode to go back to. History is unchanged.
@@ -155,5 +190,72 @@ public struct ModeSession: Equatable, Sendable {
     public mutating func undo() -> DisplayMode? {
         guard canUndo else { return nil }
         return history.removeLast()
+    }
+}
+
+/// Every display's "Keep this?" session, keyed by the display's UUID: a numeric display id can be reused by
+/// another monitor, and a monitor that briefly drops out after a mode change comes back under the same UUID.
+/// Only one display may try a change at a time: keeping one change saves the whole layout, and that
+/// must never save another display's untested mode.
+public struct ModeTrials: Equatable, Sendable {
+    /// How long a revert that could not run (its display was gone) keeps retrying.
+    public static let retryWindow: Double = 120
+    public struct Pending: Equatable, Sendable { public let mode: DisplayMode; public let until: Double }
+    public private(set) var sessions: [String: ModeSession] = [:]
+    public private(set) var pending: [String: Pending] = [:]
+    public init() {}
+
+    public func session(_ uuid: String) -> ModeSession { sessions[uuid] ?? ModeSession() }
+    public var anyTrying: Bool { sessions.values.contains { $0.isTrying } }
+    /// A change may start unless another display is waiting for its answer.
+    public func canChange(_ uuid: String) -> Bool { !sessions.contains { $0.key != uuid && $0.value.isTrying } }
+    public func canUndo(_ uuid: String) -> Bool { canChange(uuid) && session(uuid).canUndo }
+    /// The timer runs while a change waits or a revert is waiting for its display to come back.
+    public var needsTimer: Bool { anyTrying || !pending.isEmpty }
+
+    public mutating func started(_ uuid: String, from current: DisplayMode, now: Double) {
+        var s = session(uuid)
+        s.applied(from: current, now: now)
+        sessions[uuid] = s
+        pending[uuid] = nil
+    }
+    public func canKeep(_ uuid: String, now: Double) -> Bool { session(uuid).canKeep(now: now) }
+    @discardableResult public mutating func keep(_ uuid: String, now: Double) -> Bool {
+        var s = session(uuid); let ok = s.keep(now: now); sessions[uuid] = s; return ok
+    }
+    public mutating func revert(_ uuid: String) -> DisplayMode? {
+        var s = session(uuid); let m = s.revert(); sessions[uuid] = s; return m
+    }
+    public mutating func undo(_ uuid: String) -> DisplayMode? {
+        guard canUndo(uuid) else { return nil }
+        var s = session(uuid); let m = s.undo(); sessions[uuid] = s; return m
+    }
+
+    public struct Restore: Equatable, Sendable {
+        public let uuid: String, mode: DisplayMode
+        public init(uuid: String, mode: DisplayMode) { self.uuid = uuid; self.mode = mode }
+    }
+
+    /// Once a second. Changes whose time is up: for a display that is present the revert is returned to
+    /// apply now; for one that is gone the trial ends and the revert waits for the display to come back.
+    public mutating func tick(now: Double, present: Set<String>) -> [Restore] {
+        var out: [Restore] = []
+        for uuid in sessions.keys.sorted() {
+            var s = sessions[uuid]!
+            guard let back = s.tick(now: now) else { continue }
+            sessions[uuid] = s
+            if present.contains(uuid) { out.append(Restore(uuid: uuid, mode: back)) }
+            else { pending[uuid] = Pending(mode: back, until: now + Self.retryWindow) }
+        }
+        pending = pending.filter { $0.value.until > now }
+        return out
+    }
+
+    /// Displays that came back while a revert waited for them.
+    public mutating func arrived(present: Set<String>, now: Double) -> [Restore] {
+        pending = pending.filter { $0.value.until > now }
+        let back = pending.filter { present.contains($0.key) }
+        for k in back.keys { pending[k] = nil }
+        return back.keys.sorted().map { Restore(uuid: $0, mode: back[$0]!.mode) }
     }
 }

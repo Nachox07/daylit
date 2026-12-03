@@ -85,7 +85,8 @@ final class DisplayModesTests: XCTestCase {
     }
 
     func testTheSameModeUnderTwoIdsIsTheSameMode() {
-        XCTAssertTrue(m(1, 1920, 1080, 59.94).same(as: m(2, 1920, 1080, 60)))
+        XCTAssertTrue(m(1, 1920, 1080, 60).same(as: m(2, 1920, 1080, 60)))
+        XCTAssertFalse(m(1, 1920, 1080, 59.94).same(as: m(2, 1920, 1080, 60)))
         XCTAssertFalse(m(1, 1920, 1080).same(as: m(1, 1920, 1080, hi: true)))
     }
 
@@ -120,7 +121,7 @@ final class DisplayModesTests: XCTestCase {
     func testKeepingStopsTheCountdownAndNothingGoesBack() {
         var s = ModeSession()
         s.applied(from: good, now: 0)
-        s.keep()
+        s.keep(now: 1)
         XCTAssertNil(s.tick(now: 1000))
         XCTAssertNil(s.secondsLeft(now: 1))
     }
@@ -143,8 +144,8 @@ final class DisplayModesTests: XCTestCase {
 
     func testUndoGoesBackThroughKeptChangesNewestFirst() {
         var s = ModeSession()
-        s.applied(from: good, now: 0); s.keep()
-        s.applied(from: other, now: 0); s.keep()
+        s.applied(from: good, now: 0); s.keep(now: 1)
+        s.applied(from: other, now: 0); s.keep(now: 1)
         XCTAssertEqual(s.undo(), other)
         XCTAssertEqual(s.undo(), good)
         XCTAssertNil(s.undo())
@@ -152,7 +153,7 @@ final class DisplayModesTests: XCTestCase {
 
     func testUndoIsNotAvailableWhileAChangeWaitsForItsAnswer() {
         var s = ModeSession()
-        s.applied(from: good, now: 0); s.keep()
+        s.applied(from: good, now: 0); s.keep(now: 1)
         s.applied(from: other, now: 0)
         XCTAssertFalse(s.canUndo)
         XCTAssertNil(s.undo())
@@ -162,7 +163,7 @@ final class DisplayModesTests: XCTestCase {
         var s = ModeSession()
         for i in 0..<15 {
             s.applied(from: DisplayMode(id: Int32(i), width: 100 + i, height: 100, pixelWidth: 100 + i, pixelHeight: 100, refresh: 60), now: 0)
-            s.keep()
+            s.keep(now: 1)
         }
         XCTAssertEqual(s.history.count, 10)
         XCTAssertEqual(s.undo()?.width, 114)
@@ -170,7 +171,102 @@ final class DisplayModesTests: XCTestCase {
 
     func testKeepingWithNothingWaitingChangesNothing() {
         var s = ModeSession()
-        s.keep()
+        s.keep(now: 1)
         XCTAssertFalse(s.canUndo)
+    }
+
+    func testAKeepAfterTheDeadlineIsRefusedAndTheRevertStillRuns() {
+        var s = ModeSession()
+        s.applied(from: good, now: 0)
+        XCTAssertTrue(s.canKeep(now: 14.9))
+        XCTAssertFalse(s.canKeep(now: 15))
+        XCTAssertFalse(s.keep(now: 15))
+        XCTAssertEqual(s.tick(now: 15), good)
+        XCTAssertFalse(s.canUndo)
+    }
+
+    // MARK: unknown rate, duplicate modes, panel shape
+
+    func testAnUnknownRateOfZeroIsNeverPickedAsTheSlowest() {
+        let modes = [m(1, 1920, 1080, 0), m(2, 1920, 1080, 60)]
+        let size = DisplaySize(width: 1920, height: 1080)
+        XCTAssertEqual(DisplayModes.pick(modes, size: size, hiDPI: false, refresh: 0)?.id, 2)
+        XCTAssertEqual(DisplayModes.rates(modes, size: size, hiDPI: false), [60])
+        XCTAssertEqual(DisplayModes.rateText(0), "")
+        XCTAssertFalse(m(1, 1920, 1080, 0).knownRefresh)
+    }
+
+    func testRestoringPrefersTheExactRateThenTheSameId() {
+        let modes = [m(1, 1920, 1080, 60), m(2, 1920, 1080, 59.94), m(3, 1920, 1080, 60), m(4, 1280, 720, 60)]
+        XCTAssertEqual(DisplayModes.match(modes, to: m(9, 1920, 1080, 59.94))?.id, 2)
+        XCTAssertEqual(DisplayModes.match(modes, to: m(3, 1920, 1080, 60))?.id, 3)
+        XCTAssertEqual(DisplayModes.match(modes, to: m(9, 1920, 1080, 60))?.id, 1)
+        XCTAssertNil(DisplayModes.match(modes, to: m(9, 800, 600, 60)))
+    }
+
+    func testAnOutlierLargestModeDoesNotDisableTheShapeFilter() {
+        let tv = [m(1, 4096, 2160, 24), m(2, 3840, 2160, 60), m(3, 2560, 1440, 60), m(4, 1920, 1080, 60), m(5, 1280, 720, 60), m(6, 1024, 768, 60), m(7, 800, 600, 60)]
+        XCTAssertEqual(DisplayModes.stops(tv, hiDPI: false).map(\.width), [1280, 1920, 2560, 3840])
+    }
+
+    // MARK: several displays
+
+    func testADisplayThatIsGoneWhenTheTimeIsUpGetsItsRevertWhenItComesBack() {
+        var t = ModeTrials()
+        t.started("A", from: good, now: 0)
+        XCTAssertTrue(t.tick(now: 15, present: []).isEmpty)
+        XCTAssertFalse(t.anyTrying)
+        XCTAssertTrue(t.needsTimer)
+        XCTAssertEqual(t.arrived(present: ["A"], now: 20), [ModeTrials.Restore(uuid: "A", mode: good)])
+        XCTAssertFalse(t.needsTimer)
+    }
+
+    func testAMissingDisplayKeepsItsTrialAliveUntilTheDeadline() {
+        var t = ModeTrials()
+        t.started("A", from: good, now: 0)
+        XCTAssertTrue(t.tick(now: 5, present: []).isEmpty)
+        XCTAssertTrue(t.anyTrying)
+        XCTAssertEqual(t.tick(now: 15, present: ["A"]), [ModeTrials.Restore(uuid: "A", mode: good)])
+    }
+
+    func testAPendingRevertIsGivenUpAfterTheRetryWindow() {
+        var t = ModeTrials()
+        t.started("A", from: good, now: 0)
+        _ = t.tick(now: 15, present: [])
+        XCTAssertTrue(t.arrived(present: ["A"], now: 15 + ModeTrials.retryWindow + 1).isEmpty)
+        XCTAssertFalse(t.needsTimer)
+    }
+
+    func testOnlyOneDisplayMayTryAChangeAtATime() {
+        var t = ModeTrials()
+        t.started("A", from: good, now: 0)
+        XCTAssertFalse(t.canChange("B"))
+        XCTAssertTrue(t.canChange("A"))
+        t.keep("A", now: 1)
+        XCTAssertTrue(t.canChange("B"))
+    }
+
+    func testEachDisplayHasItsOwnUndoHistory() {
+        var t = ModeTrials()
+        t.started("A", from: good, now: 0); t.keep("A", now: 1)
+        t.started("B", from: other, now: 2); t.keep("B", now: 3)
+        XCTAssertEqual(t.undo("A"), good)
+        XCTAssertNil(t.undo("A"))
+        XCTAssertEqual(t.undo("B"), other)
+    }
+
+    func testUndoWaitsWhileAnotherDisplayTriesAChange() {
+        var t = ModeTrials()
+        t.started("A", from: good, now: 0); t.keep("A", now: 1)
+        t.started("B", from: other, now: 2)
+        XCTAssertNil(t.undo("A"))
+    }
+
+    func testTwoDisplaysTimedOutTogetherEachGetItsOwnRevert() {
+        var t = ModeTrials()
+        t.started("A", from: good, now: 0)
+        _ = t.tick(now: 15, present: ["A", "B"])
+        t.started("B", from: other, now: 16)
+        XCTAssertEqual(t.tick(now: 31, present: ["A", "B"]), [ModeTrials.Restore(uuid: "B", mode: other)])
     }
 }

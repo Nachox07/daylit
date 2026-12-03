@@ -443,8 +443,11 @@ the refresh rates that size offers. The slider applies when you let go.
 
 - Every change starts as a trial: it is applied for Daylit only, so macOS puts the old mode back by itself
   if Daylit quits or crashes. The pane shows *Keep* and *Go Back*; with no answer in 15 seconds the screen
-  goes back on its own (the case of a mode that leaves no picture). *Keep* makes it permanent and
-  *Undo Last Change* steps back through the kept ones (10 per monitor, until Daylit quits).
+  goes back on its own (the case of a mode that leaves no picture), also while the menu is open or the slider
+  is held. Going back is for Daylit only, so it never changes the saved setting; *Keep* saves it, and
+  *Undo Last Change* steps back through the kept ones (10 per monitor, until Daylit quits). Only one monitor
+  can wait for *Keep* at a time, because keeping one saves the whole layout. If a monitor drops out during
+  the countdown, the trial goes on and the revert runs when it returns.
 - Only modes macOS lists are offered. A monitor with no double-density mode shows the switch off: making
   one needs a virtual screen, which Daylit does not create for a real monitor. Rotation is not offered
   (macOS has no public API for it). The built-in screen is not listed.
