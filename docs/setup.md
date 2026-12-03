@@ -133,6 +133,7 @@ in the same menu. On macOS Daylit also notices the change within a few seconds.
 | `pauseOnBattery` | Starting value of *Pause on battery* in the gear menu (default `true`); the menu remembers your choice. |
 | `ddcTool` | macOS only: path to `m1ddc` (Apple silicon only). Only Homebrew's `m1ddc` is run: `/opt/homebrew/bin/m1ddc` or `/usr/local/bin/m1ddc`, or the place one of those links points to under the Homebrew `Cellar`. Any other value (a bare `m1ddc` too: the app started at login has a shorter `PATH` than a terminal) is ignored, with a note in the panel, in `--check-config` and in the log. |
 | `builtIn` | macOS only: `false` hides the built-in screen's slider (shown while the lid is open; manual only, automatic mode never changes it). |
+| `tv` | macOS only: the TV mode screen size, refresh rate, dimming and grace time ([TV mode](#changing-the-screen-the-dimming-and-the-grace-time)). |
 
 Find the `match` text for your monitors with the built-in commands:
 
@@ -446,19 +447,21 @@ Two prep commands in the streaming host turn it on before a stream and off after
 ```
 
 - `on` starts Daylit if it is not running, then adds a virtual screen named "Daylit TV" (1920x1080,
-  HiDPI, 60 Hz), makes it the main screen and mirrors every other screen onto it, so every window
-  shows on the TV. The monitors go to brightness 0 first, and automatic brightness pauses (the panel
+  HiDPI, 60 Hz unless the `tv` block below says otherwise), makes it the main screen and mirrors every
+  other screen onto it, so every window shows on the TV. The monitors go to brightness 0 first (or the
+  `dim` level), and automatic brightness pauses (the panel
   says *TV mode*). It answers within 10 seconds; on any failure it undoes everything and exits 1, so
   the host does not start a broken stream.
 - `off` puts the screens back as they were and each monitor at its level from before; automatic
   brightness then carries on as usual.
 - TV mode also ends by itself when the program that ran `on` exits (the streaming host, found by
   skipping the shells above the command), when the virtual screen goes away, or from the gear menu
-  (*Turn Off TV Mode*). If Daylit itself quits, macOS puts the screens back on its own, and Daylit
+  (*Turn Off TV Mode*). The same menu item says *Turn On TV Mode* while it is off: that starts TV mode
+  with no program to watch, so it ends only from the menu, `--tv off` or the screen going away. If Daylit itself quits, macOS puts the screens back on its own, and Daylit
   puts the monitors' levels back the next time it starts.
 - A client that disconnects without quitting the app keeps Sunshine's session open, and Sunshine runs
   no undo command. So while TV mode is on, Daylit follows the `sunshine.log` that host has open (from its
-  end, woken by file changes, no polling): `CLIENT DISCONNECTED` starts a 90-second countdown, a
+  end, woken by file changes, no polling): `CLIENT DISCONNECTED` starts a 90-second countdown (`grace`), a
   reconnect cancels it, and with no client by then TV mode ends. Sunshine still holds the session, and a
   resume runs no prep command, so Daylit keeps following the log (only while Sunshine runs, until the app
   is quit) and turns TV mode back on when the session resumes.
@@ -469,6 +472,29 @@ Two prep commands in the streaming host turn it on before a stream and off after
   whose display id changes on each connect.
 - Nothing runs while TV mode is off. Any program running as you can turn it on or off, the same way
   it could run the command.
+
+### Changing the screen, the dimming and the grace time
+
+An optional `tv` block in `config.json` (macOS only; Windows ignores it) changes what TV mode does. Every
+key is optional and the defaults are what TV mode always did. Settings → App → *TV mode* edits the same
+values.
+
+| key | meaning | default | allowed |
+|---|---|---|---|
+| `width`, `height` | the screen's size in points | 1920, 1080 | whole numbers, 640–3840 and 480–2160 |
+| `refresh` | refresh rate in Hz | 60 | 24–240 |
+| `hiDPI` | twice the pixels in each direction | `true` | `true` or `false` |
+| `dim` | the level the monitors get while TV mode is on | 0 | 0–100 |
+| `grace` | seconds with no streaming client before TV mode ends | 90 | 10–3600 |
+
+```json
+{ "tv": { "width": 2560, "height": 1440, "refresh": 120, "dim": 10 } }
+```
+
+The pixels (twice the points with `hiDPI`) stay within 7680x4320. A value outside its range is reported by
+`--check-config` under `problems`, and that key alone uses its default; the others still apply. A change
+to the config applies the next time TV mode turns on, not while it is on. Not every size is one the
+streaming client or the TV can show: if `--tv on` fails with "no ... mode", pick a size the TV supports.
 
 ## Permissions (macOS)
 

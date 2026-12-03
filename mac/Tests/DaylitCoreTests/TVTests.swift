@@ -96,4 +96,113 @@ final class TVTests: XCTestCase {
         XCTAssertEqual(TV.hostLog(["/dev/null", "/x/.config/sunshine/sunshine.log", "/x/a.log"]), "/x/.config/sunshine/sunshine.log")
         XCTAssertNil(TV.hostLog(["/dev/null", "/x/sunshine.log.1"]))
     }
+
+    // MARK: the "tv" settings
+
+    func testNoTVBlockGivesTheOldValues() {
+        let (s, problems) = TV.settings(nil)
+        XCTAssertEqual(s, TV.Settings.standard)
+        XCTAssertEqual(s.mode, TV.Mode(width: 1920, height: 1080, refresh: 60, hiDPI: true))
+        XCTAssertEqual(s.dim, 0); XCTAssertEqual(s.grace, 90)
+        XCTAssertEqual(problems, [])
+    }
+
+    func testEveryKeyCanBeChanged() {
+        let c = TV.Config(width: 1280, height: 720, refresh: 30, hiDPI: false, dim: 15, grace: 300)
+        let (s, problems) = TV.settings(c)
+        XCTAssertEqual(s.mode, TV.Mode(width: 1280, height: 720, refresh: 30, hiDPI: false))
+        XCTAssertEqual(s.dim, 15); XCTAssertEqual(s.grace, 300)
+        XCTAssertEqual(problems, [])
+    }
+
+    func testTheBoundsAreAllowed() {
+        for c in [TV.Config(width: 640, height: 480, refresh: 24, dim: 0, grace: 10), TV.Config(width: 3840, height: 2160, refresh: 240, dim: 100, grace: 3600)] {
+            XCTAssertEqual(TV.settings(c).problems, [])
+        }
+        XCTAssertEqual(TV.settings(TV.Config(width: 3840, height: 2160)).settings.mode.width, 3840)   // 7680x4320 pixels
+    }
+
+    func testAKeyOutOfRangeFallsBackAloneAndIsReported() {
+        let (s, problems) = TV.settings(TV.Config(width: 4000, height: 720, refresh: 10, dim: 101, grace: 5))
+        XCTAssertEqual(s.mode, TV.Mode(width: 1920, height: 720, refresh: 60, hiDPI: true))
+        XCTAssertEqual(s.dim, 0); XCTAssertEqual(s.grace, 90)
+        XCTAssertEqual(problems.count, 4)
+        XCTAssertTrue(problems.contains("config.json: tv.width must be a whole number 640–3840 points"))
+        XCTAssertTrue(problems.contains("config.json: tv.grace must be 10–3600 seconds"))
+    }
+
+    func testNonFiniteAndFractionalValuesAreProblems() {
+        XCTAssertNotNil(TV.problem("width", .nan))
+        XCTAssertNotNil(TV.problem("height", .infinity))
+        XCTAssertNotNil(TV.problem("width", 1920.5))
+        XCTAssertNotNil(TV.problem("refresh", .nan))
+        XCTAssertNotNil(TV.problem("dim", -.infinity))
+        XCTAssertNotNil(TV.problem("grace", .nan))
+        XCTAssertNil(TV.problem("refresh", 59.94))
+        XCTAssertNil(TV.problem("nothing", 1))
+    }
+
+    func testDimIsRoundedToALevel() {
+        XCTAssertEqual(TV.settings(TV.Config(dim: 33.6)).settings.dim, 34)
+    }
+
+    func testTheTVBlockReadsFromConfigJSON() throws {
+        let (c, err) = Config.parse(Data(#"{"tv": {"width": 1280, "hiDPI": false, "later": 1}}"#.utf8))
+        XCTAssertNil(err)
+        XCTAssertEqual(c?.tv, TV.Config(width: 1280, hiDPI: false))
+    }
+
+    func testABadTVValueDoesNotDropTheSource() {
+        let (c, err) = Config.parse(Data(#"{"source": "sun", "location": {"latitude": 1, "longitude": 2}, "tv": {"width": 5}}"#.utf8))
+        XCTAssertNil(err)   // reported by --check-config through TV.settings, not by validate()
+        XCTAssertEqual(c?.resolvedSource().0, .sun)
+        XCTAssertEqual(TV.settings(c?.tv).problems.count, 1)
+    }
+
+    // MARK: saving the "tv" settings
+
+    private func edit(_ t: TV.Edit?) -> SettingsEdit { var e = SettingsEdit(source: "off"); e.tv = t; return e }
+    private func tv(_ d: Data) throws -> [String: Any] { (try JSONSerialization.jsonObject(with: d) as! [String: Any])["tv"] as? [String: Any] ?? [:] }
+
+    func testSavingKeepsUnknownKeysAndUntouchedValues() throws {
+        var t = TV.Edit(); t.width = .set(1280)
+        let out = try ConfigPatch.apply(edit(t), to: Data(#"{"tv": {"refresh": 59.94, "later": [1], "height": 720}}"#.utf8))
+        let d = try tv(out)
+        XCTAssertEqual(d["width"] as? Int, 1280)
+        XCTAssertEqual(d["height"] as? Int, 720)
+        XCTAssertEqual((d["refresh"] as? NSDecimalNumber)?.stringValue ?? (d["refresh"] as? Double).map { "\($0)" }, "59.94")
+        XCTAssertNotNil(d["later"])
+        XCTAssertTrue(String(decoding: out, as: UTF8.self).contains("59.94"))
+    }
+
+    func testSavingWithoutATVEditLeavesTheBlockAlone() throws {
+        let original = #"{"tv": {"width": 99999, "dim": 7}}"#
+        let out = try ConfigPatch.apply(edit(nil), to: Data(original.utf8))
+        XCTAssertEqual((try tv(out))["width"] as? Int, 99999)
+        var t = TV.Edit(); t.hiDPI = .keep
+        XCTAssertEqual((try tv(try ConfigPatch.apply(edit(t), to: Data(original.utf8))))["dim"] as? Int, 7)
+    }
+
+    func testRemoveDropsTheKeyAndAnEmptyBlock() throws {
+        var t = TV.Edit(); t.width = .remove; t.hiDPI = .remove
+        let out = try ConfigPatch.apply(edit(t), to: Data(#"{"tv": {"width": 1280, "hiDPI": false}}"#.utf8))
+        XCTAssertNil((try JSONSerialization.jsonObject(with: out) as! [String: Any])["tv"])
+    }
+
+    func testHiDPIFalseIsWritten() throws {
+        var t = TV.Edit(); t.hiDPI = .set(false)
+        XCTAssertEqual((try tv(try ConfigPatch.apply(edit(t), to: nil)))["hiDPI"] as? Bool, false)
+    }
+
+    func testSavingARefusesAValueOutOfRange() {
+        var t = TV.Edit(); t.grace = .set(2)
+        XCTAssertThrowsError(try ConfigPatch.apply(edit(t), to: nil))
+        var u = TV.Edit(); u.width = .set(.nan)
+        XCTAssertThrowsError(try ConfigPatch.apply(edit(u), to: nil))
+    }
+
+    func testSavingATVEditIntoANonObjectIsRefused() {
+        var t = TV.Edit(); t.dim = .set(10)
+        XCTAssertThrowsError(try ConfigPatch.apply(edit(t), to: Data(#"{"tv": 5}"#.utf8)))
+    }
 }

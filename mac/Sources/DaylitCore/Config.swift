@@ -61,6 +61,7 @@ public struct Config: Decodable {
     public var monitors: [MonitorConfig]?
     public var tuning: Tuning?          // the numbers behind the rules (Tuning.swift); missing = the defaults
     public var tuned: Tuning { tuning ?? Tuning() }
+    public var tv: TV.Config?           // macOS only: the TV mode screen, dimming and grace (TV.swift); Windows ignores it
 
     public init(source: String? = nil, location: Location? = nil, pauseOnBattery: Bool? = nil,
                 ddcTool: String? = nil, homeAssistant: HAConfig? = nil, monitors: [MonitorConfig]? = nil) {
@@ -96,7 +97,7 @@ public struct Config: Decodable {
         catch { return (nil, "config.json is not valid: \(Self.describe(error))") }
         if let err = c.validate() {
             var safe = Config(pauseOnBattery: c.pauseOnBattery, monitors: c.monitors)   // no ddcTool: it names a program to run
-            safe.builtIn = c.builtIn; safe.checkUpdates = c.checkUpdates
+            safe.builtIn = c.builtIn; safe.checkUpdates = c.checkUpdates; safe.tv = c.tv
             return (safe, err)
         }
         return (c, nil)

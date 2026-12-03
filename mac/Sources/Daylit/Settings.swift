@@ -154,6 +154,10 @@ struct SettingsView: View {
     @State private var daylightSensor = ""
     @State private var tune: [String: String] = [:]   // "group.key" → typed text; empty = the default
     @State private var themeRoom = true
+    @State private var tvText: [String: String] = [:]   // TV mode: typed text by key; empty = the default
+    @State private var tvLoaded: [String: String] = [:]   // the file's text, so an untouched box keeps the file's value
+    @State private var tvHiDPI = true
+    @State private var tvHiDPILoaded: Bool? = nil
     @State private var pushOn = false
     @State private var pushLoaded: Bool? = nil
     @State private var checkUpdatesOn = true   // what the file said, so an explicit false stays false
@@ -397,6 +401,7 @@ struct SettingsView: View {
                 Text("Once a day Daylit asks GitHub whether a newer version is out and shows it in the panel. Nothing about you or your setup is sent. Check for Updates… in the gear menu works either way.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            tvSection
             Section {
                 LabeledContent("config.json") {
                     Button("Open Config File") { m.openConfig() }
@@ -406,6 +411,49 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+
+    static let tvFields: [(key: String, label: String, unit: String, def: String)] = [
+        ("width", "Width", "points", "1920"), ("height", "Height", "points", "1080"), ("refresh", "Refresh rate", "Hz", "60"),
+        ("dim", "Monitors dim to", "%", "0"), ("grace", "Ends with no viewer after", "s", "90"),
+    ]
+
+    /// macOS only: the screen `Daylit --tv on` makes and what it does to the monitors. Saved under "tv".
+    var tvSection: some View {
+        Section {
+            ForEach(Self.tvFields, id: \.key) { f in
+                LabeledContent(f.label) {
+                    HStack(spacing: 6) {
+                        TextField(f.label, text: Binding(get: { tvText[f.key] ?? "" }, set: { tvText[f.key] = $0 }), prompt: Text(f.def))
+                            .labelsHidden().multilineTextAlignment(.trailing).frame(width: 64)
+                        Text(f.unit).foregroundStyle(.secondary).frame(width: 48, alignment: .leading)
+                    }
+                }
+            }
+            Toggle(isOn: $tvHiDPI) { Row("HiDPI (twice the pixels)", "rectangle.expand.vertical") }
+        } header: { Text("TV mode") } footer: {
+            Text("For streaming to a TV (Turn On TV Mode in the gear menu, or Daylit --tv on). Empty fields use the default, shown in grey. Applies the next time TV mode turns on.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    /// The window's changes to the "tv" block: empty removes the key, an untouched box keeps the file's value, anything else is written.
+    /// Nil (with `error` set) when a typed value is not allowed.
+    func tvEdit() -> TV.Edit? {
+        var out = TV.Edit()
+        var changes: [String: TV.Change<Double>] = [:]
+        for f in Self.tvFields {
+            let text = (tvText[f.key] ?? "").trimmingCharacters(in: .whitespaces)
+            if text == (tvLoaded[f.key] ?? "") { continue }   // untouched: .keep
+            if text.isEmpty { changes[f.key] = .remove; continue }
+            guard let v = Double(text.replacingOccurrences(of: ",", with: ".")) else { error = "TV mode \(f.label.lowercased()): \"\(text)\" is not a number."; return nil }
+            if let p = TV.problem(f.key, v) { error = p.replacingOccurrences(of: "config.json: ", with: ""); return nil }
+            changes[f.key] = .set(v)
+        }
+        out.width = changes["width"] ?? .keep; out.height = changes["height"] ?? .keep; out.refresh = changes["refresh"] ?? .keep
+        out.dim = changes["dim"] ?? .keep; out.grace = changes["grace"] ?? .keep
+        if tvHiDPI != (tvHiDPILoaded ?? true) { out.hiDPI = tvHiDPI ? .remove : .set(false) }
+        return out
     }
 
     /// Why the iCloud switch cannot be turned on here. Snapshots: never, so they look the same on every machine.
@@ -592,6 +640,10 @@ struct SettingsView: View {
         checkUpdatesOn = c.checkUpdates ?? true
         tune = (c.tuning?.setValues ?? [:]).mapValues(Self.fmt)
         themeRoom = c.tuning?.theme?.room ?? true
+        let tvNumbers: [String: Double?] = ["width": c.tv?.width, "height": c.tv?.height, "refresh": c.tv?.refresh, "dim": c.tv?.dim, "grace": c.tv?.grace]
+        tvLoaded = tvNumbers.compactMapValues { $0 }.mapValues { abs($0) < 1e9 ? Self.fmt($0) : String($0) }   // fmt traps on a huge value
+        tvText = tvLoaded
+        tvHiDPILoaded = c.tv?.hiDPI; tvHiDPI = c.tv?.hiDPI ?? true
         monitors = m.mons.map { mon in
             let cfg = c.monitor(for: mon.name)
             let ha = cfg?.homeAssistant
@@ -619,6 +671,7 @@ struct SettingsView: View {
             guard let v = Double(text) else { error = "\(f.label) \(f.unit): \"\(text)\" is not a number."; return nil }
             values[f.id] = v
         }
+        guard let tv = tvEdit() else { return nil }
         var mons: [SettingsEdit.Monitor] = []
         for d in monitors {
             var me = SettingsEdit.Monitor(name: d.name, suggestedMatch: CLI.suggestMatch(d.name), label: d.label,
@@ -646,6 +699,7 @@ struct SettingsView: View {
         e.checkUpdates = checkUpdatesOn ? nil : false
         e.tuning = values
         e.themeRoom = themeRoom
+        e.tv = tv
         return e
     }
 

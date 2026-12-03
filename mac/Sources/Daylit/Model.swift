@@ -923,17 +923,17 @@ import DaylitCore
         if holds != before, let d = try? JSONEncoder().encode(holds) { UserDefaults.standard.set(d, forKey: "holds") }
     }
 
-    /// TV mode starts: automatic work stops and every monitor goes to 0 before it is mirrored (nobody
-    /// watches it during a stream). The hotkeys still work.
-    func tvStart() async {
+    /// TV mode starts: automatic work stops and every monitor goes to `level` (config tv.dim, default 0) before it
+    /// is mirrored (nobody watches it during a stream). The hotkeys still work.
+    func tvStart(level: Int) async {
         tvOn = true
         detail = "TV mode"
         generation += 1   // a tick waiting on Home Assistant must not write over the dimming
         if tvSaved.isEmpty { tvSaved = Dictionary(mons.map { ($0.uuid, Int($0.level)) }, uniquingKeysWith: { a, _ in a }) }
         for m in mons {
-            guard await write(m, 0) else { Log.write("tv: could not dim \(m.label)"); continue }   // a failed write is not a success: the level stays as read
-            Log.write("tv: dimmed \(m.label) from \(Int(m.level))%")
-            if let i = mons.firstIndex(where: { $0.uuid == m.uuid }) { mons[i].level = 0 }
+            guard await write(m, level) else { Log.write("tv: could not dim \(m.label)"); continue }   // a failed write is not a success: the level stays as read
+            Log.write("tv: dimmed \(m.label) from \(Int(m.level))% to \(level)%")
+            if let i = mons.firstIndex(where: { $0.uuid == m.uuid }) { mons[i].level = Double(level) }
         }
     }
 

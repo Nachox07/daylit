@@ -86,6 +86,8 @@ import DaylitCore
         var problems: [String] = [], notes: [String] = []
         if let err { problems.append(err) }
         if let srcErr { problems.append(srcErr) }
+        let (tv, tvProblems) = TV.settings(cfg.tv)
+        problems += tvProblems   // each bad key falls back to its default, so this does not drop the source settings
         if let note = DDC.configure(cfg.ddcTool) { notes.append(note) }
         let names = externalScreens().map(\.name)
         var monitors: [[String: Any]] = []
@@ -109,6 +111,9 @@ import DaylitCore
         }
         var result: [String: Any] = ["ok": problems.isEmpty, "path": Config.displayPath, "exists": exists,
                                      "source": "\(src)", "problems": problems, "notes": notes, "monitors": monitors,
+                                     // TV mode (macOS): the values in use, defaults included
+                                     "tv": ["width": tv.mode.width, "height": tv.mode.height, "refresh": tv.mode.refresh, "hiDPI": tv.mode.hiDPI,
+                                            "dim": tv.dim, "grace": tv.grace] as [String: Any],
                                      // the numbers in use, defaults included
                                      "tuning": Dictionary(uniqueKeysWithValues: Tuning.allFields.map { f in
                                          (f.id, cfg.tuned.setValues[f.id] ?? f.defaultValue) }).merging(["theme.room": cfg.tuned.room ? 1 : 0]) { a, _ in a }]

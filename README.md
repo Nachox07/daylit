@@ -21,8 +21,9 @@ With HDR on, many monitors ignore the usual DDC brightness command. Daylit still
 [how](docs/hdr.md).
 
 **Stream your Mac to a TV in 16:9 (macOS).** An ultrawide or 16:10 monitor looks letterboxed on a TV.
-`Daylit --tv on` gives the Mac a real 1920x1080 HiDPI screen for the stream, puts every window on it and
-dims your monitor; `--tv off`, quitting the stream, or 90 seconds with no viewer puts everything back.
+`Daylit --tv on` gives the Mac a real 1920x1080 HiDPI screen for the stream (size, refresh rate and dimming
+are configurable), puts every window on it and dims your monitor; `--tv off`, quitting the stream, or 90
+seconds with no viewer puts everything back.
 Hook it into Sunshine as a prep command and it just happens: [setup](docs/setup.md#tv-mode-for-streaming-macos).
 
 ## Three ways to use it
