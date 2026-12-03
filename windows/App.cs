@@ -60,8 +60,10 @@ sealed partial class Controller {
     public bool ThemeKeyOk;
     public Source Source => Cfg.Effective;
     public bool PauseOnBattery => Settings.PauseOnBattery ?? Cfg.PauseOnBattery ?? true;
+    /// Set only by the UI snapshots, so a render does not depend on the machine's own power state.
+    public bool? SnapshotPaused;
     /// On battery with the pause switch on: no automatic work at all (sliders and hotkeys still work).
-    public bool Paused => PauseOnBattery && Win.HasBattery && Win.OnBattery;
+    public bool Paused => SnapshotPaused ?? (PauseOnBattery && Win.HasBattery && Win.OnBattery);
 
     readonly WF.NotifyIcon tray;
     readonly Flyout panel;

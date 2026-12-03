@@ -16,6 +16,7 @@
     <Compile Include="../Suggest.cs" Link="App/Suggest.cs" />
     <Compile Include="../Push.cs" Link="App/Push.cs" />
     <Compile Include="../Update.cs" Link="App/Update.cs" />
+    <Compile Include="../CardStatus.cs" Link="App/CardStatus.cs" />
     <None Include="../../config.example.json" Link="config.example.json" CopyToOutputDirectory="PreserveNewest" />
     <!-- The shared cases both apps run (tests/parity; ParityTests.cs here, ParityTests.swift on macOS). -->
     <None Include="../../tests/parity/*.json" LinkBase="parity" CopyToOutputDirectory="PreserveNewest" />

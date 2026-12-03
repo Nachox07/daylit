@@ -56,7 +56,7 @@ sealed class Flyout : Window {
     readonly TextBlock updateText, updateNotes, updateNote;
     readonly Button whatsNew;
     readonly List<Border> cards = new();
-    readonly List<(Mon m, Slider s, TextBlock pct, TextBlock note, Border card, Button member)> rowViews = new();
+    readonly List<(Mon m, Slider s, TextBlock pct, TextBlock note, Border card, Button member, TextBlock status)> rowViews = new();
     Button? link;
     IntPtr hwnd;
     bool syncing;
@@ -340,9 +340,12 @@ sealed class Flyout : Window {
             Grid.SetColumn(s, 1); Grid.SetColumn(high, 2);
             bottom.Children.Add(low); bottom.Children.Add(s); bottom.Children.Add(high);
 
-            var card = Card(new StackPanel { Children = { top, bottom } });
+            // What Daylit is doing with this monitor (CardStatus): mirrored, paused on battery, Automatic off.
+            var status = Small(""); status.Margin = new Thickness(0, 6, 0, 0); status.TextWrapping = TextWrapping.NoWrap;
+            status.TextTrimming = TextTrimming.CharacterEllipsis; status.Visibility = Visibility.Collapsed;
+            var card = Card(new StackPanel { Children = { top, bottom, status } });
             rows.Children.Add(card);
-            rowViews.Add((m, s, pct, note, card, member));
+            rowViews.Add((m, s, pct, note, card, member, status));
             if (i < app.Mons.Count - 1) {
                 rows.Children.Add(new Border { Height = 10 });   // the gap between cards
             }
@@ -355,7 +358,10 @@ sealed class Flyout : Window {
         if (rowViews.Count != app.Mons.Count || rowViews.Where((r, i) => !ReferenceEquals(r.m, app.Mons[i])).Any()) { Rebuild(); return; }
         syncing = true;
         try {
-            foreach (var (m, s, pct, note, card, _) in rowViews) {
+            foreach (var (m, s, pct, note, card, _, status) in rowViews) {
+                status.Text = CardStatus.Line(tvOn: false, mirroredTo: null, paused: app.Paused && app.Source != Source.Off,
+                                              automaticOff: app.Source != Source.Off && !app.AutoOn) ?? "";
+                status.Visibility = status.Text == "" ? Visibility.Collapsed : Visibility.Visible;
                 s.IsEnabled = m.Usable;
                 card.Opacity = m.Usable ? 1 : 0.55;
                 note.Cursor = m.Manual ? WI.Cursors.Hand : null;

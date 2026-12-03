@@ -456,7 +456,7 @@ Two prep commands in the streaming host turn it on before a stream and off after
   brightness then carries on as usual.
 - TV mode also ends by itself when the program that ran `on` exits (the streaming host, found by
   skipping the shells above the command), when the virtual screen goes away, or from the gear menu
-  (*Turn Off TV Mode*). The same menu item says *Turn On TV Mode* while it is off: that starts TV mode
+  (*Turn Off TV Mode*) or the panel's *More* → *TV mode* switch (the monitors' cards then say *Dimmed for TV mode*). The same menu item says *Turn On TV Mode* while it is off: that starts TV mode
   with no program to watch, so it ends only from the menu, `--tv off` or the screen going away. If Daylit itself quits, macOS puts the screens back on its own, and Daylit
   puts the monitors' levels back the next time it starts.
 - A client that disconnects without quitting the app keeps Sunshine's session open, and Sunshine runs

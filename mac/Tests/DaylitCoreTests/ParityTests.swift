@@ -11,7 +11,7 @@ final class ParityTests: XCTestCase {
     static let runners: [String: (String, [String: Any]) throws -> Any] = [
         "update.json": update, "ha-numbers.json": haNumbers, "levels.json": levels, "hold.json": hold,
         "config-load.json": config, "config-edit.json": configEdit, "suggest.json": suggest, "ha-cache.json": haCache, "read-state.json": readState,
-        "write-commit.json": writeCommitCase,
+        "write-commit.json": writeCommitCase, "card-status.json": cardStatus,
     ]
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -47,6 +47,13 @@ final class ParityTests: XCTestCase {
     struct UnknownFunction: Error, CustomStringConvertible { let fn: String; var description: String { "no runner for fn \"\(fn)\"" } }
 
     // MARK: the areas
+
+    static func cardStatus(_ fn: String, _ i: [String: Any]) throws -> Any {
+        switch fn {
+        case "line": return CardStatus.line(tvOn: bool(i["tvOn"]), mirroredTo: optStr(i["mirroredTo"]), paused: bool(i["paused"]), automaticOff: bool(i["automaticOff"])) ?? NSNull()
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
 
     static func update(_ fn: String, _ i: [String: Any]) throws -> Any {
         switch fn {

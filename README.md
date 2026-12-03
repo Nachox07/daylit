@@ -133,7 +133,9 @@ and when night starts, and shows each step with the numbers right now
 - **Battery.** A laptop on battery pauses all automatic work (gear menu → *Pause on battery*).
 - **Sync monitors.** With two or more monitors, the link button at the top of the panel makes them all move together: each keeps
   how much brighter or darker it was when you switched it on ([details](docs/setup.md#sync-monitors)).
-- **A short panel.** It holds what you touch every day: a slider per monitor and *Automatic*.
+- **A short panel.** It holds what you touch every day: a card per monitor with its slider and one line saying what
+  Daylit is doing with it (*Mirrored to …*, *Dimmed for TV mode*, *Paused on battery*, *Automatic is off*), and *Automatic*.
+  On a Mac a folded *More* row has the TV mode switch.
   Everything set once is in the gear menu: **Settings…** (source, location, levels per monitor, Home
   Assistant), light/dark from daylight, pause on battery, open at login and shortcuts (including one that switches light and dark mode). Levels you set by hand survive a restart.
 - **The built-in screen is left to the system**, whose light sensor does a better job than any

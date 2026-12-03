@@ -31,6 +31,8 @@ struct Panel: View {
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
 
+            if m.tvSupported && (!m.mons.isEmpty || m.tvOn) { moreRows }
+
             if let s = m.suggestion, let mon = m.mons.first(where: { $0.uuid == s.monitor }) {
                 suggestionCard(s, label: mon.label)
             }
@@ -143,6 +145,37 @@ struct Panel: View {
                 .accessibilityLabel("Automatic brightness").accessibilityHint(m.detail)
         }
         .padding(.horizontal, 2)
+    }
+
+    /// Rows that are rarely needed fold away so the panel stays short. TV mode is the one here; it stays open while
+    /// TV mode is on, so the way back is always in sight.
+    var moreRows: some View {
+        DisclosureGroup(isExpanded: Binding(get: { m.moreOpen || m.tvOn }, set: { m.moreOpen = $0 })) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("TV mode").font(.system(size: 13, weight: .medium))
+                    Text(m.tvOn ? "Screens mirrored to a 16:9 TV screen, dimmed" : "Mirror the screens to a 16:9 TV screen and dim them")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Toggle("TV mode", isOn: Binding(get: { m.tvOn }, set: { on in
+                    if on { TVMode.shared.turnOnFromMenu() } else { TVMode.shared.stop("turned off from the panel") }
+                }))
+                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                .accessibilityLabel("TV mode")
+            }
+            .padding(.top, 6).padding(.horizontal, 2)
+        } label: {
+            Text("More").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    /// The screen this monitor mirrors, by name, when macOS has it mirrored (read only; nothing is changed).
+    func mirroredTo(_ mon: Mon) -> String? {
+        let target = CGDisplayMirrorsDisplay(mon.id)
+        guard target != kCGNullDirectDisplay else { return nil }
+        return NSScreen.screens.first { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID) == target }?.localizedName
+            ?? "another screen"
     }
 
     /// New levels Daylit noticed from repeated hand changes (DaylitCore.Suggest). Nothing changes without Apply.
@@ -297,6 +330,9 @@ struct Panel: View {
                 Image(systemName: "sun.max.fill").font(.system(size: 13)).foregroundStyle(.secondary).accessibilityHidden(true)
             }
             .disabled(!usable)
+            if let status = CardStatus.line(tvOn: m.tvOn, mirroredTo: mirroredTo(mon), paused: m.paused && m.source != .off, automaticOff: m.source != .off && !m.auto) {
+                Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
             if let note = note(mon, usable: usable, unknown: unknown) {
                 Text(note).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }

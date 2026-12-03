@@ -153,8 +153,8 @@ computer right now, or no token stored yet) and which config entry matched which
 - The gear menu's *Settings…* window lets the user change the source, location, levels, contrast (DDC
   monitors) and Home Assistant entities later without editing JSON; it keeps every other key in the file.
 - "Open at sign-in" / "Open at login", *Pause on battery* and *Light or dark mode from daylight* are
-  in the panel's gear menu; the panel itself only has the monitor sliders, the link (sync) button
-  and *Automatic*. A level set by hand keeps its distance from the
+  in the panel's gear menu; the panel itself only has the monitor cards (slider plus a one-line status such as
+  *Paused on battery*), the link (sync) button, *Automatic* and, on macOS, a folded *More* row with the TV mode switch. A level set by hand keeps its distance from the
   automatic one until sunset (one set at night: until the sun has come up, even if the computer slept through it; at most 36 hours; without a location in the config: 18 hours at night, the calendar day by day), and survives a restart (for up to 12 hours). Repeated hand changes in the
   same situation make the panel offer a new level (*Apply* / *Not now*, [docs/setup.md → Suggested
   levels](docs/setup.md#suggested-levels)); the samples stay on that machine in `corrections.json`.

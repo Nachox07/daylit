@@ -1,0 +1,14 @@
+{
+  "about": "The status line on a monitor's card: why it is not following the automatic level (CardStatus on both apps).",
+  "cases": [
+    {"name": "nothing to say while the monitor follows automatic", "fn": "line", "in": {"tvOn": false, "mirroredTo": null, "paused": false, "automaticOff": false}, "out": null},
+    {"name": "TV mode says the monitor is dimmed for it", "fn": "line", "in": {"tvOn": true, "mirroredTo": null, "paused": false, "automaticOff": false}, "out": "Dimmed for TV mode"},
+    {"name": "a mirrored monitor names the screen it mirrors", "fn": "line", "in": {"tvOn": false, "mirroredTo": "Dell U2723QE", "paused": false, "automaticOff": false}, "out": "Mirrored to Dell U2723QE"},
+    {"name": "a blank mirror name says nothing", "fn": "line", "in": {"tvOn": false, "mirroredTo": "  ", "paused": false, "automaticOff": false}, "out": null},
+    {"name": "battery pause is named", "fn": "line", "in": {"tvOn": false, "mirroredTo": null, "paused": true, "automaticOff": false}, "out": "Paused on battery"},
+    {"name": "Automatic switched off is named", "fn": "line", "in": {"tvOn": false, "mirroredTo": null, "paused": false, "automaticOff": true}, "out": "Automatic is off"},
+    {"name": "TV mode wins over a mirror", "fn": "line", "in": {"tvOn": true, "mirroredTo": "Dell U2723QE", "paused": true, "automaticOff": true}, "out": "Dimmed for TV mode"},
+    {"name": "a mirror wins over the battery pause", "fn": "line", "in": {"tvOn": false, "mirroredTo": "Dell U2723QE", "paused": true, "automaticOff": true}, "out": "Mirrored to Dell U2723QE"},
+    {"name": "the battery pause wins over Automatic being off", "fn": "line", "in": {"tvOn": false, "mirroredTo": null, "paused": true, "automaticOff": true}, "out": "Paused on battery"}
+  ]
+}

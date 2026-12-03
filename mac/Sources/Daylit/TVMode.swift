@@ -43,6 +43,8 @@ import VirtualDisplay
     /// The config's values for this run, read when TV mode turns on: a reload while it is on applies at the next `on`.
     private var settings = TV.Settings.standard
 
+    /// Whether this macOS can make the virtual screen at all.
+    static var supported: Bool { DLVirtualScreen.available() }
     var isOn: Bool { screen != nil }
     var displayID: CGDirectDisplayID? { screen?.displayID }
 

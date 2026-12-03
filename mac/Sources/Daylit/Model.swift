@@ -14,6 +14,10 @@ import DaylitCore
     @Published var detail = ""          // one line under the Automatic switch
     /// TV mode (TVMode.swift): no automatic work at all; the monitors are mirrored onto the TV's screen.
     @Published var tvOn = false
+    /// Whether this macOS can make the TV screen (the panel's TV mode switch is hidden when not), and whether the
+    /// panel's "More" rows are open.
+    var tvSupported = TVMode.supported
+    @Published var moreOpen = false
     /// The levels from before TV mode dimmed the monitors, by monitor key, until a tick has put them back.
     /// Saved, so a Daylit that quit or crashed during TV mode still puts them back when it starts again.
     var tvSaved: [String: Int] = UserDefaults.standard.dictionary(forKey: "tvSaved") as? [String: Int] ?? [:] {

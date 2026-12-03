@@ -17,6 +17,7 @@ public class ParityTests {
         ["ha-cache.json"] = HaCache,
         ["read-state.json"] = ReadStateCases,
         ["write-commit.json"] = WriteCommitCases,
+        ["card-status.json"] = CardStatusCases,
     };
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -60,6 +61,11 @@ public class ParityTests {
         "versionLine" => UpdateCheck.VersionLine(OptStr(i["v"])),
         "releasePage" => UpdateCheck.ReleasePage(OptStr(i["v"])),
         "due" => UpdateCheck.Due(OptNum(i["elapsed"])),
+        _ => throw new UnknownFunction(fn),
+    };
+
+    static JsonNode? CardStatusCases(string fn, JsonObject i) => fn switch {
+        "line" => CardStatus.Line(Bool(i["tvOn"]), OptStr(i["mirroredTo"]), Bool(i["paused"]), Bool(i["automaticOff"])),
         _ => throw new UnknownFunction(fn),
     };
 
