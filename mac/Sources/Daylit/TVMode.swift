@@ -35,6 +35,11 @@ import VirtualDisplay
     private var grace: DispatchSourceTimer?
     /// How many monitors the last setup mirrored, for the log.
     private var mirrored = 0
+    /// TV mode ended for want of a client, but the host still holds the app's session: a resume runs no
+    /// prep command, so the log is still followed (while the host runs, until the app is quit) and TV mode
+    /// comes back on its own when the session starts again.
+    private var resumable = false
+    private var watchedPid: Int32?
 
     var isOn: Bool { screen != nil }
     var displayID: CGDirectDisplayID? { screen?.displayID }
@@ -72,14 +77,48 @@ import VirtualDisplay
     /// Ends TV mode: asked, the menu, the watched program exiting, the screen going away.
     func stop(_ why: String) {
         if starting { cancelStart = cancelStart ?? why; return }
-        guard active else { return }
+        guard active else {
+            if resumable { stopFollowing(); Log.write("tv: no longer waiting for a resume (\(why))") }
+            return
+        }
         undo()
         Log.write("tv: off (\(why))")
+    }
+
+    /// No client for the grace period: put everything back, but keep the exit watch and the log so a
+    /// resume of the same session brings TV mode back.
+    private func endForNoClient() {
+        guard !starting, active else { return }
+        let keep = watchedPid
+        undo(keepFollowing: true)
+        resumable = keep != nil && hostLog != nil
+        if !resumable { stopFollowing() }
+        Log.write("tv: off (no client for \(Int(TV.grace)) s)" + (resumable ? "; back on if the session resumes" : ""))
+    }
+
+    private func resume() {
+        guard resumable, !starting, !active, let pid = watchedPid else { return }
+        resumable = false
+        Log.write("tv: the session is resuming; turning TV mode back on")
+        Task { @MainActor in
+            starting = true; cancelStart = nil
+            let problem = await on(watch: pid)
+            starting = false
+            if let problem { Log.write("tv: could not turn back on: \(problem)") }
+        }
+    }
+
+    private func stopFollowing() {
+        resumable = false
+        watch?.cancel(); watch = nil
+        watchedPid = nil
+        stopHostLog()
     }
 
     /// Nil when TV mode is on; otherwise why not, with everything undone.
     private func on(watch pid: Int32?) async -> String? {
         if isOn { if let pid { _ = setWatch(pid) }; return nil }   // already on: also follow the newest caller
+        resumable = false   // started again (asked or resuming): the log is followed for disconnects from here
         guard DLVirtualScreen.available() else { return "this macOS has no virtual screen support" }
         if let pid, !setWatch(pid) { return "the program that asked (pid \(pid)) has already exited" }
         active = true
@@ -113,9 +152,9 @@ import VirtualDisplay
         return why
     }
 
-    private func undo() {
-        watch?.cancel(); watch = nil
-        stopHostLog()
+    private func undo(keepFollowing: Bool = false) {
+        if !keepFollowing { stopFollowing() }
+        grace?.cancel(); grace = nil
         if screen != nil { putBack() }
         screen = nil   // releasing it removes the virtual screen
         active = false
@@ -164,6 +203,7 @@ import VirtualDisplay
         w.setEventHandler { MainActor.assumeIsolated { TVMode.shared.stop("pid \(pid) exited") } }
         w.resume()
         watch = w
+        watchedPid = pid
         return true
     }
 
@@ -183,6 +223,7 @@ import VirtualDisplay
             MainActor.assumeIsolated {
                 guard let src, let t = Optional(TVMode.shared), t.hostLog === src else { return }
                 if !src.data.isDisjoint(with: [.rename, .delete]) {
+                    if t.resumable { t.stopFollowing(); Log.write("tv: the host's log was moved; no longer waiting for a resume"); return }
                     Log.write("tv: the host's log was moved; ends only when the host exits")
                     t.stopHostLog(); return
                 }
@@ -200,10 +241,19 @@ import VirtualDisplay
         // Read what was appended, in pieces, and look only at whole lines.
         while let d = try? h.read(upToCount: 1 << 16), !d.isEmpty {
             for line in TV.lines(&hostLogRest, adding: [UInt8](d)) {
-                switch TV.client(line) {
+                let event = TV.client(line)
+                if resumable {
+                    switch event {
+                    case .appQuit?: stopFollowing(); Log.write("tv: the app was quit; no longer waiting for a resume"); return
+                    case .preparing?, .connected?: resume()
+                    default: break
+                    }
+                    continue
+                }
+                switch event {
                 case .disconnected?: startGrace()
                 case .connected?: grace?.cancel(); grace = nil
-                case nil: break
+                case .preparing?, .appQuit?, nil: break
                 }
             }
         }
@@ -213,7 +263,7 @@ import VirtualDisplay
         guard grace == nil else { return }
         let g = DispatchSource.makeTimerSource(queue: .main)
         g.schedule(deadline: .now() + TV.grace)
-        g.setEventHandler { MainActor.assumeIsolated { TVMode.shared.grace = nil; TVMode.shared.stop("no client for \(Int(TV.grace)) s") } }
+        g.setEventHandler { MainActor.assumeIsolated { TVMode.shared.grace = nil; TVMode.shared.endForNoClient() } }
         g.resume()
         grace = g
     }

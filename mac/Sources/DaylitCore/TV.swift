@@ -67,11 +67,21 @@ public enum TV {
     /// connects and disconnects; with no client for this long, TV mode ends. Long enough for a reconnect.
     public static let grace: TimeInterval = 90
 
-    public enum Client: Equatable, Sendable { case connected, disconnected }
+    public enum Client: Equatable, Sendable {
+        case connected, disconnected
+        /// The host starts setting up a session (launch or resume), before the client connects and before
+        /// it picks the screen to capture.
+        case preparing
+        /// The host ran the app's "undo" command: the app was quit, so there is nothing to resume.
+        case appQuit
+    }
 
     /// What one log line says about clients, if anything. Sunshine writes `CLIENT CONNECTED`,
-    /// `CLIENT DISCONNECTED` and `New streaming session started [active sessions: N]`.
+    /// `CLIENT DISCONNECTED`, `New streaming session started [active sessions: N]`, `Executing Undo Cmd`, and
+    /// at the start of each launch or resume it tests its encoders (`Testing for available encoders`).
     public static func client(_ line: Substring) -> Client? {
+        if line.contains("Executing Undo Cmd") { return .appQuit }
+        if line.contains("Testing for available encoders") || line.contains("Display device configuration is disabled") { return .preparing }
         if line.contains("CLIENT DISCONNECTED") { return .disconnected }
         if line.contains("CLIENT CONNECTED") { return .connected }
         if let r = line.range(of: "[active sessions: ") {

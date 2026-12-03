@@ -73,6 +73,12 @@ final class TVTests: XCTestCase {
         XCTAssertNil(TV.client("Info: Executing Do Cmd: [/bin/true]"))
     }
 
+    func testReadsAResumeStartingAndTheAppBeingQuit() {
+        XCTAssertEqual(TV.client("[2026-01-01 11:35:53.981]: Info: // Testing for available encoders, this may generate errors. You can safely ignore those errors. //"), .preparing)
+        XCTAssertEqual(TV.client("[2026-01-01 11:35:53.981]: Info: Display device configuration is disabled. Reverting any active display device configuration."), .preparing)
+        XCTAssertEqual(TV.client("[2026-01-01 11:36:37.880]: Info: Executing Undo Cmd: [/x/Daylit --tv off]"), .appQuit)
+    }
+
     func testKeepsAnUnfinishedLineForTheNextRead() {
         var rest: [UInt8] = []
         XCTAssertEqual(TV.lines(&rest, adding: Array("one\ntw".utf8)), ["one"])

@@ -71,6 +71,11 @@ Windows has nothing to do: streaming hosts there ship their own virtual display.
     90 s countdown, `CLIENT CONNECTED` or a new session cancels it, and at 0 TV mode turns off. A short
     drop and reconnect survives. A moved or deleted log ends the log watch (the exit watch stays); no
     log found: the exit watch alone, logged.
+  - **The client resumes later.** The host still holds the session and a resume runs no prep command. After
+    a no-client end the exit watch and the log stay (nothing else runs): the host starting to set up a
+    session (`Testing for available encoders`, before it picks the screen to capture) or `CLIENT CONNECTED`
+    turns TV mode back on the same way as `on`. `Executing Undo Cmd` (the app was quit), the host exiting,
+    `off` or a moved log end the wait.
 - **Daylit quits or crashes.** macOS undoes the mirror and main screen; the virtual screen goes away.
   The saved levels are written back when Daylit starts again.
 - **Screens change underneath.** A display change that removes the virtual screen turns TV mode off.
