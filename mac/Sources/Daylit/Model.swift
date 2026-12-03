@@ -208,26 +208,33 @@ import DaylitCore
         Gamma.restoreAll()
         mons = externalScreens().map { s in
             let cfg = config.monitor(for: s.name)
-            let control: Control
+            var control: Control
             let nativeOK = Native.usable(s.id)
             switch cfg?.control {
             case "native": control = .native
             case "ddc": control = .ddc
             default: control = nativeOK ? .native : DDC.available ? .ddc : .none
             }
+            // No hardware control and no HDR (colour tables do nothing in HDR): the picture is all that can be dimmed.
+            let hdr = Gamma.isHDR(s.id)
+            let noHardware = control == .none || (control == .native && !nativeOK)
+            let soft = noHardware && !hdr
+            if soft && cfg?.softwareDim == true { control = .software }
             var m = Mon(id: s.id, uuid: s.uuid, name: s.name, label: cfg?.label ?? s.name, control: control,
                         day: cfg?.day ?? 70, blindDown: cfg?.blindDown ?? 40, night: cfg?.night ?? 20, ha: cfg?.homeAssistant)
+            m.softwareCapable = soft
             m.contrast = cfg?.contrast
             m.nightLights = cfg?.nightLights
             // Colour tables do nothing in HDR: there the scale is the hardware level only.
-            if control != .none, DimBelow.effective(cfg?.dimBelow) > 0 {
-                if Gamma.isHDR(s.id) { if old[s.uuid]?.dimBelow != 0 { Log.write("display: \(m.label) is in HDR, so dimming below the minimum is off for it") } }
+            if control == .native || control == .ddc, DimBelow.effective(cfg?.dimBelow) > 0 {
+                if hdr { if old[s.uuid]?.dimBelow != 0 { Log.write("display: \(m.label) is in HDR, so dimming below the minimum is off for it") } }
                 else { m.dimBelow = DimBelow.effective(cfg?.dimBelow) }
             }
-            m.softFactor = dimmed[s.uuid].flatMap { m.dimBelow > 0 ? $0 : nil } ?? 1
+            m.softFactor = dimmed[s.uuid].flatMap { m.dimBelow > 0 || control == .software ? $0 : nil } ?? 1
             m.haURL = config.homeAssistant?.url
             if control == .ddc { m.level = 50 }   // a starting guess until the monitor reports (or a write sets it)
-            if control == .native && !nativeOK {
+            if control == .software { m.noControl = nil }
+            else if control == .native && !nativeOK {
                 m.noControl = "No brightness control right now. Turn on HDR for this display, or DDC/CI in its menu."
             } else if control == .none {
                 m.noControl = "No brightness control. Turn on HDR for this display, or DDC/CI in its menu (\(DDC.hint))."
@@ -255,6 +262,7 @@ import DaylitCore
                 m.lastSet = h.lastSet; m.lastTarget = h.lastTarget; m.offset = h.offset; m.offsetSun = h.offsetSun; m.offsetAt = h.offsetAt
             }
             if control == .native, let v = Native.get(s.id) { m.level = Double(DimBelow.scale(hardware: v, factor: m.softFactor, dimBelow: m.dimBelow)) }
+            if control == .software { m.level = Double(SoftDim.scale(factor: m.softFactor, depth: SoftDim.maxDepth)) }
             if old[s.uuid] == nil { Log.write("display: \(m.label) (\(s.name)) via \(control.rawValue)" + (m.noControl != nil ? ", no brightness control right now" : "")) }
             else if old[s.uuid]?.noControl != m.noControl {
                 Log.write("control: \(m.label) " + (m.noControl == nil ? "brightness control is back (\(control.rawValue))" : "has no brightness control right now"))
@@ -275,7 +283,7 @@ import DaylitCore
             if Gamma.apply(mons[i].id, factor: f) { continue }
             Log.write("display: \(mons[i].label) did not take software dimming after the change; it shows its lowest level for now")
             mons[i].softFactor = 1; mons[i].lastSet = nil
-            mons[i].level = Double(DimBelow.scale(hardware: 0, factor: 1, dimBelow: mons[i].dimBelow))
+            mons[i].level = mons[i].control == .software ? 100 : Double(DimBelow.scale(hardware: 0, factor: 1, dimBelow: mons[i].dimBelow))
         }
         applyContrast()
         refresh()
@@ -421,6 +429,7 @@ import DaylitCore
             if !darker { _ = setPicture(i, f) }
             return
         }
+        if m.control == .software { setPicture(i, SoftDim.factor(scale: v, depth: SoftDim.maxDepth)); return }
         guard m.control == .ddc else { return }
         ddcWant[m.id] = Int(v)
         sendDDC(m.id, m.uuid)
@@ -786,6 +795,7 @@ import DaylitCore
             case .ddc:
                 let hw = await withCheckedContinuation { c in ddcQ.async { c.resume(returning: DDC.get(m.uuid)) } }
                 cur.append(hw.map { scaleOf(m, hardware: $0) })
+            case .software: cur.append(SoftDim.scale(factor: m.softFactor, depth: SoftDim.maxDepth))   // the factor in force is the level
             case .none: cur.append(nil)
             }
         }
@@ -1011,7 +1021,8 @@ import DaylitCore
         // `v` is a position on the scale (DimBelow): the hardware level, plus a picture factor below the hardware's lowest.
         // Darker: the picture first, then the hardware; brighter: the other way round. Not a success unless both took.
         let gen = generation
-        let (hw, f) = DimBelow.split(scale: Double(v), dimBelow: m.dimBelow)
+        let (hw, f) = m.control == .software ? (0, SoftDim.factor(scale: Double(v), depth: SoftDim.maxDepth))
+                                              : DimBelow.split(scale: Double(v), dimBelow: m.dimBelow)
         let darker = f < (mons.first { $0.uuid == m.uuid }?.softFactor ?? 1)
         func picture() -> Bool {   // after any wait: the displays may have changed meanwhile
             guard gen == generation, let i = mons.firstIndex(where: { $0.uuid == m.uuid }) else { return false }
@@ -1023,6 +1034,7 @@ import DaylitCore
         case .native: ok = Native.set(m.id, hw)
         case .ddc: let u = m.uuid; ok = await withCheckedContinuation { c in ddcQ.async { c.resume(returning: DDC.set(u, hw)) } }
         case .none: return false
+        case .software: return picture()
         }
         return ok && (darker || picture())
     }

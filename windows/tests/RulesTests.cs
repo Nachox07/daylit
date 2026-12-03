@@ -534,7 +534,8 @@ public class ConfigTests {
         var (c, err) = Config.Load(Path.Combine(AppContext.BaseDirectory, "config.example.json"));
         Assert.Null(err);
         Assert.Equal(Source.HomeAssistant, c.Effective);
-        Assert.Equal(2, c.Monitors!.Length);
+        Assert.Equal(3, c.Monitors!.Length);
+        Assert.True(c.Monitors![2].SoftwareDim);
         Assert.NotNull(c.Location);
         Assert.Equal(60, c.Monitors![0].Contrast);
         Assert.Null(c.Monitors![1].Contrast);
@@ -883,6 +884,25 @@ public class ConfigPatchTests {
         // No box (unchanged text, or HDR): the file's value stays, a decimal included.
         m = Json(ConfigPatch.Apply(new SettingsEdit("off", null, null, [Dell]), """{ "monitors": [ { "match": "U2723QE", "dimBelow": 42.5 } ] }"""))["monitors"]![0]!;
         Assert.Equal(42.5, (double)m["dimBelow"]!);
+    }
+
+    [Fact]
+    public void SoftwareDimBoxWritesAndRemovesTheKeyAndKeepsTheRest() {
+        const string original = """{ "monitors": [ { "match": "U2723QE", "softwareDim": true, "future": 1 } ] }""";
+        var m = Json(ConfigPatch.Apply(new SettingsEdit("off", null, null, [Dell with { SoftwareDim = true, SoftwareDimEditable = true }]), """{ "monitors": [ { "match": "U2723QE", "future": 1 } ] }"""))["monitors"]![0]!;
+        Assert.True((bool)m["softwareDim"]!); Assert.Equal(1, (int)m["future"]!);
+        m = Json(ConfigPatch.Apply(new SettingsEdit("off", null, null, [Dell with { SoftwareDim = false, SoftwareDimEditable = true }]), original))["monitors"]![0]!;
+        Assert.Null(m["softwareDim"]);   // an unticked box removes the key
+        // The box was not touched (or is not shown): the file keeps its value.
+        m = Json(ConfigPatch.Apply(new SettingsEdit("off", null, null, [Dell]), original))["monitors"]![0]!;
+        Assert.True((bool)m["softwareDim"]!);
+    }
+
+    [Fact]
+    public void SoftwareDimIsReadFromAMonitorEntry() {
+        var p = Path.Combine(Path.GetTempPath(), $"daylit-test-{Guid.NewGuid()}.json");
+        File.WriteAllText(p, "{\"monitors\":[{\"match\":\"U2723QE\",\"softwareDim\":true}]}");
+        Assert.True(Config.Load(p).cfg.Monitors![0].SoftwareDim == true);
     }
 
     [Fact]

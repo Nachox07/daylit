@@ -18,6 +18,7 @@ public class ParityTests {
         ["read-state.json"] = ReadStateCases,
         ["write-commit.json"] = WriteCommitCases,
         ["dim-below.json"] = DimBelowCases,
+        ["soft-dim.json"] = SoftDimCases,
     };
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -116,6 +117,16 @@ public class ParityTests {
             case "parseField":
                 var (ok, value) = DimBelow.ParseField(Str(i["text"]));
                 return new JsonObject { ["ok"] = ok, ["value"] = value };
+            default: throw new UnknownFunction(fn);
+        }
+    }
+
+    static JsonNode? SoftDimCases(string fn, JsonObject i) {
+        switch (fn) {
+            case "factor": return SoftDim.Factor(Num(i["scale"]), Num(i["depth"]));
+            case "scale": return SoftDim.Scale(Num(i["factor"]), Num(i["depth"]));
+            case "roundTrip":
+                return Nums(i["depths"]).All(d => Enumerable.Range(0, 101).All(s => SoftDim.Scale(SoftDim.Factor(s, d), d) == s));
             default: throw new UnknownFunction(fn);
         }
     }

@@ -647,7 +647,7 @@ sealed partial class Controller {
         var cur = await Task.Run(() => mons.Select(m => { try { return m.Read(); } catch { return (int?)null; } }).ToArray());
         for (int i = 0; i < mons.Length; i++) {
             var r = cur[i];
-            if (!mons[i].D.Hdr) {
+            if (!mons[i].D.Hdr && !mons[i].Soft) {
                 mons[i].Reads = mons[i].Reads.AfterRead(r != null);
                 r = mons[i].Reads.Current(r, mons[i].Cur ?? 50);   // write-only: the slider is the record of its level
             }

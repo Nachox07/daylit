@@ -127,7 +127,7 @@ in the same menu. On macOS Daylit also notices the change within a few seconds.
 |---|---|
 | `source` | `off`, `sun` or `homeAssistant`. Default: `homeAssistant` when a `homeAssistant.url` is set, else `sun` when a `location` is set, else `off`. |
 | `location` | `latitude` and `longitude` (city level is enough). Needed for `sun`; with Home Assistant it is the fallback. |
-| `monitors` | Per-monitor overrides, matched by `match` (any case-insensitive part of the monitor's name). `label`, the levels `day`, `blindDown`, `night` (0–100, defaults 70/40/20; a value outside that range is a config problem, and a Home Assistant value above 100 counts as 100), an optional `nightLights` (0–100, [Lights on level](#lights-on-level)), an optional fixed `contrast` (0–100, [details](#contrast)), an optional `dimBelow` (0–90, [details](#dim-below-minimum)) and, on macOS, `control` (`native` or `ddc`). |
+| `monitors` | Per-monitor overrides, matched by `match` (any case-insensitive part of the monitor's name). `label`, the levels `day`, `blindDown`, `night` (0–100, defaults 70/40/20; a value outside that range is a config problem, and a Home Assistant value above 100 counts as 100), an optional `nightLights` (0–100, [Lights on level](#lights-on-level)), an optional fixed `contrast` (0–100, [details](#contrast)), an optional `dimBelow` (0–90, [details](#dim-below-minimum)), an optional `softwareDim` (`true`: [software brightness](#software-brightness) for a monitor with no brightness control) and, on macOS, `control` (`native` or `ddc`). |
 | `homeAssistant` | `url`, `tokenName` (default `daylit-home-assistant`) and the entities `autoSwitch`, `sun`, `cover`, `lights` and `light` (a daylight sensor, see [Clouds](#clouds-a-daylight-sensor)), each optional. |
 | `checkUpdates` | `false` stops the daily check for a newer version and its line in the panel (default `true`; also Settings → App, [details](#updates)). |
 | `pauseOnBattery` | Starting value of *Pause on battery* in the gear menu (default `true`); the menu remembers your choice. |
@@ -323,6 +323,30 @@ the brightest setting down to darker than the hardware allows. Without the key n
   that was killed puts it back at the next start (until then a sign-out or restart also resets it). No box and no dimming while the display is in HDR.
 - A display or program that sets its own colour tables (a colour profile loader, night-light features
   on some systems) may undo it; a display change or a wake applies the dimming again.
+
+## Software brightness
+
+A monitor that Daylit cannot control at all has no brightness to change: on macOS control `none` (for example
+a monitor that only answers brightness in HDR, with HDR off, and no DDC), on Windows a monitor that never
+answers DDC/CI, with HDR off. `"softwareDim": true` in its entry (or the *Software brightness* box in Settings →
+Displays, which appears only for such a monitor; unticked is off) lets Daylit dim the picture itself instead.
+Without the key nothing changes. It is not the same as `dimBelow`, which adds dimming below a monitor's
+hardware range: here there is no hardware range, and the whole scale is the picture.
+
+- **The scale.** 100 is the full picture and 0 keeps 10 % of its light, in a straight line
+  (position 50 is 55 %). The slider, the keys, `day` / `blindDown` / `night` and the Home Assistant levels are
+  positions on it; the picture is never black. Both apps use the same floor.
+- **Only when it makes sense.** Not while the display is in HDR (colour tables do nothing there, and a monitor
+  that does have a control in HDR uses it). Switching HDR on puts the colour table back at once, and a
+  monitor that gets a hardware control (DDC turned on, HDR on) goes back to using it. On Windows a monitor that
+  accepts DDC writes but never reports its level counts as having DDC and is not dimmed this way until its
+  DDC stops answering.
+- **macOS and Windows** use the same table and ramp as [Dim below minimum](#dim-below-minimum): the curve in force is saved
+  and put back on quit, on a display change or wake (then dimmed again), when the switch is turned off, and
+  on Windows after a crash from `gamma.json`. Windows may refuse a ramp this dark (see above): Daylit then
+  goes to 50 % and then 5 % less each time, logging each step, and the scale shrinks to what it took.
+- A level set by hand is kept at its distance from the automatic one, as with any monitor. After a restart the picture is at
+  full light until the next automatic level or a slider move.
 
 ## Light and dark mode
 

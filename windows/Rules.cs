@@ -572,7 +572,7 @@ public static class DimBelow {
     /// The configured value as used: unset, not a number or below 0 is off; above the maximum is the maximum.
     public static double Effective(double? configured) =>
         configured is double c && double.IsFinite(c) && c > 0 ? Math.Min(c, MaxDim) : 0;
-    static double Round4(double x) => Math.Round(x * 10000, MidpointRounding.AwayFromZero) / 10000;
+    internal static double Round4(double x) => Math.Round(x * 10000, MidpointRounding.AwayFromZero) / 10000;
     /// The Settings window's box: empty = not set (null), else a whole number 0–90 (a decimal comma is fine, halves
     /// round up). `ok` is false for anything else. Text equal to what the window loaded (`original`) means "not
     /// edited": the file keeps its value (`keep`).
@@ -611,6 +611,30 @@ public static class DimBelow {
     public static double NextAfterRefusal(double dimBelow) {
         double d = Effective(dimBelow);
         return d > 50 ? 50 : Math.Max(0, d - 5);
+    }
+}
+
+/// Software brightness for a monitor with no hardware control (config `softwareDim`, on a monitor Daylit cannot
+/// change any other way, with HDR off). The whole 0–100 scale is a picture factor on the display's gamma ramp:
+///   factor = 1 - (100 - scale) * depth / 10000       (100 = the full picture, 0 = `depth` percent darker)
+/// `depth` is MaxDepth (90): the picture never goes below 10 % of its light, so it is never black. Windows may
+/// refuse a ramp that dark; it then uses less depth (DimBelow.NextAfterRefusal). Whole positions survive the
+/// round trip scale → factor → scale.
+public static class SoftDim {
+    /// The deepest dimming: 10 % of the light is left at scale 0.
+    public const double MaxDepth = DimBelow.MaxDim;
+    static double DepthOf(double depth) => double.IsFinite(depth) ? Math.Clamp(depth, 0, MaxDepth) : 0;
+    /// The picture factor for a scale position (1 = untouched).
+    public static double Factor(double scale, double depth) {
+        double d = DepthOf(depth), s = double.IsFinite(scale) ? Math.Clamp(scale, 0, 100) : 0;
+        return DimBelow.Round4(1 - (100 - s) * d / 10000);
+    }
+    /// The scale position for the factor in force (1 = none).
+    public static int Scale(double factor, double depth) {
+        double d = DepthOf(depth);
+        if (d == 0 || !double.IsFinite(factor)) return 100;
+        double s = 100 - (1 - Math.Min(1, factor)) * 10000 / d;
+        return (int)Math.Round(Math.Clamp(s, 0, 100), MidpointRounding.AwayFromZero);
     }
 }
 

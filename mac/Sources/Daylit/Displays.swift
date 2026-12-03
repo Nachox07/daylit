@@ -218,7 +218,8 @@ func idleSeconds() -> Double {
     CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
 }
 
-enum Control: String { case native, ddc, none }
+/// `software`: no hardware control, so the picture itself is dimmed (DaylitCore SoftDim); only on a monitor with config `softwareDim`.
+enum Control: String { case native, ddc, none, software }
 
 struct Mon: Identifiable {
     let id: CGDirectDisplayID
@@ -248,5 +249,7 @@ struct Mon: Identifiable {
     var applied: Int? = nil          // DDC: the level the monitor last took (ReadState.appliedAfter)
     /// Software dimming below the monitor's lowest level (DimBelow): 0 = off. Config `dimBelow`, but 0 while the display is in HDR.
     var dimBelow: Double = 0
+    /// Nothing but the picture can be changed on this monitor right now (no hardware control, not in HDR): Settings offers `softwareDim`.
+    var softwareCapable = false
     var softFactor: Double = 1       // the picture factor now in force (1 = untouched); the colour tables are put back at 1
 }

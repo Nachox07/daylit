@@ -665,6 +665,31 @@ public enum DimBelow {
     }
 }
 
+/// Software brightness for a monitor with no hardware control (config `softwareDim`, on a monitor Daylit cannot
+/// change any other way, with HDR off). The whole 0–100 scale is a picture factor on the display's colour table:
+///   factor = 1 - (100 - scale) * depth / 10000       (100 = the full picture, 0 = `depth` percent darker)
+/// `depth` is `maxDepth` (90): the picture never goes below 10 % of its light, so it is never black. Windows may
+/// refuse a table that dark; it then uses less depth (DimBelow.nextAfterRefusal). Whole positions survive the
+/// round trip scale → factor → scale.
+public enum SoftDim {
+    /// The deepest dimming: 10 % of the light is left at scale 0.
+    public static let maxDepth: Double = DimBelow.maxDim
+    static func depthOf(_ depth: Double) -> Double { depth.isFinite ? min(maxDepth, max(0, depth)) : 0 }
+    /// The picture factor for a scale position (1 = untouched).
+    public static func factor(scale: Double, depth: Double) -> Double {
+        let d = depthOf(depth)
+        let s = scale.isFinite ? min(100, max(0, scale)) : 0
+        return DimBelow.round4(1 - (100 - s) * d / 10000)
+    }
+    /// The scale position for the factor in force (1 = none).
+    public static func scale(factor: Double, depth: Double) -> Int {
+        let d = depthOf(depth)
+        if d == 0 || !factor.isFinite { return 100 }
+        let s = 100 - (1 - min(1, factor)) * 10000 / d
+        return Int(min(100, max(0, s)).rounded(.toNearestOrAwayFromZero))
+    }
+}
+
 /// Keyboard shortcuts that would fight over the same keys.
 public enum ShortcutRule {
     /// Indices of the first two combinations with the same key and modifiers, or nil.

@@ -236,8 +236,8 @@ sealed class Mon {
     public volatile bool CapChanged;            // software dimming was refused and Dim got smaller: the hand-set bookkeeping on the old scale is void
     double learned = -1, learnedFor;            // the dimBelow Windows took, when it refused the configured one (learnedFor: configured then)
     /// A DDC monitor that has not reported its level yet can still be tried with the slider.
-    public bool Untried => !D.Hdr && Reads == ReadState.Unknown && Cur == null;
-    public bool Usable => (Cur != null || Untried) && Reads.Usable();
+    public bool Untried => !D.Hdr && !Soft && Reads == ReadState.Unknown && Cur == null;
+    public bool Usable => Soft || (Cur != null || Untried) && Reads.Usable();
     // Slider and hotkey values: the newest one waiting, and whether a write is under way. One write at a time,
     // always the newest value, so the screen follows a drag as fast as DDC allows.
     readonly object writeLock = new();
@@ -255,27 +255,47 @@ sealed class Mon {
     /// The local levels: [day, blindDown, night], with nightLights as a fourth when the config sets it.
     public double[] LocalLevels => NightLights is double nl ? new[] { Day, BlindDown, Night, nl } : new[] { Day, BlindDown, Night };
 
-    /// Software dimming below the monitor's lowest level in force for this monitor (DimBelow): the config value, 0 in HDR
-    /// (gamma ramps do nothing there), and less once Windows has refused a ramp that dark.
+    /// Software brightness (SoftDim): config `softwareDim`, the display not in HDR (gamma ramps do nothing there), and no
+    /// DDC/CI answer (the last read failed and the monitor is not one that takes writes without reporting).
+    /// Then the picture is all Daylit changes on this monitor.
+    public bool Soft => Spec?.SoftwareDim == true && !D.Hdr && noDdc;
+    /// A monitor that never answers DDC/CI, with HDR off: the that never answers DDC/CI, with HDR off. The settings box is shown for it (config or not).
+    public bool SoftCapable => !D.Hdr && noDdc;
+    volatile bool noDdc;   // set by Read: DDC/CI gave no level and the monitor is not write-only
+    /// Software dimming in force for this monitor: below the monitor's lowest level (DimBelow), or all of the scale
+    /// when it is Soft (SoftDim.MaxDepth). The config value, 0 in HDR (gamma ramps do nothing there), and less once
+    /// Windows has refused a ramp that dark.
     public double Dim {
         get {
             if (D.Hdr) return 0;
-            double cfg = DimBelow.Effective(Spec?.DimBelow);
+            double cfg = Soft ? SoftDim.MaxDepth : DimBelow.Effective(Spec?.DimBelow);
             return learned >= 0 && learnedFor == cfg ? Math.Min(cfg, learned) : cfg;
         }
     }
     /// Windows refused the ramp: try less next time (DimBelow.NextAfterRefusal).
     void Refused() {
         double was = Dim;
-        learnedFor = DimBelow.Effective(Spec?.DimBelow); learned = DimBelow.NextAfterRefusal(was);
+        learnedFor = Soft ? SoftDim.MaxDepth : DimBelow.Effective(Spec?.DimBelow); learned = DimBelow.NextAfterRefusal(was);
         CapChanged = true;
         Log.Write($"display: {Label} refused software dimming of {was:0}%; it may go down to {learned:0}% from now on (see docs/setup.md#dim-below-minimum)");
     }
 
     /// The monitor's level as a position on its scale: DDC or SDR white level, with the picture factor in force.
-    public int? Read() => D.Hdr ? Native.GetSdr(D) : Ddc.Get(D.Gdi) is int h ? DimBelow.Scale(h, Gamma.Applied(D.Gdi), Dim) : null;
+    public int? Read() {
+        if (D.Hdr) { noDdc = false; return Native.GetSdr(D); }
+        if (Ddc.Get(D.Gdi) is int h) { noDdc = false; return DimBelow.Scale(h, Gamma.Applied(D.Gdi), Dim); }
+        noDdc = Reads != ReadState.WriteOnly;
+        return Soft ? SoftDim.Scale(Gamma.Applied(D.Gdi), Dim) : null;   // the factor in force is the level
+    }
     /// An automatic level; false when the monitor did not take it.
-    public bool Write(int v) => D.Hdr ? Native.SetSdr(D, v) : WriteScale(v);
+    public bool Write(int v) => D.Hdr ? Native.SetSdr(D, v) : Soft ? WriteSoft(v) : WriteScale(v);
+    /// Software brightness: only the picture changes. A refused ramp is a failed write (and the depth shrinks, see Refused).
+    bool WriteSoft(int v) {
+        double f = SoftDim.Factor(v, Dim);
+        if (f == Gamma.Applied(D.Gdi) || Gamma.Apply(D.Gdi, f)) return true;
+        Refused();
+        return false;
+    }
     /// `v` is a position on the scale: the hardware level over DDC, plus a picture factor below the hardware's lowest.
     /// Darker: the picture first, then the hardware; brighter: the other way round. A refused picture step is a failed
     /// write, and with the picture first the hardware stays where it was.
@@ -297,6 +317,7 @@ sealed class Mon {
     public void WriteSoon(int v, Action? reverted = null) {
         var d = D;
         if (d.Hdr) { Native.SetSdr(d, v); return; }
+        if (Soft) { WriteSoft(v); return; }   // a colour ramp is instant: no worker
         var ui = SynchronizationContext.Current;   // the answer is recorded on the UI thread
         lock (writeLock) { want = v; if (writing) return; writing = true; }
         Task.Run(() => {

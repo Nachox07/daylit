@@ -42,6 +42,7 @@ public struct MonitorConfig: Decodable {
     public var nightLights: Double?     // optional: after sunset with the room lights on (none: night + the lights boost)
     public var contrast: Double?        // fixed contrast 0–100 over DDC (VCP 0x12), set at start and after a display change
     public var dimBelow: Double?        // 0–90: how far software dimming may go below hardware 0 (DimBelow); missing or 0 = off
+    public var softwareDim: Bool?       // true: a monitor with no hardware control is dimmed in software (SoftDim); default off
     public var homeAssistant: MonitorHA?
 }
 

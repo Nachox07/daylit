@@ -1,0 +1,26 @@
+{
+  "about": "Software brightness for a monitor with no hardware control (SoftDim in Rules): one scale 0-100 that is only a picture factor, 1 at 100 and 1 - depth/100 at 0 (depth at most 90, so 10% of the light is left). Factors are rounded to four decimals.",
+  "cases": [
+    {"name": "depth 90: position 100 keeps 100% of the light", "fn": "factor", "in": {"scale": 100, "depth": 90}, "out": 1},
+    {"name": "depth 90: position 0 keeps 10% of the light", "fn": "factor", "in": {"scale": 0, "depth": 90}, "out": 0.1},
+    {"name": "depth 90: position 50 keeps 55% of the light", "fn": "factor", "in": {"scale": 50, "depth": 90}, "out": 0.55},
+    {"name": "depth 90: position 10 keeps 19% of the light", "fn": "factor", "in": {"scale": 10, "depth": 90}, "out": 0.19},
+    {"name": "depth 90: position 1 keeps 10.9% of the light", "fn": "factor", "in": {"scale": 1, "depth": 90}, "out": 0.109},
+    {"name": "depth 50: position 0 keeps 50% of the light", "fn": "factor", "in": {"scale": 0, "depth": 50}, "out": 0.5},
+    {"name": "depth 40: position 25 keeps 70% of the light", "fn": "factor", "in": {"scale": 25, "depth": 40}, "out": 0.7},
+    {"name": "depth 0: position 0 keeps 100% of the light", "fn": "factor", "in": {"scale": 0, "depth": 0}, "out": 1},
+    {"name": "a position above 100 is the full picture", "fn": "factor", "in": {"scale": 150, "depth": 90}, "out": 1},
+    {"name": "a negative position is the darkest", "fn": "factor", "in": {"scale": -5, "depth": 90}, "out": 0.1},
+    {"name": "a depth above 90 is 90", "fn": "factor", "in": {"scale": 0, "depth": 120}, "out": 0.1},
+    {"name": "a negative depth is no dimming", "fn": "factor", "in": {"scale": 0, "depth": -5}, "out": 1},
+    {"name": "a position that is not a number is the darkest", "fn": "factor", "in": {"scale": "NaN", "depth": 90}, "out": 0.1},
+    {"name": "the full picture is position 100", "fn": "scale", "in": {"factor": 1, "depth": 90}, "out": 100},
+    {"name": "10% of the light is position 0", "fn": "scale", "in": {"factor": 0.1, "depth": 90}, "out": 0},
+    {"name": "55% of the light is position 50", "fn": "scale", "in": {"factor": 0.55, "depth": 90}, "out": 50},
+    {"name": "darker than the floor is position 0", "fn": "scale", "in": {"factor": 0.02, "depth": 90}, "out": 0},
+    {"name": "brighter than the full picture is position 100", "fn": "scale", "in": {"factor": 1.5, "depth": 90}, "out": 100},
+    {"name": "with no depth the picture is always at 100", "fn": "scale", "in": {"factor": 0.5, "depth": 0}, "out": 100},
+    {"name": "a factor that is not a number is position 100", "fn": "scale", "in": {"factor": "NaN", "depth": 90}, "out": 100},
+    {"name": "every whole position survives the round trip", "fn": "roundTrip", "in": {"depths": [90, 50, 45, 10, 5, 1]}, "out": true}
+  ]
+}
