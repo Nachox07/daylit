@@ -392,8 +392,18 @@ func waitFor(seconds: Double, _ done: () -> Bool) async -> Bool {
 /// start-smaller rule) comes from DaylitCore, the CoreGraphics calls from VirtualDisplay.m.
 func makeVirtualScreen(name: String, spec: VirtualScreen.Spec, serial: UInt32, millimeters: CGSize) -> DLVirtualScreen? {
     let modes = VirtualScreen.modeList(width: spec.width, height: spec.height).map { NSValue(size: NSSize(width: $0.width, height: $0.height)) }
-    return DLVirtualScreen(name: name, width: UInt32(spec.width), height: UInt32(spec.height), refreshRate: spec.refresh,
-                           hiDPI: spec.hiDPI, serial: serial, sizeInMillimeters: millimeters, modeSizes: modes)
+    // A Daylit screen still online (left by an earlier process) holds its serial: take one that is free.
+    let used = onlineDisplays().filter { DLVirtualScreen.isDaylitScreen($0) }.map { CGDisplaySerialNumber($0) }
+    // If macOS still refuses (it may not report a leftover's serial the way it was set), try the next serial, a few times.
+    var tried = used
+    for _ in 0..<4 {
+        let free = VirtualScreen.freeSerial(preferred: serial, used: tried)
+        if let made = DLVirtualScreen(name: name, width: UInt32(spec.width), height: UInt32(spec.height), refreshRate: spec.refresh,
+                                      hiDPI: spec.hiDPI, serial: free, sizeInMillimeters: millimeters, modeSizes: modes) { return made }
+        Log.write("screen: could not create \"\(name)\" \(spec.summary) (max \(spec.pixelWidth)x\(spec.pixelHeight) px, serial \(free), online Daylit serials \(used)): \(DLVirtualScreen.lastFailure())")
+        tried.append(free)
+    }
+    return nil
 }
 
 /// Paths of the files a process has open (same user only; empty if it is gone or not ours).

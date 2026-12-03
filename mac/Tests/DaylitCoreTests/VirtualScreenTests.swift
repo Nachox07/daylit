@@ -77,6 +77,13 @@ final class VirtualScreenTests: XCTestCase {
         XCTAssertNotEqual(VirtualScreen.serial(number: 1), 1)
     }
 
+    func testPicksTheNextSerialNoLeftoverScreenHolds() {
+        XCTAssertEqual(VirtualScreen.freeSerial(preferred: 101, used: []), 101)
+        XCTAssertEqual(VirtualScreen.freeSerial(preferred: 101, used: [101, 102]), 103)
+        XCTAssertEqual(VirtualScreen.freeSerial(preferred: 101, used: [102]), 101)
+        XCTAssertEqual(VirtualScreen.freeSerial(preferred: 1, used: [1]), 2)
+    }
+
     func testPhysicalSizeFollowsThePointSize() {
         let a = VirtualScreen.millimeters(width: 1920, height: 1080), b = VirtualScreen.millimeters(width: 3840, height: 2160)
         XCTAssertEqual(b.width, a.width * 2, accuracy: 0.001)

@@ -558,7 +558,7 @@ The command line asks the running app (starting it for `add`), like `--tv`:
 
 ```sh
 ~/Applications/Daylit.app/Contents/MacOS/Daylit --screen add 1920x1080 --hidpi --refresh 60
-~/Applications/Daylit.app/Contents/MacOS/Daylit --screen list      # number, name, size, display id
+~/Applications/Daylit.app/Contents/MacOS/Daylit --screen list      # number, name, size, display id; or "No virtual screens."
 ~/Applications/Daylit.app/Contents/MacOS/Daylit --screen remove 1
 ```
 
@@ -578,7 +578,8 @@ programs; a program running as you can already do whatever the command can.
 into a normal quit), releases every screen and waits a moment until macOS has removed it. A force kill (`kill -9`) or a crash
 cannot do that: macOS should drop the screens when the process dies, but on a Mac with no monitor attached (macOS shows a
 placeholder "Display 1") a live test once found two virtual screens still online after the process had been killed. Daylit
-cannot remove a screen it no longer owns; if the log (`~/Library/Logs/Daylit/daylit.log`) says at start that displays "from an
+cannot remove a screen it no longer owns, and a new screen picks a serial number the leftover one does not hold (a failed
+creation is logged with the settings tried and the reason macOS gave); if the log (`~/Library/Logs/Daylit/daylit.log`) says at start that displays "from an
 earlier Daylit are still online", log out or restart the Mac. On such a Mac, a virtual screen can become the only real display,
 so keep one around only while you need it. Virtual screens never get a brightness slider and are not listed by `--list-monitors`.
 

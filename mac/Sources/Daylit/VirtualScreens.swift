@@ -47,7 +47,7 @@ import VirtualDisplay
         let mm = VirtualScreen.millimeters(width: spec.width, height: spec.height)
         guard let s = makeVirtualScreen(name: VirtualScreen.name(number: number), spec: spec, serial: VirtualScreen.serial(number: number),
                                         millimeters: CGSize(width: mm.width, height: mm.height))
-        else { return .failure(.init("macOS did not create the virtual screen.")) }
+        else { return .failure(.init("macOS did not create the virtual screen: \(DLVirtualScreen.lastFailure()). See the log (~/Library/Logs/Daylit/daylit.log).")) }
         let vid = s.displayID
         // Any early return below releases `s`, which removes the screen again.
         guard await waitFor(seconds: 3, { activeDisplays().contains(vid) }) else {
@@ -172,7 +172,7 @@ import VirtualDisplay
         defer { inFlight.remove(r.id) }
         let a: TV.Answer
         switch r.action {
-        case .list: a = TV.Answer(id: r.id, ok: true, message: entries.map { "\($0.id)\t\($0.name)\t\($0.spec.summary)\tdisplay \($0.displayID)" }.joined(separator: "\n"))
+        case .list: a = TV.Answer(id: r.id, ok: true, message: entries.isEmpty ? "No virtual screens." : entries.map { "\($0.id)\t\($0.name)\t\($0.spec.summary)\tdisplay \($0.displayID)" }.joined(separator: "\n"))
         case .remove(let n):
             switch remove(number: n) {
             case .success: a = TV.Answer(id: r.id, ok: true, message: "removed \(n)")
@@ -208,7 +208,7 @@ enum ScreenClient {
         }
         if !TVClient.isUp() {
             // Screens vanish with the app, so with it not running there is nothing to list or remove.
-            guard case .add = action else { if case .remove(let n) = action { TVClient.fail("no virtual screen \(n)"); return 1 }; return 0 }
+            guard case .add = action else { if case .remove(let n) = action { TVClient.fail("There is no virtual screen \(n)."); return 1 }; print("No virtual screens."); return 0 }
             guard TVClient.launchApp(until: Date().addingTimeInterval(5)) else { TVClient.fail("could not start Daylit"); return 1 }
         }
         // The wait starts now, after the app is up: starting it has its own limit above. One request id for the whole

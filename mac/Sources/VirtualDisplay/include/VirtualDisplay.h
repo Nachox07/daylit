@@ -10,6 +10,8 @@ NS_ASSUME_NONNULL_BEGIN
 @interface DLVirtualScreen : NSObject
 /// This macOS has the classes.
 + (BOOL)available;
+/// Why the last creation returned nil, for the log.
++ (NSString *)lastFailure;
 /// This display was made by Daylit (TV mode or an extra screen), by its vendor and model: true from the moment macOS
 /// lists it, even for a screen left over from an earlier Daylit process.
 + (BOOL)isDaylitScreen:(CGDirectDisplayID)displayID;

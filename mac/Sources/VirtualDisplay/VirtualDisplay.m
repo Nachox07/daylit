@@ -31,9 +31,13 @@
 #define DL_VENDOR 0x4459
 #define DL_PRODUCT 0x5456
 
+static NSString *gLastFailure = @"";
+
 @implementation DLVirtualScreen {
     id _display;   // the CGVirtualDisplay: the screen lives as long as this reference
 }
+
++ (NSString *)lastFailure { return gLastFailure; }
 
 + (BOOL)isDaylitScreen:(CGDirectDisplayID)displayID {
     return CGDisplayVendorNumber(displayID) == DL_VENDOR && CGDisplayModelNumber(displayID) == DL_PRODUCT;
@@ -47,7 +51,8 @@
 - (nullable instancetype)initWithName:(NSString *)name width:(unsigned int)width height:(unsigned int)height
                           refreshRate:(double)refreshRate hiDPI:(BOOL)hiDPI serial:(unsigned int)serial
                      sizeInMillimeters:(CGSize)millimeters modeSizes:(NSArray<NSValue *> *)modeSizes {
-    if (!(self = [super init]) || ![DLVirtualScreen available]) return nil;
+    gLastFailure = @"";
+    if (!(self = [super init]) || ![DLVirtualScreen available]) { gLastFailure = @"this macOS lacks the virtual display classes"; return nil; }
     unsigned int scale = hiDPI ? 2 : 1;
     CGVirtualDisplayDescriptor *d = [[NSClassFromString(@"CGVirtualDisplayDescriptor") alloc] init];
     d.queue = dispatch_get_main_queue();
@@ -57,7 +62,8 @@
     d.sizeInMillimeters = millimeters;   // only used for the reported size
     d.vendorID = DL_VENDOR; d.productID = DL_PRODUCT; d.serialNum = serial;   // fixed per screen, so macOS remembers its settings
     CGVirtualDisplay *v = [[NSClassFromString(@"CGVirtualDisplay") alloc] initWithDescriptor:d];
-    if (!v || v.displayID == kCGNullDirectDisplay) return nil;
+    if (!v) { gLastFailure = @"CGVirtualDisplay initWithDescriptor: returned nil (a display with this vendor, model and serial may already exist)"; return nil; }
+    if (v.displayID == kCGNullDirectDisplay) { gLastFailure = @"CGVirtualDisplay has no display id"; return nil; }
     CGVirtualDisplaySettings *s = [[NSClassFromString(@"CGVirtualDisplaySettings") alloc] init];
     s.hiDPI = hiDPI ? 1 : 0;
     // The caller's list order matters: the first mode decides whether macOS brings the screen online (the
@@ -68,7 +74,7 @@
         [modes addObject:[[mode alloc] initWithWidth:(unsigned int)size.sizeValue.width height:(unsigned int)size.sizeValue.height refreshRate:refreshRate]];
     }
     s.modes = modes;
-    if (![v applySettings:s]) return nil;
+    if (![v applySettings:s]) { gLastFailure = @"applySettings: refused the modes"; return nil; }
     _display = v;
     return self;
 }

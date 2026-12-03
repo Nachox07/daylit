@@ -93,6 +93,15 @@ public enum VirtualScreen {
     /// A different serial per screen, so macOS keeps each one's arrangement apart. TV mode uses 1.
     public static func serial(number: Int) -> UInt32 { UInt32(100 + max(0, min(number, 1000))) }
 
+    /// The serial to use: `preferred`, or the next one that no online Daylit screen holds. macOS refuses a second
+    /// display with the same vendor, model and serial, which is what a screen left over from an earlier Daylit
+    /// (still online, and not ours to release) would cause.
+    public static func freeSerial(preferred: UInt32, used: [UInt32]) -> UInt32 {
+        var s = preferred
+        while used.contains(s) && s < UInt32.max { s += 1 }
+        return s
+    }
+
     /// Presets for the window's menu.
     public static let presets: [(label: String, size: Size)] = [
         ("1280x720", Size(width: 1280, height: 720)), ("1920x1080", Size(width: 1920, height: 1080)),
