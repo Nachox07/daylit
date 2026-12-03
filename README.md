@@ -143,6 +143,10 @@ and when night starts, and shows each step with the numbers right now
 - **Contrast**, optional: a fixed value per monitor (Settings → Displays, or `"contrast": 60` in the config), set over DDC/CI
   at start and after a display change, wake or config reload. It is never automated
   ([details](docs/setup.md#contrast)).
+- **Color profile and color preset**, optional, per monitor (Settings → Displays, or `colorProfile` / `colorPreset` in the config):
+  pick the ICC profile (ColorSync on macOS, Windows Color System on Windows) and, on Windows, the monitor's own
+  DDC color preset, from the ones it lists. Each can follow light and dark mode. Daylit never overrides a change
+  you make by hand until the next switch ([details](docs/setup.md#color-profile-and-color-preset)).
 - **TV mode (macOS)** for streaming the Mac to a 16:9 TV: `Daylit --tv on` adds a 16:9 virtual screen,
   makes it the main screen, mirrors and dims the monitors and pauses automatic brightness; `--tv off`
   (or the program that asked quitting, or 90 s with no streaming client) puts everything back ([details](docs/setup.md#tv-mode-for-streaming-macos)).
