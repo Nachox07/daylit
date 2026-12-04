@@ -26,6 +26,12 @@ are configurable), puts every window on it and dims your monitor; `--tv off`, qu
 seconds with no viewer puts everything back.
 Hook it into Sunshine as a prep command and it just happens: [setup](docs/setup.md#tv-mode-for-streaming-macos).
 
+**Extra screens and a screen in a window (macOS).** *Screens…* in the gear menu makes virtual screens of any
+size (width, height, sharp HiDPI text, refresh rate) for screen sharing, recordings or a Mac with no monitor, and
+shows any screen live in a resizable window that stays on top (picture in picture). Virtual screens disappear
+when Daylit quits. Nothing runs while there is no virtual screen and no window open
+([details](docs/setup.md#extra-screens-and-picture-in-picture-macos)).
+
 ## Three ways to use it
 
 | | You set up | Brightness follows |
@@ -150,6 +156,11 @@ and when night starts, and shows each step with the numbers right now
 - **TV mode (macOS)** for streaming the Mac to a 16:9 TV: `Daylit --tv on` adds a 16:9 virtual screen,
   makes it the main screen, mirrors and dims the monitors and pauses automatic brightness; `--tv off`
   (or the program that asked quitting, or 90 s with no streaming client) puts everything back ([details](docs/setup.md#tv-mode-for-streaming-macos)).
+- **Extra virtual screens and picture in picture (macOS)**: gear menu → *Screens…*, or `Daylit --screen add 1920x1080 [--hidpi]`,
+  `--screen list`, `--screen remove <number>`. They use the same virtual screen code as TV mode, vanish when Daylit quits and
+  cost nothing while none exists. A screen can be shown in a floating, resizable window (ScreenCaptureKit); macOS
+  asks for the Screen Recording permission only when the first window is opened, and the capture stops when it is closed
+  ([details](docs/setup.md#extra-screens-and-picture-in-picture-macos)).
 - **Resolution, sharp text and refresh rate (macOS)** per monitor in Settings → Resolution. A change goes back by itself after 15 seconds unless you press *Keep* ([details](docs/setup.md#resolution-sharp-text-and-refresh-rate-macos)).
 
 ## Settings on more than one Mac

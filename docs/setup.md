@@ -543,6 +543,63 @@ The pixels (twice the points with `hiDPI`) stay within 7680x4320. A value outsid
 to the config applies the next time TV mode turns on, not while it is on. Not every size is one the
 streaming client or the TV can show: if `--tv on` fails with "no ... mode", pick a size the TV supports.
 
+## Extra screens and picture in picture (macOS)
+
+Gear menu → *Screens…* opens one window with two jobs. It is built on the virtual screen code TV mode uses.
+
+**Virtual screens.** Pick a width and height in points (320x240 up to 7680x4320; with HiDPI the pixels are
+doubled, so up to 3840x2160 points), a refresh rate (24–240 Hz) and whether to double the pixels for sharp text, then
+*Add Virtual Screen*. It appears in System Settings → Displays like a monitor named "Daylit Screen 1", ready for
+screen sharing, a recording or a Mac with no monitor attached. Up to four at a time. **They vanish when
+Daylit quits** (that is how macOS virtual screens work) and Daylit does not bring them back, so the window says so.
+Virtual screens get no brightness slider.
+
+The command line asks the running app (starting it for `add`), like `--tv`:
+
+```sh
+~/Applications/Daylit.app/Contents/MacOS/Daylit --screen add 1920x1080 --hidpi --refresh 60 [--force]
+~/Applications/Daylit.app/Contents/MacOS/Daylit --screen list      # number, name, size, display id; or "No virtual screens."
+~/Applications/Daylit.app/Contents/MacOS/Daylit --screen remove 1
+```
+
+With no monitor plugged in (every online display is a virtual one), `add` refuses with "No monitor is plugged in. macOS may keep
+this screen until you restart, even after you remove it or quit Daylit." and exit 1 unless you pass `--force`; the Screens window
+asks the same with *Add Anyway* / *Cancel*. With a monitor attached nothing changes. Daylit tells a real monitor from a virtual one
+by the vendor it reports (none or "unknown" means virtual, and so does a Daylit screen), so a monitor without EDID data can trigger the
+warning too; `--force` or *Add Anyway* gets past it.
+
+`add` prints the new screen's line and exits 1 with the reason if macOS refuses (size out of range, no virtual
+screen support, the screen did not come up). Starting Daylit has its own wait; after that it waits up to 15 seconds for the
+answer. Each command carries one request id and Daylit ignores an id it has seen, so a repeated request never makes a
+second screen; if the command gave up, the screen may still exist (`--screen list`, and the log says so). While TV mode
+is on, `add` and `remove` (and the Screens window's buttons) are refused with a message: TV mode owns the arrangement, and it
+does not mirror the extra screens.
+
+The command line reads Daylit's answer from a file, not from the notification (any program can post one): Daylit writes
+it to `~/Library/Application Support/Daylit/answers/<request id>.json` (folder 0700, file 0600) and the command refuses a file that is
+not its own user's or is readable by others. This also applies to `--tv`. The threat model is other users and careless
+programs; a program running as you can already do whatever the command can.
+
+**Ending, and a Mac with no monitor.** Quitting Daylit, or ending it with `kill` (SIGTERM, SIGINT or SIGHUP, which Daylit turns
+into a normal quit), releases every screen and waits a moment until macOS has removed it. A force kill (`kill -9`) or a crash
+cannot do that: macOS drops the screens when the process dies, except, as live tests found, on a Mac with no monitor attached
+(macOS shows a placeholder "Display 1" until a virtual screen exists): there every virtual screen stayed online after its
+owner exited or released it, also for a bare test program that uses none of Daylit's code. The log then says "STILL ONLINE"
+after a release (and "offline after the release" when it worked). Daylit
+cannot remove a screen it no longer owns, and a new screen picks a serial number the leftover one does not hold (a failed
+creation is logged with the settings tried and the reason macOS gave); if the log (`~/Library/Logs/Daylit/daylit.log`) says at start that displays "from an
+earlier Daylit are still online", log out or restart the Mac. On such a Mac, a virtual screen can become the only real display,
+so keep one around only while you need it. Virtual screens never get a brightness slider and are not listed by `--list-monitors`.
+
+**A screen in a window.** *Open in Window* next to any screen shows it live in a resizable window that stays above
+other windows. It uses ScreenCaptureKit, so macOS needs the **Screen Recording** permission: Daylit explains this and
+asks only when you open the first window. After you allow it in System Settings → Privacy & Security → Screen
+Recording, open the window again (macOS may ask you to quit and reopen Daylit first). Every Daylit window (each preview and the
+Screens window) is left out of the picture, so a window on the screen it shows does not repeat itself. Frames are never saved or sent anywhere.
+
+Nothing runs while there is no virtual screen and no window: no timers, no capture. Closing a window stops its
+capture; removing a screen closes the windows showing it.
+
 ## Permissions (macOS)
 
 | Permission | Asked when | Needed for |
@@ -550,8 +607,9 @@ streaming client or the TV can show: if `--tv on` fails with "no ... mode", pick
 | Accessibility | first start | the keyboard's brightness keys |
 | Local Network | first contact with Home Assistant | reaching Home Assistant on your network |
 | Automation (System Events) | first light/dark switch | light/dark mode |
+| Screen Recording | opening a screen in a window (Screens…) | the live picture in the window; nothing else records |
 
-All three are in System Settings → Privacy & Security. Without Local Network access Daylit cannot
+All of them are in System Settings → Privacy & Security. Without Local Network access Daylit cannot
 reach Home Assistant; it holds the current levels for a minute, then uses the sun if a location is
 set.
 
