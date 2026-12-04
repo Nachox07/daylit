@@ -2,6 +2,7 @@
 // right-click on the menu-bar icon draws the same list as an NSMenu (`GearMenu.nsMenu`), so the two cannot drift.
 import SwiftUI
 import AppKit
+import DaylitCore
 
 /// One line of the gear menu.
 enum GearEntry {
@@ -18,6 +19,17 @@ enum GearEntry {
         if m.tvOn { e.append(.button("Turn Off TV Mode") { TVMode.shared.stop("turned off from the menu") }) }
         else { e.append(.button("Turn On TV Mode") { TVMode.shared.turnOnFromMenu() }) }
         e.append(.button("Screens…") { ScreensWindow.show() })
+        // "Switch to HDMI 1" for each monitor with inputs to offer; with several monitors the monitor's name goes first.
+        let shown = m.mons.filter { !m.inputChoices($0).isEmpty }
+        if !shown.isEmpty {
+            e.append(.divider)
+            let labels = InputRule.menuLabels(shown.map(\.label))
+            for (n, mon) in shown.enumerated() {
+                for c in m.inputChoices(mon) {
+                    e.append(.button((shown.count > 1 ? "\(labels[n]): " : "") + "Switch to \(c.name)") { m.switchInput(mon.id, to: c.value) })
+                }
+            }
+        }
         e.append(.divider)
         e.append(.button(m.dark ? "Switch to Light Mode" : "Switch to Dark Mode", opensPanel: true) { m.toggleDark() })
         e.append(.toggle("Light or Dark Mode from Daylight", isOn: m.lookOn, enabled: m.source != .off) { m.setLook($0) })

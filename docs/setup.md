@@ -127,7 +127,7 @@ in the same menu. On macOS Daylit also notices the change within a few seconds.
 |---|---|
 | `source` | `off`, `sun` or `homeAssistant`. Default: `homeAssistant` when a `homeAssistant.url` is set, else `sun` when a `location` is set, else `off`. |
 | `location` | `latitude` and `longitude` (city level is enough). Needed for `sun`; with Home Assistant it is the fallback. |
-| `monitors` | Per-monitor overrides, matched by `match` (any case-insensitive part of the monitor's name). `label`, the levels `day`, `blindDown`, `night` (0–100, defaults 70/40/20; a value outside that range is a config problem, and a Home Assistant value above 100 counts as 100), an optional `nightLights` (0–100, [Lights on level](#lights-on-level)), an optional fixed `contrast` (0–100, [details](#contrast)), an optional `dimBelow` (0–90, [details](#dim-below-minimum)), an optional `softwareDim` (`true`: [software brightness](#software-brightness) for a monitor with no brightness control) and, on macOS, `control` (`native` or `ddc`). |
+| `monitors` | Per-monitor overrides, matched by `match` (any case-insensitive part of the monitor's name). `label`, the levels `day`, `blindDown`, `night` (0–100, defaults 70/40/20; a value outside that range is a config problem, and a Home Assistant value above 100 counts as 100), an optional `nightLights` (0–100, [Lights on level](#lights-on-level)), an optional fixed `contrast` (0–100, [details](#contrast)), optional `inputs` and `switchTo` ([input switching](#switching-the-monitors-input)), an optional `dimBelow` (0–90, [details](#dim-below-minimum)), an optional `softwareDim` (`true`: [software brightness](#software-brightness) for a monitor with no brightness control) and, on macOS, `control` (`native` or `ddc`). |
 | `homeAssistant` | `url`, `tokenName` (default `daylit-home-assistant`) and the entities `autoSwitch`, `sun`, `cover`, `lights` and `light` (a daylight sensor, see [Clouds](#clouds-a-daylight-sensor)), each optional. |
 | `checkUpdates` | `false` stops the daily check for a newer version and its line in the panel (default `true`; also Settings → App, [details](#updates)). |
 | `pauseOnBattery` | Starting value of *Pause on battery* in the gear menu (default `true`); the menu remembers your choice. |
@@ -295,6 +295,50 @@ over DDC/CI; leaving it empty removes the key.
 - An idle computer leaves it for when you are back, like brightness, in case the monitor is showing
   another computer. A monitor that refuses it is noted in the log (`display: … did not take contrast`).
 
+## Switching the monitor's input
+
+For a monitor two computers share. Daylit sends the monitor to another input over DDC/CI (VCP code `0x60`).
+It is opt-in per monitor: a monitor gets this only when its entry in the config has `inputs`.
+
+```json
+"monitors": [
+  { "match": "AW3821DW",
+    "inputs": [ { "value": 15, "name": "Work PC" }, { "value": 17, "name": "Mac" } ],
+    "switchTo": 15 }
+]
+```
+
+- `inputs`: each entry is the input's VCP value (1–255) and an optional `name`. Usual values: 15 DisplayPort 1,
+  16 DisplayPort 2, 17 HDMI 1, 18 HDMI 2, 27 USB-C. Without a `name` the menu uses that usual name, or `Input <value>`.
+  An entry without a valid value (including `null`) is a config problem.
+- `switchTo`: the value the hotkey sends this monitor to, normally the input of the *other* computer. It must be one of
+  the monitor's `inputs`, otherwise it is a config problem.
+- Menu: the gear menu gets one item per input (`Switch to Mac`; with several monitors the monitor's name comes first,
+  `Left monitor: Switch to Mac`, and two monitors with the same name get `(1)` and `(2)`). On Windows the tray menu has
+  them too. A monitor that refused DDC for brightness gets none.
+- Hotkey: `⌃⌥⌘I` (macOS) / `Ctrl+Alt+I` (Windows; the same as AltGr+I on some layouts). It sends the monitor holding the
+  focused window, else the first monitor with a `switchTo`, to that input. It is registered only while some monitor has
+  a `switchTo` it may send, and it is fixed: the shortcuts window will not let another action take that combination.
+  If another app owns it the log says so once; it is tried again after a config reload or a display change.
+- **Daylit never sends a value the monitor did not list.**
+  - Windows asks the monitor for its capabilities string (in the background, a few seconds after it is seen, once per
+    monitor per session once it worked; a failed read is tried again by its own timer after 10 s, 60 s, then every 5
+    minutes, also with Automatic off). The reply takes seconds and holds Daylit's DDC lock meanwhile, so a brightness
+    change can wait that long, once and offers only the entries of `inputs` that the monitor
+    also lists for `0x60`, named from the config. Until the string has been read, and if it never can be, **nothing**
+    is offered for that monitor. The log says `display: <monitor> lists inputs …`.
+  - macOS cannot read the list: `m1ddc` has no command for the capabilities string. The entries of `inputs` are trusted,
+    so write only values your monitor supports (its manual, or the Windows log line above). It needs `m1ddc`, so Apple silicon.
+- On Windows the monitor is identified by its device path, and the check and the DDC call happen together inside the
+  DDC lock: the path is looked up again, and if another display (a laptop panel too) shares its screen name, or it is
+  more than one physical monitor (Duplicate mode), nothing is read or sent. So in Duplicate mode neither monitor
+  gets input switching.
+- It changes only the input. Both computers keep their own Daylit; the one that is not showing sets brightness as
+  before (an idle computer leaves it alone).
+- The monitor must accept DDC/CI while showing the other input; some monitors ignore DDC from an input that is not
+  active, in which case switching *back* from the computer that lost the screen does not work from that computer.
+  LG monitors that address the input differently (m1ddc's `input-alt`) are not supported yet.
+- The log shows `input: <monitor> switched to <name> (<value>)` or why it did not.
 ## Dim below minimum
 
 Some monitors are still too bright at night with their own brightness at 0. `"dimBelow": 60` in a monitor's

@@ -17,6 +17,7 @@ public class ParityTests {
         ["ha-cache.json"] = HaCache,
         ["read-state.json"] = ReadStateCases,
         ["write-commit.json"] = WriteCommitCases,
+        ["inputs.json"] = Inputs,
         ["dim-below.json"] = DimBelowCases,
         ["soft-dim.json"] = SoftDimCases,
     };
@@ -171,6 +172,20 @@ public class ParityTests {
         if (Rules.WriteCommit(HoldIn(i["state"]), OptInt(i["level"]), HoldIn(i["before"]), Bool(i["ok"]), Bool(i["clearedMeanwhile"]),
                               Bool(i["controlChanged"]), OptInt(i["levelAtStart"]), OptInt(i["levelNow"]), Bool(i["held"])) is not { } c) return null;
         return new JsonObject { ["state"] = HoldOut(c.State), ["level"] = c.Level };
+    }
+
+    static JsonNode? Inputs(string fn, JsonObject i) {
+        var configured = (i["configured"]?.AsArray() ?? new JsonArray())
+            .Select(c => c is JsonObject o ? new InputConfig { Value = OptNum(o["value"]), Name = OptStr(o["name"]) } : null).ToList();
+        List<int>? listed = IsNull(i["listed"]) ? null : i["listed"]!.AsArray().Select(Int).ToList();
+        JsonNode Out(List<InputChoice> l) => new JsonArray(l.Select(c => (JsonNode)new JsonObject { ["value"] = c.Value, ["name"] = c.Name }).ToArray());
+        switch (fn) {
+            case "capabilities": return InputRule.Capabilities(Str(i["text"])) is { } l ? new JsonArray(l.Select(n => (JsonNode)n).ToArray()) : null;
+            case "menuLabels": return new JsonArray(InputRule.MenuLabels((i["labels"]?.AsArray() ?? new JsonArray()).Select(Str).ToList()).Select(l => (JsonNode)l).ToArray());
+            case "choices": return Out(InputRule.Choices(listed, configured));
+            case "target": return InputRule.Target(OptInt(i["switchTo"]), InputRule.Choices(listed, configured));
+            default: throw new UnknownFunction(fn);
+        }
     }
 
     static JsonNode? ConfigCases(string fn, JsonObject i) {

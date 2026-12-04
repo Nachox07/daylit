@@ -454,8 +454,8 @@ struct ShortcutsView: View {
                 Button("Cancel") { stop(); done() }.keyboardShortcut(.cancelAction)
                 Button("Save") {
                     stop()
-                    if let c = ShortcutRule.clash([up, down, theme].map { ($0.key, $0.mods) }) {
-                        let names = ["Brighter", "Dimmer", "Light / dark mode"]
+                    if let c = ShortcutRule.clash([up, down, theme, HotKeys.inputCombo].map { ($0.key, $0.mods) }) {
+                        let names = ["Brighter", "Dimmer", "Light / dark mode", "Switch input (\(HotKeys.inputCombo.text), fixed)"]
                         error = "\(names[c.first]) and \(names[c.second]) need different combinations."
                         return
                     }
@@ -466,8 +466,8 @@ struct ShortcutsView: View {
             }.padding(.top, 6)
         }
         .padding(20).frame(width: 380)
-        .onAppear { HotKeys.shared.unregister() }   // so pressing the current keys records them instead of firing
-        .onDisappear { stop(); HotKeys.shared.registerAll(log: false) }
+        .onAppear { HotKeys.shared.editing = true; HotKeys.shared.unregister() }   // so pressing the current keys records them instead of firing
+        .onDisappear { stop(); HotKeys.shared.editing = false; HotKeys.shared.registerAll(log: false) }
     }
 
     func box(_ i: Int, _ c: HotKeys.Combo) -> some View {
