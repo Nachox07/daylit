@@ -14,8 +14,9 @@ public struct ScreenState: Equatable, Sendable {
     public var main: Bool
     public var active: Bool       // shows a desktop (not mirrored, not asleep-disabled)
     public var inMirrorSet: Bool  // either end of a mirror pair made in System Settings
-    public init(id: UInt32, uuid: String, name: String, builtIn: Bool = false, main: Bool = false, active: Bool = true, inMirrorSet: Bool = false) {
-        self.id = id; self.uuid = uuid; self.name = name; self.builtIn = builtIn; self.main = main; self.active = active; self.inMirrorSet = inMirrorSet
+    public var asleep: Bool       // the display is asleep (macOS lists no screen as active then, and no display can be changed)
+    public init(id: UInt32, uuid: String, name: String, builtIn: Bool = false, main: Bool = false, active: Bool = true, inMirrorSet: Bool = false, asleep: Bool = false) {
+        self.id = id; self.uuid = uuid; self.name = name; self.builtIn = builtIn; self.main = main; self.active = active; self.inMirrorSet = inMirrorSet; self.asleep = asleep
     }
 }
 
@@ -44,8 +45,15 @@ public enum RestoreStep: Equatable, Sendable {
 }
 
 public enum DisplayOffFlow {
+    /// While every display sleeps macOS reports no screen as active and refuses to change any display (the final step of a
+    /// configuration fails), so nothing may be turned off or on, "active" says nothing, and no record may be cleared.
+    public static func allAsleep(_ s: [ScreenState]) -> Bool { !s.isEmpty && s.allSatisfy(\.asleep) }
+
+    public static let asleepText = "The displays are asleep. Wake them first: macOS cannot turn a screen off or on while the displays sleep."
+
     /// Why `uuid` may not be turned off on this reading, or nil. `off` is what Daylit held off BEFORE this operation.
     public static func check(_ uuid: String, in s: [ScreenState], off: [String]) -> String? {
+        if allAsleep(s) || s.first(where: { $0.uuid == uuid })?.asleep == true { return asleepText }
         guard let t = s.first(where: { $0.uuid == uuid }) else { return off.contains(uuid) ? DisplayOffProblem.alreadyOff.text : DisplayOffProblem.unknown.text }
         if t.inMirrorSet { return "That screen is part of a mirror set (System Settings → Displays). Stop mirroring first." }
         return DisplayOff.problem(target: uuid, builtIn: t.builtIn, isMain: t.main, active: s.filter(\.active).map(\.uuid), off: off)?.text
@@ -84,6 +92,13 @@ public enum DisplayOffFlow {
             _ = persist(list)
             return (.refused("macOS refused: \(e). Nothing was changed."), list)
         case .uncertain(let e):
+            // The last step failed. If the displays are asleep, or that screen is still shown as active, nothing was turned off:
+            // no stale record. Otherwise it may have been applied and the record stays until that screen is seen active again.
+            let after = read()
+            if allAsleep(after) || after.first(where: { $0.uuid == uuid })?.active == true {
+                _ = persist(list)
+                return (.refused(allAsleep(after) ? asleepText : "macOS gave an unclear answer (\(e)) and the screen is still on. Nothing was changed."), list)
+            }
             return (.uncertain(name: f.name, e), now)
         }
     }
@@ -94,6 +109,7 @@ public enum DisplayOffFlow {
     /// or when `trusted`: the entry was made by this very process, which read the number from a live screen a moment ago.
     /// Anything else is "unclear" and the entry is kept.
     public static func restoreStep(_ entry: DisplayOff.Entry, screens s: [ScreenState], trusted: Bool = false, uuidOf: (UInt32) -> String?) -> RestoreStep {
+        if allAsleep(s) { return .unclear("the displays are asleep") }   // nothing can change, and nothing may be judged "active" now
         if let here = s.first(where: { $0.uuid == entry.key }) {
             return here.active ? .alreadyActive : .enable(here.id)   // seen but inactive: its CURRENT number, not the old one
         }

@@ -99,7 +99,7 @@ enum SkyLight {
                   let u = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue(), case let uuid = CFUUIDCreateString(nil, u) as String, !uuid.isEmpty else { return nil }
             let mirrored = CGDisplayMirrorsDisplay(id) != kCGNullDirectDisplay
             return Seen(id: id, uuid: uuid, name: names[id] ?? "Screen", builtIn: CGDisplayIsBuiltin(id) != 0, main: CGDisplayIsMain(id) != 0,
-                        active: CGDisplayIsActive(id) != 0 && !mirrored, inMirrorSet: CGDisplayIsInMirrorSet(id) != 0)
+                        active: CGDisplayIsActive(id) != 0 && !mirrored, inMirrorSet: CGDisplayIsInMirrorSet(id) != 0, asleep: CGDisplayIsAsleep(id) != 0)
         }
     }
 
@@ -161,6 +161,9 @@ enum SkyLight {
         }
     }
 
+    /// Every display is asleep right now (macOS then lists none as active and refuses every change).
+    func asleep() -> Bool { DisplayOffFlow.allAsleep(seen()) }
+
     /// Who owns a display number right now, when macOS says.
     private static func uuidOf(_ id: UInt32) -> String? {
         guard let u = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() else { return nil }
@@ -171,6 +174,7 @@ enum SkyLight {
     /// Turns a screen back on. Nil when done, else why not.
     @discardableResult func turnOn(_ uuid: String) -> String? {
         guard ownsLock || ScreenOff.restoringAtQuit, let e = list.entry(uuid) else { return DisplayOffProblem.unknown.text }
+        if asleep() { return DisplayOffFlow.asleepText }   // nothing is sent and nothing is cleared while the displays sleep
         let id: UInt32
         switch DisplayOffFlow.restoreStep(e, screens: seen(), trusted: ownTurnedOff.contains(uuid), uuidOf: Self.uuidOf) {
         case .alreadyActive:
@@ -261,7 +265,7 @@ enum SkyLight {
     /// Tries again every screen still awaiting recovery; one that is back (or gone from the list) stops waiting.
     func retryRecovery(_ why: String) {
         awaitingRecovery = awaitingRecovery.filter { list.contains($0) }
-        guard ownsLock, !awaitingRecovery.isEmpty, !restoring else { return }
+        guard ownsLock, !awaitingRecovery.isEmpty, !restoring, !asleep() else { return }   // asleep: the wake retries (no log, no calls)
         restoring = true; defer { restoring = false }
         for key in awaitingRecovery.sorted() {
             if turnOn(key) == nil { awaitingRecovery.remove(key) }
@@ -274,6 +278,10 @@ enum SkyLight {
         // The signal sources (SIGTERM, SIGINT, SIGHUP) are set up in VirtualScreens.listen and end in a normal quit.
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { ScreenOff.restoringAtQuit = true; ScreenOff.shared.restoreAll("Daylit is quitting") }
+        }
+        // The displays woke (also from display sleep alone, which didWake does not cover): look again once they have settled.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { _ in
+            for t in [2.0, 8] { DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { ScreenOff.shared.screensChanged(why: "displays woke") } } }
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { MainActor.assumeIsolated { ScreenOff.shared.screensChanged(why: "wake") } }
@@ -293,10 +301,13 @@ enum SkyLight {
     /// A screen macOS lists again is no longer off; with no active screen left everything comes back.
     func screensChanged(why: String) {
         guard !list.isEmpty else { return }
+        let s = seen()
+        // While the displays sleep no screen is "active": that is not evidence that one is gone or back, so nothing is cleared,
+        // restored or logged. The wake notification comes back here.
+        guard !DisplayOffFlow.allAsleep(s) else { return }
         retryRecovery(why)
         guard !list.isEmpty else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        let s = seen()
         let settled = s.filter(\.active).map(\.uuid).filter { now - (since[$0] ?? -.infinity) > Self.grace }
         for e in list.reconcile(online: settled) { since[e.key] = nil; Log.write("display off: \(e.name) is back by itself (\(why))") }
         persist(); watch()

@@ -100,12 +100,6 @@ final class DisplayOffFlowTests: XCTestCase {
         XCTAssertTrue(list.isEmpty)
     }
 
-    func testAnUnclearCallKeepsTheRecord() {
-        let f = Fake([[main, dell]]); f.callResult = .uncertain("late"); var list = DisplayOff.List()
-        XCTAssertEqual(run(f, list: &list), .uncertain(name: "Dell", "late"))
-        XCTAssertEqual(list.keys, ["B"])
-    }
-
     func testMirrorSetsAndBlockedStatesMakeNoCall() {
         var mirrored = dell; mirrored.inMirrorSet = true
         var f = Fake([[main, mirrored]]); var list = DisplayOff.List()
@@ -114,6 +108,51 @@ final class DisplayOffFlowTests: XCTestCase {
         f = Fake([[main, dell]])
         XCTAssertEqual(run(f, list: &list, blocked: "busy"), .refused("busy"))
         XCTAssertTrue(f.calls.isEmpty)
+    }
+
+    // MARK: display sleep (macOS lists no screen as active and refuses every change)
+
+    func asleepScreens() -> [ScreenState] {
+        var a = main, b = dell
+        a.active = false; a.asleep = true; b.active = false; b.asleep = true
+        return [a, b]
+    }
+
+    func testNothingIsTurnedOffWhileTheDisplaysSleepAndTheReasonSaysSo() {
+        let f = Fake([asleepScreens()]); var list = DisplayOff.List()
+        XCTAssertEqual(run(f, list: &list), .refused(DisplayOffFlow.asleepText))
+        XCTAssertTrue(f.calls.isEmpty)
+        XCTAssertTrue(list.isEmpty)
+        XCTAssertTrue(f.saved.isEmpty, "no record was even written")
+    }
+
+    func testAnUnclearAnswerWhileTheDisplaysSleepLeavesNoStaleRecord() {
+        // The screens fell asleep between the check and the call: the final step fails (1014) and nothing was turned off.
+        let f = Fake([[main, dell], [main, dell], asleepScreens()]); f.callResult = .uncertain("CGCompleteDisplayConfiguration returned 1014")
+        var list = DisplayOff.List()
+        XCTAssertEqual(run(f, list: &list), .refused(DisplayOffFlow.asleepText))
+        XCTAssertEqual(f.calls.count, 1)
+        XCTAssertTrue(list.isEmpty)
+        XCTAssertTrue(f.saved.last?.isEmpty ?? false, "the record was taken back")
+    }
+
+    func testAnUnclearAnswerWithTheScreenStillActiveIsNotRecorded() {
+        let f = Fake([[main, dell]]); f.callResult = .uncertain("late"); var list = DisplayOff.List()
+        guard case .refused = run(f, list: &list) else { return XCTFail("the screen is still shown, so it was not turned off") }
+        XCTAssertTrue(list.isEmpty)
+    }
+
+    func testAnUnclearAnswerWithTheScreenGoneKeepsTheRecord() {
+        let f = Fake([[main, dell], [main, dell], [main]]); f.callResult = .uncertain("late"); var list = DisplayOff.List()
+        XCTAssertEqual(run(f, list: &list), .uncertain(name: "Dell", "late"))
+        XCTAssertEqual(list.keys, ["B"])
+    }
+
+    func testNothingIsRestoredOrJudgedActiveWhileTheDisplaysSleep() {
+        guard case .unclear = DisplayOffFlow.restoreStep(entry, screens: asleepScreens(), uuidOf: { _ in "B" }) else { return XCTFail("asleep") }
+        XCTAssertTrue(DisplayOffFlow.allAsleep(asleepScreens()))
+        XCTAssertFalse(DisplayOffFlow.allAsleep([main, dell]))
+        XCTAssertFalse(DisplayOffFlow.allAsleep([]), "no reading is not sleep")
     }
 
     // MARK: bringing a screen back

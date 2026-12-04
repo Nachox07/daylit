@@ -457,6 +457,10 @@ off the screen holding the focused window); and on macOS `Daylit --display list 
 - A screen is dropped from the list only once macOS shows that very monitor active again (not just because the call returned
   success, and never because another monitor now uses its old display number). All saved screens are loaded before the first
   one is restored, and ones macOS did not take yet (for example a dock that appears late) are retried after 5, 15 and 45 seconds and at every screen change, for as long as they are on the list. A screen is identified by its UUID: if it is visible but disabled under a new display number that number is used, and if the saved number now belongs to another monitor nothing is sent.
+- **Display sleep (macOS):** while every display sleeps macOS lists no screen as active and refuses every change, so Daylit
+  refuses to turn a screen off or on then and says why, writes no record, clears nothing and sends nothing; a turn-off whose
+  last step fails because the displays fell asleep leaves no stale entry. Everything is looked at again 2 and 8 seconds after
+  the displays wake. Windows keeps a monitor's display path active while it sleeps, so it needs no such rule (untested).
 - **If Daylit is killed hard and not started again** (a crash with no restart, `kill -9`) the screen stays off until you
   start Daylit again (it restores it at launch), restart or log out of the Mac, or unplug and replug the monitor. On Windows,
   Win+P → *Extend*, or Settings → System → Display, brings it back. Nothing needs the monitor's power button.
