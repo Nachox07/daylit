@@ -6,7 +6,7 @@ import Foundation
 
 /// One mode macOS lists for a display. Points are what the desktop is laid out in; pixels are what the
 /// panel shows. More pixels than points means double density ("sharp text", HiDPI).
-public struct DisplayMode: Hashable, Sendable {
+public struct DisplayMode: Hashable, Sendable, Codable {
     public let id: Int32
     public let width: Int, height: Int, pixelWidth: Int, pixelHeight: Int
     public let refresh: Double

@@ -44,6 +44,8 @@ import VirtualDisplay
     private var settings = TV.Settings.standard
 
     var isOn: Bool { screen != nil }
+    /// Starting, or on: the screens belong to TV mode, so layouts and turning screens off wait.
+    var busy: Bool { starting || active || screen != nil }
     /// Starting or on: the screen arrangement is TV mode's, so the extra virtual screens are not added or removed meanwhile.
     var isBusy: Bool { starting || active }
     var displayID: CGDirectDisplayID? { screen?.displayID }
@@ -140,6 +142,8 @@ import VirtualDisplay
         if isOn { if let pid { _ = setWatch(pid) }; return nil }   // already on: also follow the newest caller
         resumable = false   // started again (asked or resuming): the log is followed for disconnects from here
         guard DLVirtualScreen.available() else { return "this macOS has no virtual screen support" }
+        // A layout trial, or a screen Daylit turned off, is waiting on the same screens: TV mode would mirror them.
+        if ScreenLayouts.shared.holdsScreens { return "a display layout is waiting for Keep, or a screen is turned off (Settings → Layouts)" }
         if let pid, !setWatch(pid) { return "the program that asked (pid \(pid)) has already exited" }
         let (chosen, problems) = TV.settings(model?.config.tv)
         settings = chosen
