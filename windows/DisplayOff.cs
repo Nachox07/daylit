@@ -11,7 +11,7 @@ using System.Text.Json.Serialization;
 
 namespace Daylit;
 
-enum DisplayOffProblem { Unknown, AlreadyOff, BuiltIn, OnlyScreen }
+enum DisplayOffProblem { Unknown, AlreadyOff, BuiltIn, IsMain, OnlyScreen }
 
 /// One screen Daylit turned off. `Restore` is a platform payload, opaque here: on macOS the display ID macOS needs to
 /// bring it back, on Windows its saved place and mode.
@@ -50,16 +50,18 @@ static class DisplayOff {
         DisplayOffProblem.Unknown => "That screen is not connected.",
         DisplayOffProblem.AlreadyOff => "That screen is already turned off.",
         DisplayOffProblem.BuiltIn => "The built-in screen cannot be turned off here.",
+        DisplayOffProblem.IsMain => "The main screen cannot be turned off. Make another screen the main one first.",
         _ => "The last active screen cannot be turned off.",
     };
 
     /// Why `target` may not be turned off, or null when it may. `active` are the screens that show a desktop right now
     /// (attached, not a duplicate, not already off); `off` those Daylit turned off. The last active screen is never
     /// turned off, so a picture always stays somewhere.
-    public static DisplayOffProblem? Problem(string target, bool builtIn, IReadOnlyCollection<string> active, IReadOnlyCollection<string> off) {
+    public static DisplayOffProblem? Problem(string target, bool builtIn, bool isMain, IReadOnlyCollection<string> active, IReadOnlyCollection<string> off) {
         if (off.Contains(target)) return DisplayOffProblem.AlreadyOff;
         if (!active.Contains(target)) return DisplayOffProblem.Unknown;
         if (builtIn) return DisplayOffProblem.BuiltIn;
+        if (isMain) return DisplayOffProblem.IsMain;
         return active.Count >= 2 ? null : DisplayOffProblem.OnlyScreen;
     }
 

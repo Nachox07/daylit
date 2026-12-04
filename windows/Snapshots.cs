@@ -93,9 +93,9 @@ static class Snapshots {
         yield return ("curve-automatic-off", Scene(Date("2026-06-19T15:00:00Z"), l: new LiveInputs(Pos: 40, Light: 0.8, Applying: false, SetHelper: true)));
     }
 
-    static Mon Fake(string label, int level, bool hdr = false, bool manual = false) =>
+    static Mon Fake(string label, int level, bool hdr = false, bool manual = false, int? volume = null) =>
         new(new Display { Friendly = label, Gdi = @"\\.\DISPLAY" + label.Length, Hdr = hdr, DevicePath = "snapshot-" + label }, null) {
-            Cur = level, Reads = ReadState.Readable, Manual = manual };
+            Cur = level, Reads = ReadState.Readable, Manual = manual, Volume = volume };
 
     static IEnumerable<(string name, string json, Func<List<Mon>> mons, bool sync, string subtitle)> Scenes() {
         const string sun = """{ "source": "sun", "location": { "latitude": 51.4769, "longitude": -0.0005 } }""";
@@ -108,6 +108,7 @@ static class Snapshots {
         yield return ("panel-one-manual", ha, () => new() { Fake("LG UltraFine 5K", 60, manual: true) }, false, "Home Assistant · sun 100% · blind 56%");
         yield return ("panel-one-suggestion", ha, () => new() { Fake("Monitor", 64) }, false, "Home Assistant · sun 100% · blind 35%");
         yield return ("panel-update", sun, Two, false, "Sun · 21.7° above the horizon");
+        yield return ("panel-volume", sun, () => [Fake("LG 27UP850", 72, hdr: true), Fake("Dell U2723QE", 48, volume: 35)], false, "Sun · 21.7° above the horizon");   // a monitor with speakers
         yield return ("panel-empty", "{}", () => new(), false, "");
     }
 
