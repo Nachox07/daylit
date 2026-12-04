@@ -17,6 +17,7 @@ enum GearEntry {
         var e: [GearEntry] = [.button("Settings…") { SettingsWindow.show(m) }]
         if m.tvOn { e.append(.button("Turn Off TV Mode") { TVMode.shared.stop("turned off from the menu") }) }
         else { e.append(.button("Turn On TV Mode") { TVMode.shared.turnOnFromMenu() }) }
+        e.append(.button("Screens…") { ScreensWindow.show() })
         e.append(.divider)
         e.append(.button(m.dark ? "Switch to Light Mode" : "Switch to Dark Mode", opensPanel: true) { m.toggleDark() })
         e.append(.toggle("Light or Dark Mode from Daylight", isOn: m.lookOn, enabled: m.source != .off) { m.setLook($0) })

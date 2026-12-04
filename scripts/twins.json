@@ -36,6 +36,11 @@
     "mac/Sources/Daylit/LocalNetworkProbe.swift": "macOS's Local Network permission; Windows has no such permission",
     "mac/Sources/DaylitCore/TokenDestination.swift": "a synced iCloud config can change the address on another Mac; the Windows config is never synced",
     "mac/Sources/DaylitCore/TokenKeychain.swift": "moving the token to a keychain item only Daylit can read; Windows Credential Manager has no per-app items",
+    "mac/Sources/DaylitCore/DisplayModes.swift": "resolution, sharp text and refresh rate per display (issue #116): macOS first, Windows later",
+    "mac/Sources/Daylit/ScreenModes.swift": "resolution, sharp text and refresh rate per display (issue #116): macOS first, Windows later",
+    "mac/Sources/DaylitCore/VirtualScreen.swift": "extra virtual screens and picture-in-picture (issue #118): built on macOS's CGVirtualDisplay and ScreenCaptureKit; Windows has no twin yet",
+    "mac/Sources/Daylit/VirtualScreens.swift": "extra virtual screens (issue #118): built on macOS's CGVirtualDisplay; Windows has no twin yet",
+    "mac/Sources/Daylit/ScreenWindow.swift": "the Screens window and the picture-in-picture window (issue #118): ScreenCaptureKit and its Screen Recording permission are macOS only",
     "mac/Sources/Daylit/AppMenu.swift": "the macOS menu bar (About Daylit, Settings…, Edit) while a window is open; Windows apps have no such menu",
     "mac/Sources/Daylit/Demo.swift": "scripted panel demo for README recordings, made on the Mac"
   },

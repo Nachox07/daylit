@@ -53,23 +53,23 @@ struct Tile: View {
 }
 
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case displays, automatic, homeAssistant, appearance, app
+    case displays, resolution, automatic, homeAssistant, appearance, app
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .displays: "Displays"; case .automatic: "Automatic"; case .homeAssistant: "Home Assistant"
+        case .displays: "Displays"; case .resolution: "Resolution"; case .automatic: "Automatic"; case .homeAssistant: "Home Assistant"
         case .appearance: "Appearance"; case .app: "App"
         }
     }
     var color: Color {
         switch self {
-        case .displays: .blue; case .automatic: .orange; case .homeAssistant: HALogo.blue
+        case .displays: .blue; case .resolution: .teal; case .automatic: .orange; case .homeAssistant: HALogo.blue
         case .appearance: .indigo; case .app: .gray
         }
     }
     var icon: String {
         switch self {
-        case .displays: "display"; case .automatic: "sun.max"; case .homeAssistant: "ha"
+        case .displays: "display"; case .resolution: "rectangle.expand.vertical"; case .automatic: "sun.max"; case .homeAssistant: "ha"
         case .appearance: "circle.lefthalf.filled"; case .app: "gearshape"
         }
     }
@@ -175,6 +175,7 @@ struct SettingsView: View {
     @State private var locating = false
     let close: () -> Void
     var file: URL? = nil                     // snapshots pass a made-up file
+    var screens: ScreenModes? = nil          // snapshots pass made-up displays
     /// Read each time: turning iCloud Drive on or off moves the file while the window is open.
     var path: URL { file ?? Config.path }
     var height: CGFloat = 600
@@ -225,6 +226,7 @@ struct SettingsView: View {
     @ViewBuilder var detail: some View {
         switch current {
         case .displays: displaysPane
+        case .resolution: ResolutionPane(c: screens ?? .shared)
         case .automatic: automaticPane
         case .homeAssistant: homeAssistantPane
         case .appearance: appearancePane
@@ -237,8 +239,14 @@ struct SettingsView: View {
             if let error { Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.callout).lineLimit(2) }
             else if let note { Text(note).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
             Spacer()
-            Button("Cancel", action: close).keyboardShortcut(.cancelAction)
-            Button("Save", action: save).keyboardShortcut(.defaultAction)
+            if current == .resolution {
+                // Screen changes apply at once and have their own Keep / Go Back: nothing here to save.
+                Text("Changes apply right away.").font(.callout).foregroundStyle(.secondary)
+                Button("Close", action: close).keyboardShortcut(.cancelAction)
+            } else {
+                Button("Cancel", action: close).keyboardShortcut(.cancelAction)
+                Button("Save", action: save).keyboardShortcut(.defaultAction)
+            }
         }
         .padding(.horizontal, 20).padding(.vertical, 12)
         .background(.bar)
