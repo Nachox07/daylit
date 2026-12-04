@@ -41,7 +41,7 @@ sealed class SettingsWindow : Window {
     readonly StackPanel monitors = new();
     readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
     readonly List<(Mon mon, TextBox label, Slider day, Slider blind, Slider night, TextBlock now, TextBlock caption, bool haLevels, TextBox? contrast,
-                   TextBox nightLights, FrameworkElement nightLightsRow, string contrastLoaded, string nightLightsLoaded, TextBox? dim, string dimLoaded)> rows = new();
+                   TextBox nightLights, FrameworkElement nightLightsRow, string contrastLoaded, string nightLightsLoaded, TextBox? dim, string dimLoaded, CheckBox? soft, bool softLoaded)> rows = new();
     string? opened;
     /// The color pickers of each monitor shown, by Mon.Key.
     readonly Dictionary<string, ColorBoxes> colors = new();
@@ -593,8 +593,11 @@ sealed class SettingsWindow : Window {
             nightLights.TextChanged += (_, _) => Refresh();   // "How Daylit decides" and "Right now" use it
             var nightLightsRow = OptionalNumber("Lights on", nightLights, NightLightsHelp);
             // Software dimming uses the display's gamma ramp, which does nothing in HDR: no box there either.
-            TextBox? dim = m.D.Hdr ? null : new TextBox { Text = spec?.DimBelow is double db ? Fmt(db) : "" };
-            rows.Add((m, label, day, blind, night, now, caption, haLevels, contrast, nightLights, nightLightsRow, contrast?.Text ?? "", nightLights.Text, dim, dim?.Text ?? ""));
+            TextBox? dim = m.D.Hdr || m.SoftCapable ? null : new TextBox { Text = spec?.DimBelow is double db ? Fmt(db) : "" };
+            // No hardware control and no HDR: the picture itself can be dimmed (Rules.cs SoftDim).
+            CheckBox? soft = m.SoftCapable || m.Soft ? new CheckBox { Content = "Software brightness", IsChecked = spec?.SoftwareDim == true, Margin = new Thickness(0, 4, 0, 4),
+                ToolTip = "This monitor has no brightness control Daylit can use. Dim the picture itself instead: 100 is the full picture, 0 keeps 10% of its light. Off while the display is in HDR." } : null;
+            rows.Add((m, label, day, blind, night, now, caption, haLevels, contrast, nightLights, nightLightsRow, contrast?.Text ?? "", nightLights.Text, dim, dim?.Text ?? "", soft, spec?.SoftwareDim == true));
             var card = new List<UIElement> { Field("Name", label), Level("Day", day), Level("Blind closed", blind), Level("Night", night), nightLightsRow };
             if (contrast != null) card.Add(Contrast(contrast));
             if (dim != null) card.Add(DimBelowBox(dim));
@@ -604,6 +607,7 @@ sealed class SettingsWindow : Window {
                 : sharedEntry ? "Another monitor with the same name uses the same entry in config.json, so color choices are saved for the first one only."
                 : null;
             card.Add(BuildColor(m, spec, blocked).Panel);
+            if (soft != null) card.Add(soft);
             card.Add(nowRow); card.Add(caption);
             monitors.Children.Add(Card("\uE7F4  " + m.D.Friendly, card.ToArray()));
         }
@@ -649,6 +653,7 @@ sealed class SettingsWindow : Window {
             if (r.contrast != null) text += " Contrast is set when the monitor is detected; empty leaves it to the monitor.";
             if (colors.TryGetValue(r.mon.Key, out var cc) && cc.Shown) text += " A color profile or preset is set when you save and at each switch between light and dark mode; one you pick yourself stays until the next switch.";
             if (r.dim != null) text += " With Dim below minimum on, the levels above are positions on one scale that continues below the monitor's lowest level; Windows limits how dark that can go (docs/setup.md).";
+            if (r.soft != null) text += " With Software brightness on, the levels above dim the picture (100 is the full picture, 0 keeps 10% of its light); it is off while the display is in HDR.";
             r.caption.Text = text;
         }
     }
@@ -700,7 +705,8 @@ sealed class SettingsWindow : Window {
             }
             mons.Add(new SettingsEdit.Monitor(r.mon.D.Friendly, ConfigPatch.SuggestMatch(r.mon.D.Friendly), r.label.Text,
                                               Whole(r.day.Value), Whole(r.blind.Value), Whole(r.night.Value), contrast, r.contrast != null && !contrastKeep,
-                                              lit, ShowsNightLights && !litKeep, dimBelow, r.dim != null && !dimKeep) {
+                                              lit, ShowsNightLights && !litKeep, dimBelow, r.dim != null && !dimKeep,
+                                              r.soft?.IsChecked == true, r.soft != null && (r.soft.IsChecked == true) != r.softLoaded) {
                 ColorEditable = colors.TryGetValue(r.mon.Key, out var cs) && cs.Shown,
                 ColorProfile = colors.TryGetValue(r.mon.Key, out var c1) ? ProfileOf(c1.Profile, c1.ProfileShown, c1.LoadedProfile) : null,
                 ColorProfileDark = colors.TryGetValue(r.mon.Key, out var c2) ? ProfileOf(c2.ProfileDark, c2.ProfileShown, c2.LoadedProfileDark) : null,

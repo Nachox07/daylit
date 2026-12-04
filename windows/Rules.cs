@@ -616,97 +616,10 @@ static class ColorRule {
     public static bool ValidPreset(int v) => v is >= 0 and <= 255;
 
     /// The values a monitor lists for color preset (VCP 0x14) in its capabilities string, in its order, like
-    /// `(prot(monitor)vcp(02 10 14(01 05 0B) 16)mccs_ver(2.2))` gives [1, 5, 11]. null when the string cannot be read:
-    /// empty, brackets that do not match (a cut-off answer), a code that is not hex, or a list with brackets inside it.
-    /// An empty list when it reads fine but lists no preset values, so nothing may be sent. Same shapes as the input
-    /// feature's parser (VCP 0x60): the string ends at the first NUL, codes are two hex digits each with or without
-    /// spaces between them (`101214(01 05)`), and a space may come before a bracket (`vcp (14 (01 05))`).
-    public static List<int>? PresetsFromCapabilities(string text) {
-        var t = (text.IndexOf('\0') is var nul and >= 0 ? text[..nul] : text).Trim();
-        if (t.Length == 0 || Groups(t) is not { Count: 1 } top || top[0].Name.Length != 0 || top[0].Body is not { } body || Groups(body) is not { } parts) return null;
-        var list = new List<int>();
-        foreach (var p in parts) {
-            if (!p.Name.Equals("vcp", StringComparison.OrdinalIgnoreCase)) continue;
-            if (p.Body is not { } b || PresetsInVcp(b) is not { } v) return null;
-            foreach (var x in v) if (!list.Contains(x)) list.Add(x);
-        }
-        return list;
-    }
-
-    static bool IsSpace(char c) => c is ' ' or '\t' or '\n' or '\r';
-
-    /// The byte written as two hex digits at `i`, or null.
-    static int? Byte(string b, int i) =>
-        i + 1 < b.Length && Uri.IsHexDigit(b[i]) && Uri.IsHexDigit(b[i + 1]) ? int.Parse(b.AsSpan(i, 2), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture) : null;
-
-    /// The index of the bracket that closes the one at `open`, or -1.
-    static int Closing(string b, int open) {
-        int depth = 0;
-        for (int k = open; k < b.Length; k++) {
-            if (b[k] == '(') depth++; else if (b[k] == ')') { depth--; if (depth == 0) return k; }
-        }
-        return -1;
-    }
-
-    /// The values of every feature 0x14 in a `vcp(...)` body; null when the body cannot be read.
-    static List<int>? PresetsInVcp(string b) {
-        var list = new List<int>();
-        int i = 0;
-        while (i < b.Length) {
-            if (IsSpace(b[i])) { i++; continue; }
-            if (Byte(b, i) is not int code) return null;
-            i += 2;
-            int j = i;
-            while (j < b.Length && IsSpace(b[j])) j++;
-            if (j >= b.Length || b[j] != '(') continue;
-            int k = Closing(b, j);
-            if (k < 0) return null;
-            if (code == 0x14) {
-                if (PresetValues(b[(j + 1)..k]) is not { } v) return null;
-                foreach (var x in v) if (!list.Contains(x)) list.Add(x);
-            }
-            i = k + 1;
-        }
-        return list;
-    }
-
-    /// The preset values in the brackets of feature 0x14: bytes, 0 skipped; null for anything else (a nested group too).
-    static List<int>? PresetValues(string b) {
-        var list = new List<int>();
-        int i = 0;
-        while (i < b.Length) {
-            if (IsSpace(b[i])) { i++; continue; }
-            if (Byte(b, i) is not int v) return null;
-            i += 2;
-            if (v is >= 1 and <= 255 && !list.Contains(v)) list.Add(v);
-        }
-        return list;
-    }
-
-    /// Words and bracketed bodies in a row: `name(body) other name2(body)`. null when brackets do not match.
-    static List<(string Name, string? Body)>? Groups(string b) {
-        var list = new List<(string, string?)>();
-        int i = 0;
-        while (i < b.Length) {
-            if (IsSpace(b[i])) { i++; continue; }
-            int j = i;
-            while (j < b.Length && b[j] != '(' && b[j] != ')' && !IsSpace(b[j])) j++;
-            var name = b[i..j];
-            if (j < b.Length && b[j] == ')') return null;
-            int open = j;
-            while (open < b.Length && IsSpace(b[open])) open++;   // `vcp (` is `vcp(`
-            if (open < b.Length && b[open] == '(') {
-                int k = Closing(b, open);
-                if (k < 0) return null;
-                list.Add((name, b[(open + 1)..k]));
-                i = k + 1;
-            } else {
-                list.Add((name, null));
-                i = j;
-            }
-        }
-        return list;
-    }
+    /// `(prot(monitor)vcp(02 10 14(01 05 0B) 16)mccs_ver(2.2))` gives [1, 5, 11]. null when the string cannot be read; an empty
+    /// list when it reads fine but lists no preset values (so nothing may be sent). It is the parser of the input feature
+    /// (`InputRule.Capabilities`, VCP 0x60) asked for feature 0x14: one parser for every feature.
+    public static List<int>? PresetsFromCapabilities(string text) => InputRule.Capabilities(text, 0x14);
 
     /// The preset to send: `value` only when the monitor was seen to list it. No list (not read, or it failed), an
     /// empty one, or a value outside it (256, 0, a typo in the config) sends nothing.
@@ -744,7 +657,7 @@ public static class DimBelow {
     /// The configured value as used: unset, not a number or below 0 is off; above the maximum is the maximum.
     public static double Effective(double? configured) =>
         configured is double c && double.IsFinite(c) && c > 0 ? Math.Min(c, MaxDim) : 0;
-    static double Round4(double x) => Math.Round(x * 10000, MidpointRounding.AwayFromZero) / 10000;
+    internal static double Round4(double x) => Math.Round(x * 10000, MidpointRounding.AwayFromZero) / 10000;
     /// The Settings window's box: empty = not set (null), else a whole number 0–90 (a decimal comma is fine, halves
     /// round up). `ok` is false for anything else. Text equal to what the window loaded (`original`) means "not
     /// edited": the file keeps its value (`keep`).
@@ -784,6 +697,55 @@ public static class DimBelow {
         double d = Effective(dimBelow);
         return d > 50 ? 50 : Math.Max(0, d - 5);
     }
+}
+
+/// Software brightness for a monitor with no hardware control (config `softwareDim`, on a monitor Daylit cannot
+/// change any other way, with HDR off). The whole 0–100 scale is the light of the picture:
+///   light  = 1 - (100 - scale) * depth / 10000        (100 = the full picture, 0 = `depth` percent less light)
+///   factor = light ^ (1 / 2.2)                         (what the gamma ramp is multiplied by)
+/// The ramp holds encoded values and a display's light is about the signal to the power 2.2, so the ramp is scaled by
+/// the 2.2th root of the light: half the light is a ramp at 0.73, not 0.5. `depth` is MaxDepth (90): the picture
+/// never goes below 10 % of its light, so it is never black. Windows may refuse a ramp that dark; it then uses less
+/// depth (SoftDim.NextAfterRefusal). Whole positions survive the round trip scale → factor → scale.
+public static class SoftDim {
+    /// The deepest dimming: 10 % of the light is left at scale 0.
+    public const double MaxDepth = DimBelow.MaxDim;
+    /// How a display turns a signal into light.
+    public const double Gamma = 2.2;
+    static double DepthOf(double depth) => double.IsFinite(depth) ? Math.Clamp(depth, 0, MaxDepth) : 0;
+    static double Round6(double x) => Math.Round(x * 1_000_000, MidpointRounding.AwayFromZero) / 1_000_000;
+    /// The ramp factor for a scale position (1 = untouched).
+    public static double Factor(double scale, double depth) {
+        double d = DepthOf(depth), s = double.IsFinite(scale) ? Math.Clamp(scale, 0, 100) : 0;
+        double light = 1 - (100 - s) * d / 10000;
+        return Round6(Math.Pow(light, 1 / Gamma));
+    }
+    /// The scale position for the ramp factor in force (1 = none).
+    public static int Scale(double factor, double depth) {
+        double d = DepthOf(depth);
+        if (d == 0 || !double.IsFinite(factor)) return 100;
+        double light = Math.Pow(Math.Clamp(factor, 0, 1), Gamma);
+        double s = 100 - (1 - light) * 10000 / d;
+        return (int)Math.Round(Math.Clamp(s, 0, 100), MidpointRounding.AwayFromZero);
+    }
+    /// Windows refuses a ramp whose values fall below about half (unless GdiIcmGammaRange is set), which here is about 22 %
+    /// of the light, a depth of 78: the next depth to try after a refused ramp. Above 78 → 78, then 5 less each time, down to 0.
+    public static double NextAfterRefusal(double depth) {
+        double d = DepthOf(depth);
+        return d > 78 ? 78 : Math.Max(0, d - 5);
+    }
+    /// Reads in a row that must fail before a monitor counts as having no hardware control: one missed read is a blip.
+    public const int ReadsToGiveUp = 3;
+    /// Whether a DDC monitor has no hardware control to speak of, so software brightness may take over: its reads have
+    /// failed `ReadsToGiveUp` times in a row, it never answered one (a monitor that did and now stays quiet is showing
+    /// another computer), and, if it is write-only, its writes have started failing too.
+    /// Once decided it stays decided (`latched`) until a config reload or a DDC read that works: a software write that
+    /// succeeds must not undo it, or a write-only monitor would flap between the two controls.
+    public static bool NoHardware(int failedReads, bool readable, bool writeOnly, bool writeFailing, bool latched) =>
+        latched || (failedReads >= ReadsToGiveUp && !readable && (!writeOnly || writeFailing));
+    /// After a restart the picture is at full light but the saved hand-set state remembers the level Daylit last set:
+    /// the level to put back at start (null: nothing to put back), so the first reading is not taken as a change by hand.
+    public static int? StartLevel(int? lastSet) => lastSet is int l && l < 100 ? Math.Max(0, l) : null;
 }
 
 static class Layout {

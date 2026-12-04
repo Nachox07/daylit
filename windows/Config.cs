@@ -49,7 +49,11 @@ sealed class MonitorConfig {
     public int? ColorPreset { get; set; }          // DDC color preset (VCP 0x14) value, one of those the monitor lists
     public int? ColorPresetDark { get; set; }      // the same in dark mode, with ColorByAppearance
     public bool? ColorByAppearance { get; set; }   // true: colorProfile / colorPreset are for light mode and the *Dark ones for dark mode
+    [JsonIgnore] public int? SwitchToNumber => InputRule.Whole(SwitchTo);
+    public InputConfig?[]? Inputs { get; set; }  // VCP 0x60 values and names (InputRule): names for the inputs the monitor lists; the only ones offered when it lists none
+    public double? SwitchTo { get; set; }     // the input the input hotkey sends this monitor to
     public double? DimBelow { get; set; }     // 0–90: how far software dimming may go below hardware 0 (Rules.cs DimBelow); missing or 0 = off
+    public bool? SoftwareDim { get; set; }    // true: a monitor with no hardware control is dimmed in software (Rules.cs SoftDim); default off
     public MonitorHa? HomeAssistant { get; set; }
 }
 
@@ -162,6 +166,8 @@ sealed class Config {
             foreach (var (key, pv) in new[] { ("colorPreset", m?.ColorPreset), ("colorPresetDark", m?.ColorPresetDark) })
                 if (pv is int pr && !ColorRule.ValidPreset(pr)) return $"config.json: monitor \"{m!.Match}\" {key} is a whole number 0 to 255";
         foreach (var m in c.Monitors ?? [])
+            if (m != null && InputRule.Validate(m.Inputs, m.SwitchTo, m.Match) is { } inputProblem) return inputProblem;
+        foreach (var m in c.Monitors ?? [])
             if (m?.DimBelow is double dbv && !(double.IsFinite(dbv) && dbv >= 0 && dbv <= Daylit.DimBelow.MaxDim))
                 return $"config.json: monitor \"{m.Match}\" dimBelow is 0 to {(int)Daylit.DimBelow.MaxDim}";
         foreach (var (key, id) in ids)
@@ -216,10 +222,12 @@ sealed record SettingsEdit(string Source, double? Latitude, double? Longitude, I
     /// `Contrast` null = not set: the key is removed. `NightLightsEditable`: the window shows the Lights on box;
     /// otherwise `nightLights` in the file is kept. `NightLights` null = not set: the key is removed.
     /// `DimBelowEditable`: the window shows the Dim below minimum box; otherwise `dimBelow` in the file is kept.
+    /// `SoftwareDimEditable`: the window shows the Software brightness box; otherwise `softwareDim` in the file is kept. `SoftwareDim` false = the key is removed.
     public sealed record Monitor(string Name, string SuggestedMatch, string Label, int Day, int BlindDown, int Night,
                                  int? Contrast = null, bool ContrastEditable = false,
                                  int? NightLights = null, bool NightLightsEditable = false,
-                                 int? DimBelow = null, bool DimBelowEditable = false) {
+                                 int? DimBelow = null, bool DimBelowEditable = false,
+                                 bool SoftwareDim = false, bool SoftwareDimEditable = false) {
         /// `ColorEditable`: the window shows the color pickers for it; otherwise the `color*` keys in the file are kept.
         /// A null choice is not set: the key is removed. `ColorByAppearance` false removes its key (off is the default).
         public bool ColorEditable { get; init; }
@@ -324,6 +332,7 @@ static class ConfigPatch {
                 SetOrRemove(entry, "colorPresetDark", m.ColorByAppearance && m.ColorPresetDark is int cd ? (int?)Math.Clamp(cd, 0, 255) : null);
                 if (m.ColorByAppearance) entry["colorByAppearance"] = true; else entry.Remove("colorByAppearance");
             }
+            if (m.SoftwareDimEditable) { if (m.SoftwareDim) entry["softwareDim"] = true; else entry.Remove("softwareDim"); }
             if (m.DimBelowEditable) {
                 if (m.DimBelow is int db) entry["dimBelow"] = Math.Clamp(db, 0, (int)Daylit.DimBelow.MaxDim); else entry.Remove("dimBelow");
             }

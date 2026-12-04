@@ -25,6 +25,8 @@
       "colorPreset": 5,
       "colorPresetDark": 8,
       "colorByAppearance": true,
+      "inputs": [ { "value": 15, "name": "Work PC" }, { "value": 17, "name": "Mac" } ],
+      "switchTo": 15,
       "dimBelow": 50,
       "homeAssistant": {
         "sensor": "sensor.daylit_left_monitor",
@@ -40,6 +42,12 @@
       "label": "Right monitor",
       "control": "native",
       "day": 90, "blindDown": 60, "night": 30, "nightLights": 40
+    },
+    {
+      "match": "AW3821DW",
+      "label": "No brightness control",
+      "softwareDim": true,
+      "day": 100, "blindDown": 70, "night": 25
     }
   ],
   "tuning": {

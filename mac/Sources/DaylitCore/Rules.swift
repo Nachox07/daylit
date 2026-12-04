@@ -683,108 +683,10 @@ public enum ColorRule {
     public static func validPreset(_ v: Int) -> Bool { (0...255).contains(v) }
 
     /// The values a monitor lists for color preset (VCP 0x14) in its capabilities string, in its order, like
-    /// `(prot(monitor)vcp(02 10 14(01 05 0B) 16)mccs_ver(2.2))` gives [1, 5, 11]. nil when the string cannot be read:
-    /// empty, brackets that do not match (a cut-off answer), a code that is not hex, or a list with brackets inside it.
-    /// An empty list when it reads fine but lists no preset values, so nothing may be sent. Same shapes as the input
-    /// feature's parser (VCP 0x60): the string ends at the first NUL, codes are two hex digits each with or without
-    /// spaces between them (`101214(01 05)`), and a space may come before a bracket (`vcp (14 (01 05))`).
-    public static func presets(fromCapabilities text: String) -> [Int]? {
-        let t = (text.split(separator: "\0", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty, let top = groups(Array(t.utf8)), top.count == 1, top[0].name.isEmpty, let body = top[0].body,
-              let parts = groups(body) else { return nil }
-        var out: [Int] = []
-        for p in parts where p.name.lowercased() == "vcp" {
-            guard let b = p.body, let v = presets(inVCP: b) else { return nil }
-            for x in v where !out.contains(x) { out.append(x) }
-        }
-        return out
-    }
-
-    private static func isSpace(_ c: UInt8) -> Bool { c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D }
-
-    private static func nibble(_ c: UInt8) -> Int? {
-        switch c {
-        case 0x30...0x39: return Int(c) - 0x30
-        case 0x41...0x46: return Int(c) - 0x41 + 10
-        case 0x61...0x66: return Int(c) - 0x61 + 10
-        default: return nil
-        }
-    }
-
-    /// The byte written as two hex digits at `i`, or nil.
-    private static func byte(_ b: [UInt8], _ i: Int) -> Int? {
-        guard i + 1 < b.count, let h = nibble(b[i]), let l = nibble(b[i + 1]) else { return nil }
-        return h * 16 + l
-    }
-
-    /// The index of the bracket that closes the one at `open`, or nil.
-    private static func close(_ b: [UInt8], _ open: Int) -> Int? {
-        var depth = 0, k = open
-        while k < b.count {
-            if b[k] == 0x28 { depth += 1 } else if b[k] == 0x29 { depth -= 1; if depth == 0 { return k } }
-            k += 1
-        }
-        return nil
-    }
-
-    /// The values of every feature 0x14 in a `vcp(...)` body; nil when the body cannot be read.
-    private static func presets(inVCP b: [UInt8]) -> [Int]? {
-        var out: [Int] = []
-        var i = 0
-        while i < b.count {
-            if isSpace(b[i]) { i += 1; continue }
-            guard let code = byte(b, i) else { return nil }
-            i += 2
-            var j = i
-            while j < b.count, isSpace(b[j]) { j += 1 }
-            guard j < b.count, b[j] == 0x28 else { continue }
-            guard let k = close(b, j) else { return nil }
-            if code == 0x14 {
-                guard let v = values(Array(b[(j + 1)..<k])) else { return nil }
-                for x in v where !out.contains(x) { out.append(x) }
-            }
-            i = k + 1
-        }
-        return out
-    }
-
-    /// The preset values in the brackets of feature 0x14: bytes, 0 skipped; nil for anything else (a nested group too).
-    private static func values(_ b: [UInt8]) -> [Int]? {
-        var out: [Int] = []
-        var i = 0
-        while i < b.count {
-            if isSpace(b[i]) { i += 1; continue }
-            guard let v = byte(b, i) else { return nil }
-            i += 2
-            if (1...255).contains(v), !out.contains(v) { out.append(v) }
-        }
-        return out
-    }
-
-    /// Words and bracketed bodies in a row: `name(body) other name2(body)`. nil when brackets do not match.
-    private static func groups(_ b: [UInt8]) -> [(name: String, body: [UInt8]?)]? {
-        var out: [(name: String, body: [UInt8]?)] = []
-        var i = 0
-        while i < b.count {
-            if isSpace(b[i]) { i += 1; continue }
-            var j = i
-            while j < b.count, b[j] != 0x28, b[j] != 0x29, !isSpace(b[j]) { j += 1 }
-            let name = String(decoding: b[i..<j], as: UTF8.self)
-            if j < b.count, b[j] == 0x29 { return nil }
-            var open = j
-            while open < b.count, isSpace(b[open]) { open += 1 }   // `vcp (` is `vcp(`
-            if open < b.count, b[open] == 0x28 {
-                guard let k = close(b, open) else { return nil }
-                out.append((name, Array(b[(open + 1)..<k])))
-                i = k + 1
-            } else {
-                out.append((name, nil))
-                i = j
-            }
-        }
-        return out
-    }
+    /// `(prot(monitor)vcp(02 10 14(01 05 0B) 16)mccs_ver(2.2))` gives [1, 5, 11]. nil when the string cannot be read; an empty
+    /// list when it reads fine but lists no preset values (so nothing may be sent). It is the parser of the input feature
+    /// (`InputRule.capabilities`, VCP 0x60) asked for feature 0x14: one parser for every feature.
+    public static func presets(fromCapabilities text: String) -> [Int]? { InputRule.capabilities(text, feature: 0x14) }
 
     /// The preset to send: `value` only when the monitor was seen to list it. No list (not read, or it failed), an
     /// empty one, or a value outside it (256, 0, a typo in the config) sends nothing.
@@ -868,6 +770,60 @@ public enum DimBelow {
     public static func nextAfterRefusal(_ dimBelow: Double) -> Double {
         let d = effective(dimBelow)
         return d > 50 ? 50 : max(0, d - 5)
+    }
+}
+
+/// Software brightness for a monitor with no hardware control (config `softwareDim`, on a monitor Daylit cannot
+/// change any other way, with HDR off). The whole 0–100 scale is the light of the picture:
+///   light  = 1 - (100 - scale) * depth / 10000        (100 = the full picture, 0 = `depth` percent less light)
+///   factor = light ^ (1 / 2.2)                         (what the colour table is multiplied by)
+/// The table holds encoded values and a display's light is about the signal to the power 2.2, so the table is scaled by
+/// the 2.2th root of the light: half the light is a table at 0.73, not 0.5. `depth` is `maxDepth` (90): the picture
+/// never goes below 10 % of its light, so it is never black. Windows may refuse a ramp that dark; it then uses less
+/// depth (SoftDim.nextAfterRefusal). Whole positions survive the round trip scale → factor → scale.
+public enum SoftDim {
+    /// The deepest dimming: 10 % of the light is left at scale 0.
+    public static let maxDepth: Double = DimBelow.maxDim
+    /// How a display turns a signal into light.
+    public static let gamma: Double = 2.2
+    static func depthOf(_ depth: Double) -> Double { depth.isFinite ? min(maxDepth, max(0, depth)) : 0 }
+    static func round6(_ x: Double) -> Double { (x * 1_000_000).rounded(.toNearestOrAwayFromZero) / 1_000_000 }
+    /// The table factor for a scale position (1 = untouched).
+    public static func factor(scale: Double, depth: Double) -> Double {
+        let d = depthOf(depth)
+        let s = scale.isFinite ? min(100, max(0, scale)) : 0
+        let light = 1 - (100 - s) * d / 10000
+        return round6(pow(light, 1 / gamma))
+    }
+    /// The scale position for the table factor in force (1 = none).
+    public static func scale(factor: Double, depth: Double) -> Int {
+        let d = depthOf(depth)
+        if d == 0 || !factor.isFinite { return 100 }
+        let light = pow(min(1, max(0, factor)), gamma)
+        let s = 100 - (1 - light) * 10000 / d
+        return Int(min(100, max(0, s)).rounded(.toNearestOrAwayFromZero))
+    }
+    /// Windows refuses a ramp whose values fall below about half (unless GdiIcmGammaRange is set), which here is about 22 %
+    /// of the light, a depth of 78: the next depth to try after a refused ramp. Above 78 → 78, then 5 less each time, down to 0.
+    public static func nextAfterRefusal(_ depth: Double) -> Double {
+        let d = depthOf(depth)
+        return d > 78 ? 78 : max(0, d - 5)
+    }
+    /// Reads in a row that must fail before a monitor counts as having no hardware control: one missed read is a blip.
+    public static let readsToGiveUp = 3
+    /// Whether a DDC monitor has no hardware control to speak of, so software brightness may take over: its reads have
+    /// failed `readsToGiveUp` times in a row, it never answered one (a monitor that did and now stays quiet is showing
+    /// another computer), and, if it is write-only, its writes have started failing too.
+    /// Once decided it stays decided (`latched`) until a config reload or a DDC read that works: a software write that
+    /// succeeds must not undo it, or a write-only monitor would flap between the two controls.
+    public static func noHardware(failedReads: Int, readable: Bool, writeOnly: Bool, writeFailing: Bool, latched: Bool) -> Bool {
+        latched || (failedReads >= readsToGiveUp && !readable && (!writeOnly || writeFailing))
+    }
+    /// After a restart the picture is at full light but the saved hand-set state remembers the level Daylit last set:
+    /// the level to put back at start (nil: nothing to put back), so the first reading is not taken as a change by hand.
+    public static func startLevel(lastSet: Int?) -> Int? {
+        guard let l = lastSet, l < 100 else { return nil }
+        return max(0, l)
     }
 }
 

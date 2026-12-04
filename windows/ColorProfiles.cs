@@ -212,7 +212,7 @@ static class ColorPresets {
             if (failed.TryGetValue(d.Key, out var at) && DateTime.UtcNow - at < retryAfter) return null;   // a request that failed is not repeated at every Settings window
         }
         string? caps;
-        try { caps = Ddc.Capabilities(d.Key); } catch { caps = null; }
+        try { caps = Ddc.CapabilitiesString(d.Key); } catch { caps = null; }
         if (caps == null || ColorRule.PresetsFromCapabilities(caps) is not { } found) { lock (cache) failed[d.Key] = DateTime.UtcNow; return null; }
         lock (cache) cache[d.Key] = found;
         return found;

@@ -46,7 +46,10 @@ public struct MonitorConfig: Decodable {
     public var colorPreset: Int?        // DDC color preset (VCP 0x14) value; Windows only, ignored on macOS (m1ddc cannot write it)
     public var colorPresetDark: Int?    // the same in dark mode, with colorByAppearance
     public var colorByAppearance: Bool? // true: colorProfile / colorPreset are for light mode and the *Dark ones for dark mode
+    public var inputs: [InputConfig?]?  // VCP 0x60 values and names (InputRule): on macOS the only inputs offered
+    public var switchTo: WholeNumber?  // the input the input hotkey sends this monitor to
     public var dimBelow: Double?        // 0–90: how far software dimming may go below hardware 0 (DimBelow); missing or 0 = off
+    public var softwareDim: Bool?       // true: a monitor with no hardware control is dimmed in software (SoftDim); default off
     public var homeAssistant: MonitorHA?
 }
 
@@ -161,6 +164,9 @@ public struct Config: Decodable {
             if let v = m.dimBelow, !(v.isFinite && (0...DimBelow.maxDim).contains(v)) {
                 return "config.json: monitor \"\(m.match)\" dimBelow is 0 to \(Int(DimBelow.maxDim))"
             }
+        }
+        for m in monitors ?? [] {
+            if let e = InputRule.validate(inputs: m.inputs, switchTo: m.switchTo.map { $0.value ?? 0 }, match: m.match) { return e }
         }
         for (key, v) in ids { if let v, !Self.isEntityId(v) { return "config.json: \(key) is not an entity id like light.office" } }
         return nil

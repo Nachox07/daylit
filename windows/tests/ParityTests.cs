@@ -18,7 +18,9 @@ public class ParityTests {
         ["read-state.json"] = ReadStateCases,
         ["write-commit.json"] = WriteCommitCases,
         ["color.json"] = ColorCases,
+        ["inputs.json"] = Inputs,
         ["dim-below.json"] = DimBelowCases,
+        ["soft-dim.json"] = SoftDimCases,
     };
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -121,6 +123,19 @@ public class ParityTests {
         }
     }
 
+    static JsonNode? SoftDimCases(string fn, JsonObject i) {
+        switch (fn) {
+            case "factor": return SoftDim.Factor(Num(i["scale"]), Num(i["depth"]));
+            case "scale": return SoftDim.Scale(Num(i["factor"]), Num(i["depth"]));
+            case "roundTrip":
+                return Nums(i["depths"]).All(d => Enumerable.Range(0, 101).All(s => SoftDim.Scale(SoftDim.Factor(s, d), d) == s));
+            case "nextAfterRefusal": return SoftDim.NextAfterRefusal(Num(i["depth"]));
+            case "noHardware": return SoftDim.NoHardware(Int(i["failedReads"]), Bool(i["readable"]), Bool(i["writeOnly"]), Bool(i["writeFailing"]), Bool(i["latched"]));
+            case "startLevel": return SoftDim.StartLevel(OptInt(i["lastSet"]));
+            default: throw new UnknownFunction(fn);
+        }
+    }
+
     static Hold HoldIn(JsonNode? n) {
         var s = n as JsonObject ?? new JsonObject();
         return new Hold(OptNum(s["remoteSeen"]), OptInt(s["lastSet"]), OptInt(s["lastTarget"]), OptInt(s["offset"]), OptNum(s["offsetSun"]),
@@ -158,6 +173,20 @@ public class ParityTests {
         if (Rules.WriteCommit(HoldIn(i["state"]), OptInt(i["level"]), HoldIn(i["before"]), Bool(i["ok"]), Bool(i["clearedMeanwhile"]),
                               Bool(i["controlChanged"]), OptInt(i["levelAtStart"]), OptInt(i["levelNow"]), Bool(i["held"])) is not { } c) return null;
         return new JsonObject { ["state"] = HoldOut(c.State), ["level"] = c.Level };
+    }
+
+    static JsonNode? Inputs(string fn, JsonObject i) {
+        var configured = (i["configured"]?.AsArray() ?? new JsonArray())
+            .Select(c => c is JsonObject o ? new InputConfig { Value = OptNum(o["value"]), Name = OptStr(o["name"]) } : null).ToList();
+        List<int>? listed = IsNull(i["listed"]) ? null : i["listed"]!.AsArray().Select(Int).ToList();
+        JsonNode Out(List<InputChoice> l) => new JsonArray(l.Select(c => (JsonNode)new JsonObject { ["value"] = c.Value, ["name"] = c.Name }).ToArray());
+        switch (fn) {
+            case "capabilities": return InputRule.Capabilities(Str(i["text"])) is { } l ? new JsonArray(l.Select(n => (JsonNode)n).ToArray()) : null;
+            case "menuLabels": return new JsonArray(InputRule.MenuLabels((i["labels"]?.AsArray() ?? new JsonArray()).Select(Str).ToList()).Select(l => (JsonNode)l).ToArray());
+            case "choices": return Out(InputRule.Choices(listed, configured));
+            case "target": return InputRule.Target(OptInt(i["switchTo"]), InputRule.Choices(listed, configured));
+            default: throw new UnknownFunction(fn);
+        }
     }
 
     static JsonNode? ConfigCases(string fn, JsonObject i) {

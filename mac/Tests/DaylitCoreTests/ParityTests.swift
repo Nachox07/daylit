@@ -11,7 +11,7 @@ final class ParityTests: XCTestCase {
     static let runners: [String: (String, [String: Any]) throws -> Any] = [
         "update.json": update, "ha-numbers.json": haNumbers, "levels.json": levels, "hold.json": hold,
         "config-load.json": config, "config-edit.json": configEdit, "suggest.json": suggest, "ha-cache.json": haCache, "read-state.json": readState,
-        "write-commit.json": writeCommitCase, "color.json": color, "dim-below.json": dimBelow,
+        "write-commit.json": writeCommitCase, "inputs.json": inputs, "color.json": color, "dim-below.json": dimBelow, "soft-dim.json": softDim,
     ]
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -122,6 +122,20 @@ final class ParityTests: XCTestCase {
         case "parseField":
             let r = DimBelow.parseField(str(i["text"]))
             return ["ok": r.ok, "value": r.value.map { $0 as Any } ?? NSNull()]
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
+
+    static func softDim(_ fn: String, _ i: [String: Any]) throws -> Any {
+        switch fn {
+        case "factor": return SoftDim.factor(scale: num(i["scale"]), depth: num(i["depth"]))
+        case "scale": return SoftDim.scale(factor: num(i["factor"]), depth: num(i["depth"]))
+        case "roundTrip":
+            return nums(i["depths"]).allSatisfy { d in (0...100).allSatisfy { s in SoftDim.scale(factor: SoftDim.factor(scale: Double(s), depth: d), depth: d) == s } }
+        case "nextAfterRefusal": return SoftDim.nextAfterRefusal(num(i["depth"]))
+        case "noHardware":
+            return SoftDim.noHardware(failedReads: int(i["failedReads"]), readable: bool(i["readable"]), writeOnly: bool(i["writeOnly"]), writeFailing: bool(i["writeFailing"]), latched: bool(i["latched"]))
+        case "startLevel": return SoftDim.startLevel(lastSet: optInt(i["lastSet"])).map { $0 as Any } ?? NSNull()
         default: throw UnknownFunction(fn: fn)
         }
     }
@@ -274,6 +288,25 @@ final class ParityTests: XCTestCase {
             let samples = nums(i["at"]).map { Sample(monitor: "m", chosen: 50, auto: 60, s: 1, p: 1, elev: 20, lights: false, levels: [70, 40, 20], at: $0) }
             return Suggest.nextChange(samples: samples, dismissedUntil: nums(i["dismissedUntil"]), now: num(i["now"])).map { $0 as Any } ?? NSNull()
         case "due": return Suggest.due(optNum(i["next"]), now: num(i["now"]))
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
+
+    static func inputs(_ fn: String, _ i: [String: Any]) throws -> Any {
+        func configured() -> [InputConfig?] {
+            (i["configured"] as? [Any] ?? []).map { e in
+                (e as? [String: Any]).map { InputConfig(value: optInt($0["value"]), name: optStr($0["name"])) }
+            }
+        }
+        let listed: [Int]? = isNull(i["listed"]) ? nil : (i["listed"] as? [Any] ?? []).map { int($0) }
+        switch fn {
+        case "capabilities": return InputRule.capabilities(str(i["text"])).map { $0 as Any } ?? NSNull()
+        case "choices":
+            return InputRule.choices(listed: listed, configured: configured()).map { ["value": $0.value, "name": $0.name] as [String: Any] }
+        case "menuLabels": return InputRule.menuLabels((i["labels"] as? [Any] ?? []).map { str($0) })
+        case "target":
+            let c = InputRule.choices(listed: listed, configured: configured())
+            return InputRule.target(switchTo: optInt(i["switchTo"]), in: c).map { $0 as Any } ?? NSNull()
         default: throw UnknownFunction(fn: fn)
         }
     }

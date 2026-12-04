@@ -26,6 +26,12 @@ are configurable), puts every window on it and dims your monitor; `--tv off`, qu
 seconds with no viewer puts everything back.
 Hook it into Sunshine as a prep command and it just happens: [setup](docs/setup.md#tv-mode-for-streaming-macos).
 
+**Extra screens and a screen in a window (macOS).** *Screens…* in the gear menu makes virtual screens of any
+size (width, height, sharp HiDPI text, refresh rate) for screen sharing, recordings or a Mac with no monitor, and
+shows any screen live in a resizable window that stays on top (picture in picture). Virtual screens disappear
+when Daylit quits. Nothing runs while there is no virtual screen and no window open
+([details](docs/setup.md#extra-screens-and-picture-in-picture-macos)).
+
 ## Three ways to use it
 
 | | You set up | Brightness follows |
@@ -147,14 +153,28 @@ and when night starts, and shows each step with the numbers right now
   pick the ICC profile (ColorSync on macOS, Windows Color System on Windows) and, on Windows, the monitor's own
   DDC color preset, from the ones it lists. Each can follow light and dark mode. Daylit never overrides a change
   you make by hand until the next switch ([details](docs/setup.md#color-profile-and-color-preset)).
+- **Input switching**, optional per monitor (`inputs` and `switchTo` in its config entry): when two computers share a
+  monitor, the gear menu gets *Switch to HDMI 1*-style items and a hotkey sends the monitor to the input you set, over
+  DDC/CI. Only inputs you list are offered; Windows also requires the monitor to report them in its capabilities, and
+  macOS (`m1ddc` cannot read that list) trusts your list ([details](docs/setup.md#switching-the-monitors-input)).
 - **Dim below the monitor's lowest level**, optional: a per-monitor `dimBelow` (Settings → Displays, or `"dimBelow": 60` in the
   config) extends the one scale downwards. The slider and the automatic levels then run from a darkened picture
   (the display's gamma, with the monitor's own brightness held at 0) up through the monitor's own range, and
   nothing changes without the key. It is off while a display is in HDR ([details](docs/setup.md#dim-below-minimum)).
+- **Software brightness for a monitor with no brightness control**, optional: `"softwareDim": true` on a monitor
+  (Settings → Displays shows the box only for such a monitor) lets the slider, the keys and automatic mode dim the
+  picture itself: 100 is the full picture, 0 keeps 10 % of its light. It never turns the picture black, is off
+  while the display is in HDR, and does nothing without the key ([details](docs/setup.md#software-brightness)).
 - **TV mode (macOS)** for streaming the Mac to a 16:9 TV: `Daylit --tv on` adds a 16:9 virtual screen,
   makes it the main screen, mirrors and dims the monitors and pauses automatic brightness; `--tv off`
   (or the program that asked quitting, or 90 s with no streaming client) puts everything back ([details](docs/setup.md#tv-mode-for-streaming-macos)).
+- **Extra virtual screens and picture in picture (macOS)**: gear menu → *Screens…*, or `Daylit --screen add 1920x1080 [--hidpi]`,
+  `--screen list`, `--screen remove <number>`. They use the same virtual screen code as TV mode, vanish when Daylit quits and
+  cost nothing while none exists. A screen can be shown in a floating, resizable window (ScreenCaptureKit); macOS
+  asks for the Screen Recording permission only when the first window is opened, and the capture stops when it is closed
+  ([details](docs/setup.md#extra-screens-and-picture-in-picture-macos)).
 - **Resolution, sharp text and refresh rate (macOS)** per monitor in Settings → Resolution. A change goes back by itself after 15 seconds unless you press *Keep* ([details](docs/setup.md#resolution-sharp-text-and-refresh-rate-macos)).
+- **Display layouts and turning a screen off (macOS)** in Settings → Layouts: save which screen is main, where each sits, what mirrors what and each screen's resolution, and apply it later with the same 15-second *Keep* / *Go Back*. A layout that cannot be applied in full changes nothing. *Turn Off* mirrors a screen into the main one, for Daylit only ([details](docs/setup.md#display-layouts-and-turning-a-display-off-macos)).
 
 ## Settings on more than one Mac
 
