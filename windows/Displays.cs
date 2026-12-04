@@ -388,7 +388,7 @@ sealed class Mon {
     /// Windows refused the ramp: try less next time (DimBelow.NextAfterRefusal).
     void Refused() {
         double was = Dim;
-        learnedFor = Soft ? SoftDim.MaxDepth : DimBelow.Effective(Spec?.DimBelow); learned = DimBelow.NextAfterRefusal(was);
+        learnedFor = Soft ? SoftDim.MaxDepth : DimBelow.Effective(Spec?.DimBelow); learned = Soft ? SoftDim.NextAfterRefusal(was) : DimBelow.NextAfterRefusal(was);
         CapChanged = true;
         Log.Write($"display: {Label} refused software dimming of {was:0}%; it may go down to {learned:0}% from now on (see docs/setup.md#dim-below-minimum)");
     }

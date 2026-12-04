@@ -337,8 +337,9 @@ Displays, which appears only for such a monitor; unticked is off) lets Daylit di
 Without the key nothing changes. It is not the same as `dimBelow`, which adds dimming below a monitor's
 hardware range: here there is no hardware range, and the whole scale is the picture.
 
-- **The scale.** 100 is the full picture and 0 keeps 10 % of its light, in a straight line
-  (position 50 is 55 %). The slider, the keys, `day` / `blindDown` / `night` and the Home Assistant levels are
+- **The scale.** It is the light of the picture: 100 is the full picture and 0 keeps 10 % of its light, in a straight
+  line (position 50 is 55 %). A display's light is about its signal to the power 2.2, so the colour table is scaled by the
+  2.2th root of that (position 45 is half the light with the table at 0.73, position 0 is a table at 0.35). The slider, the keys, `day` / `blindDown` / `night` and the Home Assistant levels are
   positions on it; the picture is never black. Both apps use the same floor.
 - **Only when it makes sense.** Not while the display is in HDR (colour tables do nothing there, and a monitor
   that does have a control in HDR uses it). Switching HDR on puts the colour table back at once, and a
@@ -350,7 +351,7 @@ hardware range: here there is no hardware range, and the whole scale is the pict
   DDC read works again, HDR changes, or the config no longer asks for it; a reload with the same entry keeps it. Settings shows the box
   on both apps once the monitor has failed those reads.
 - **The floor differs a little on Windows.** Windows refuses a ramp that darkens the picture by much more than half, so
-  there the scale usually bottoms out near 50 % of the light instead of 10 % (unless the `GdiIcmGammaRange` policy below is
+  there the scale usually bottoms out near 22 % of the light instead of 10 % (unless the `GdiIcmGammaRange` policy below is
   set). Daylit steps straight to the next depth Windows takes, with no flash of full light, and logs it; macOS goes to 10 %.
 - **Other programs.** If a profile loader or night shift replaces the colour table, Daylit takes the new table as the
   display's original once and dims on top of it (logged). If it changes again within 10 minutes, Daylit stops dimming that
@@ -358,7 +359,7 @@ hardware range: here there is no hardware range, and the whole scale is the pict
 - **macOS and Windows** use the same table and ramp as [Dim below minimum](#dim-below-minimum): the curve in force is saved
   and put back on quit, on a display change or wake (then dimmed again), when the switch is turned off, and
   on Windows after a crash from `gamma.json`. Windows may refuse a ramp this dark (see above): Daylit then
-  goes to 50 % and then 5 % less each time, logging each step, and the scale shrinks to what it took.
+  goes to 78 % depth (about 22 % of the light) and then 5 less each time, logging each step, and the scale shrinks to what it took.
 - A level set by hand is kept at its distance from the automatic one, as with any monitor. After a restart the
   picture is put back at the level last set (otherwise it would read as a change by hand).
 - If another program replaces the colour table (a profile loader, night shift), Daylit notices at the next regular

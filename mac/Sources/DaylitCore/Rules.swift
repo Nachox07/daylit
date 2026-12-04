@@ -666,27 +666,40 @@ public enum DimBelow {
 }
 
 /// Software brightness for a monitor with no hardware control (config `softwareDim`, on a monitor Daylit cannot
-/// change any other way, with HDR off). The whole 0–100 scale is a picture factor on the display's colour table:
-///   factor = 1 - (100 - scale) * depth / 10000       (100 = the full picture, 0 = `depth` percent darker)
-/// `depth` is `maxDepth` (90): the picture never goes below 10 % of its light, so it is never black. Windows may
-/// refuse a table that dark; it then uses less depth (DimBelow.nextAfterRefusal). Whole positions survive the
-/// round trip scale → factor → scale.
+/// change any other way, with HDR off). The whole 0–100 scale is the light of the picture:
+///   light  = 1 - (100 - scale) * depth / 10000        (100 = the full picture, 0 = `depth` percent less light)
+///   factor = light ^ (1 / 2.2)                         (what the colour table is multiplied by)
+/// The table holds encoded values and a display's light is about the signal to the power 2.2, so the table is scaled by
+/// the 2.2th root of the light: half the light is a table at 0.73, not 0.5. `depth` is `maxDepth` (90): the picture
+/// never goes below 10 % of its light, so it is never black. Windows may refuse a ramp that dark; it then uses less
+/// depth (SoftDim.nextAfterRefusal). Whole positions survive the round trip scale → factor → scale.
 public enum SoftDim {
     /// The deepest dimming: 10 % of the light is left at scale 0.
     public static let maxDepth: Double = DimBelow.maxDim
+    /// How a display turns a signal into light.
+    public static let gamma: Double = 2.2
     static func depthOf(_ depth: Double) -> Double { depth.isFinite ? min(maxDepth, max(0, depth)) : 0 }
-    /// The picture factor for a scale position (1 = untouched).
+    static func round6(_ x: Double) -> Double { (x * 1_000_000).rounded(.toNearestOrAwayFromZero) / 1_000_000 }
+    /// The table factor for a scale position (1 = untouched).
     public static func factor(scale: Double, depth: Double) -> Double {
         let d = depthOf(depth)
         let s = scale.isFinite ? min(100, max(0, scale)) : 0
-        return DimBelow.round4(1 - (100 - s) * d / 10000)
+        let light = 1 - (100 - s) * d / 10000
+        return round6(pow(light, 1 / gamma))
     }
-    /// The scale position for the factor in force (1 = none).
+    /// The scale position for the table factor in force (1 = none).
     public static func scale(factor: Double, depth: Double) -> Int {
         let d = depthOf(depth)
         if d == 0 || !factor.isFinite { return 100 }
-        let s = 100 - (1 - min(1, factor)) * 10000 / d
+        let light = pow(min(1, max(0, factor)), gamma)
+        let s = 100 - (1 - light) * 10000 / d
         return Int(min(100, max(0, s)).rounded(.toNearestOrAwayFromZero))
+    }
+    /// Windows refuses a ramp whose values fall below about half (unless GdiIcmGammaRange is set), which here is about 22 %
+    /// of the light, a depth of 78: the next depth to try after a refused ramp. Above 78 → 78, then 5 less each time, down to 0.
+    public static func nextAfterRefusal(_ depth: Double) -> Double {
+        let d = depthOf(depth)
+        return d > 78 ? 78 : max(0, d - 5)
     }
     /// Reads in a row that must fail before a monitor counts as having no hardware control: one missed read is a blip.
     public static let readsToGiveUp = 3

@@ -615,26 +615,39 @@ public static class DimBelow {
 }
 
 /// Software brightness for a monitor with no hardware control (config `softwareDim`, on a monitor Daylit cannot
-/// change any other way, with HDR off). The whole 0–100 scale is a picture factor on the display's gamma ramp:
-///   factor = 1 - (100 - scale) * depth / 10000       (100 = the full picture, 0 = `depth` percent darker)
-/// `depth` is MaxDepth (90): the picture never goes below 10 % of its light, so it is never black. Windows may
-/// refuse a ramp that dark; it then uses less depth (DimBelow.NextAfterRefusal). Whole positions survive the
-/// round trip scale → factor → scale.
+/// change any other way, with HDR off). The whole 0–100 scale is the light of the picture:
+///   light  = 1 - (100 - scale) * depth / 10000        (100 = the full picture, 0 = `depth` percent less light)
+///   factor = light ^ (1 / 2.2)                         (what the gamma ramp is multiplied by)
+/// The ramp holds encoded values and a display's light is about the signal to the power 2.2, so the ramp is scaled by
+/// the 2.2th root of the light: half the light is a ramp at 0.73, not 0.5. `depth` is MaxDepth (90): the picture
+/// never goes below 10 % of its light, so it is never black. Windows may refuse a ramp that dark; it then uses less
+/// depth (SoftDim.NextAfterRefusal). Whole positions survive the round trip scale → factor → scale.
 public static class SoftDim {
     /// The deepest dimming: 10 % of the light is left at scale 0.
     public const double MaxDepth = DimBelow.MaxDim;
+    /// How a display turns a signal into light.
+    public const double Gamma = 2.2;
     static double DepthOf(double depth) => double.IsFinite(depth) ? Math.Clamp(depth, 0, MaxDepth) : 0;
-    /// The picture factor for a scale position (1 = untouched).
+    static double Round6(double x) => Math.Round(x * 1_000_000, MidpointRounding.AwayFromZero) / 1_000_000;
+    /// The ramp factor for a scale position (1 = untouched).
     public static double Factor(double scale, double depth) {
         double d = DepthOf(depth), s = double.IsFinite(scale) ? Math.Clamp(scale, 0, 100) : 0;
-        return DimBelow.Round4(1 - (100 - s) * d / 10000);
+        double light = 1 - (100 - s) * d / 10000;
+        return Round6(Math.Pow(light, 1 / Gamma));
     }
-    /// The scale position for the factor in force (1 = none).
+    /// The scale position for the ramp factor in force (1 = none).
     public static int Scale(double factor, double depth) {
         double d = DepthOf(depth);
         if (d == 0 || !double.IsFinite(factor)) return 100;
-        double s = 100 - (1 - Math.Min(1, factor)) * 10000 / d;
+        double light = Math.Pow(Math.Clamp(factor, 0, 1), Gamma);
+        double s = 100 - (1 - light) * 10000 / d;
         return (int)Math.Round(Math.Clamp(s, 0, 100), MidpointRounding.AwayFromZero);
+    }
+    /// Windows refuses a ramp whose values fall below about half (unless GdiIcmGammaRange is set), which here is about 22 %
+    /// of the light, a depth of 78: the next depth to try after a refused ramp. Above 78 → 78, then 5 less each time, down to 0.
+    public static double NextAfterRefusal(double depth) {
+        double d = DepthOf(depth);
+        return d > 78 ? 78 : Math.Max(0, d - 5);
     }
     /// Reads in a row that must fail before a monitor counts as having no hardware control: one missed read is a blip.
     public const int ReadsToGiveUp = 3;
