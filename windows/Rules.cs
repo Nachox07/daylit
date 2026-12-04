@@ -572,7 +572,7 @@ public static class DimBelow {
     /// The configured value as used: unset, not a number or below 0 is off; above the maximum is the maximum.
     public static double Effective(double? configured) =>
         configured is double c && double.IsFinite(c) && c > 0 ? Math.Min(c, MaxDim) : 0;
-    static double Round4(double x) => Math.Round(x * 10000, MidpointRounding.AwayFromZero) / 10000;
+    internal static double Round4(double x) => Math.Round(x * 10000, MidpointRounding.AwayFromZero) / 10000;
     /// The Settings window's box: empty = not set (null), else a whole number 0–90 (a decimal comma is fine, halves
     /// round up). `ok` is false for anything else. Text equal to what the window loaded (`original`) means "not
     /// edited": the file keeps its value (`keep`).
@@ -612,6 +612,55 @@ public static class DimBelow {
         double d = Effective(dimBelow);
         return d > 50 ? 50 : Math.Max(0, d - 5);
     }
+}
+
+/// Software brightness for a monitor with no hardware control (config `softwareDim`, on a monitor Daylit cannot
+/// change any other way, with HDR off). The whole 0–100 scale is the light of the picture:
+///   light  = 1 - (100 - scale) * depth / 10000        (100 = the full picture, 0 = `depth` percent less light)
+///   factor = light ^ (1 / 2.2)                         (what the gamma ramp is multiplied by)
+/// The ramp holds encoded values and a display's light is about the signal to the power 2.2, so the ramp is scaled by
+/// the 2.2th root of the light: half the light is a ramp at 0.73, not 0.5. `depth` is MaxDepth (90): the picture
+/// never goes below 10 % of its light, so it is never black. Windows may refuse a ramp that dark; it then uses less
+/// depth (SoftDim.NextAfterRefusal). Whole positions survive the round trip scale → factor → scale.
+public static class SoftDim {
+    /// The deepest dimming: 10 % of the light is left at scale 0.
+    public const double MaxDepth = DimBelow.MaxDim;
+    /// How a display turns a signal into light.
+    public const double Gamma = 2.2;
+    static double DepthOf(double depth) => double.IsFinite(depth) ? Math.Clamp(depth, 0, MaxDepth) : 0;
+    static double Round6(double x) => Math.Round(x * 1_000_000, MidpointRounding.AwayFromZero) / 1_000_000;
+    /// The ramp factor for a scale position (1 = untouched).
+    public static double Factor(double scale, double depth) {
+        double d = DepthOf(depth), s = double.IsFinite(scale) ? Math.Clamp(scale, 0, 100) : 0;
+        double light = 1 - (100 - s) * d / 10000;
+        return Round6(Math.Pow(light, 1 / Gamma));
+    }
+    /// The scale position for the ramp factor in force (1 = none).
+    public static int Scale(double factor, double depth) {
+        double d = DepthOf(depth);
+        if (d == 0 || !double.IsFinite(factor)) return 100;
+        double light = Math.Pow(Math.Clamp(factor, 0, 1), Gamma);
+        double s = 100 - (1 - light) * 10000 / d;
+        return (int)Math.Round(Math.Clamp(s, 0, 100), MidpointRounding.AwayFromZero);
+    }
+    /// Windows refuses a ramp whose values fall below about half (unless GdiIcmGammaRange is set), which here is about 22 %
+    /// of the light, a depth of 78: the next depth to try after a refused ramp. Above 78 → 78, then 5 less each time, down to 0.
+    public static double NextAfterRefusal(double depth) {
+        double d = DepthOf(depth);
+        return d > 78 ? 78 : Math.Max(0, d - 5);
+    }
+    /// Reads in a row that must fail before a monitor counts as having no hardware control: one missed read is a blip.
+    public const int ReadsToGiveUp = 3;
+    /// Whether a DDC monitor has no hardware control to speak of, so software brightness may take over: its reads have
+    /// failed `ReadsToGiveUp` times in a row, it never answered one (a monitor that did and now stays quiet is showing
+    /// another computer), and, if it is write-only, its writes have started failing too.
+    /// Once decided it stays decided (`latched`) until a config reload or a DDC read that works: a software write that
+    /// succeeds must not undo it, or a write-only monitor would flap between the two controls.
+    public static bool NoHardware(int failedReads, bool readable, bool writeOnly, bool writeFailing, bool latched) =>
+        latched || (failedReads >= ReadsToGiveUp && !readable && (!writeOnly || writeFailing));
+    /// After a restart the picture is at full light but the saved hand-set state remembers the level Daylit last set:
+    /// the level to put back at start (null: nothing to put back), so the first reading is not taken as a change by hand.
+    public static int? StartLevel(int? lastSet) => lastSet is int l && l < 100 ? Math.Max(0, l) : null;
 }
 
 static class Layout {

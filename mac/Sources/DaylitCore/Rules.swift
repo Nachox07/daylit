@@ -665,6 +665,60 @@ public enum DimBelow {
     }
 }
 
+/// Software brightness for a monitor with no hardware control (config `softwareDim`, on a monitor Daylit cannot
+/// change any other way, with HDR off). The whole 0–100 scale is the light of the picture:
+///   light  = 1 - (100 - scale) * depth / 10000        (100 = the full picture, 0 = `depth` percent less light)
+///   factor = light ^ (1 / 2.2)                         (what the colour table is multiplied by)
+/// The table holds encoded values and a display's light is about the signal to the power 2.2, so the table is scaled by
+/// the 2.2th root of the light: half the light is a table at 0.73, not 0.5. `depth` is `maxDepth` (90): the picture
+/// never goes below 10 % of its light, so it is never black. Windows may refuse a ramp that dark; it then uses less
+/// depth (SoftDim.nextAfterRefusal). Whole positions survive the round trip scale → factor → scale.
+public enum SoftDim {
+    /// The deepest dimming: 10 % of the light is left at scale 0.
+    public static let maxDepth: Double = DimBelow.maxDim
+    /// How a display turns a signal into light.
+    public static let gamma: Double = 2.2
+    static func depthOf(_ depth: Double) -> Double { depth.isFinite ? min(maxDepth, max(0, depth)) : 0 }
+    static func round6(_ x: Double) -> Double { (x * 1_000_000).rounded(.toNearestOrAwayFromZero) / 1_000_000 }
+    /// The table factor for a scale position (1 = untouched).
+    public static func factor(scale: Double, depth: Double) -> Double {
+        let d = depthOf(depth)
+        let s = scale.isFinite ? min(100, max(0, scale)) : 0
+        let light = 1 - (100 - s) * d / 10000
+        return round6(pow(light, 1 / gamma))
+    }
+    /// The scale position for the table factor in force (1 = none).
+    public static func scale(factor: Double, depth: Double) -> Int {
+        let d = depthOf(depth)
+        if d == 0 || !factor.isFinite { return 100 }
+        let light = pow(min(1, max(0, factor)), gamma)
+        let s = 100 - (1 - light) * 10000 / d
+        return Int(min(100, max(0, s)).rounded(.toNearestOrAwayFromZero))
+    }
+    /// Windows refuses a ramp whose values fall below about half (unless GdiIcmGammaRange is set), which here is about 22 %
+    /// of the light, a depth of 78: the next depth to try after a refused ramp. Above 78 → 78, then 5 less each time, down to 0.
+    public static func nextAfterRefusal(_ depth: Double) -> Double {
+        let d = depthOf(depth)
+        return d > 78 ? 78 : max(0, d - 5)
+    }
+    /// Reads in a row that must fail before a monitor counts as having no hardware control: one missed read is a blip.
+    public static let readsToGiveUp = 3
+    /// Whether a DDC monitor has no hardware control to speak of, so software brightness may take over: its reads have
+    /// failed `readsToGiveUp` times in a row, it never answered one (a monitor that did and now stays quiet is showing
+    /// another computer), and, if it is write-only, its writes have started failing too.
+    /// Once decided it stays decided (`latched`) until a config reload or a DDC read that works: a software write that
+    /// succeeds must not undo it, or a write-only monitor would flap between the two controls.
+    public static func noHardware(failedReads: Int, readable: Bool, writeOnly: Bool, writeFailing: Bool, latched: Bool) -> Bool {
+        latched || (failedReads >= readsToGiveUp && !readable && (!writeOnly || writeFailing))
+    }
+    /// After a restart the picture is at full light but the saved hand-set state remembers the level Daylit last set:
+    /// the level to put back at start (nil: nothing to put back), so the first reading is not taken as a change by hand.
+    public static func startLevel(lastSet: Int?) -> Int? {
+        guard let l = lastSet, l < 100 else { return nil }
+        return max(0, l)
+    }
+}
+
 /// Keyboard shortcuts that would fight over the same keys.
 public enum ShortcutRule {
     /// Indices of the first two combinations with the same key and modifiers, or nil.

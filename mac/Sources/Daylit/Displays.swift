@@ -4,6 +4,7 @@ import AppKit
 import CoreGraphics
 import IOKit.ps
 import DaylitCore
+import VirtualDisplay
 
 struct Screen { let id: CGDirectDisplayID; let uuid: String; let name: String }
 
@@ -15,7 +16,7 @@ struct Screen { let id: CGDirectDisplayID; let uuid: String; let name: String }
     if ProcessInfo.processInfo.environment["DAYLIT_DEBUG_NO_DISPLAYS"] == "1" { return [] }   // tests: the empty state
     let found: [(CGDirectDisplayID, String, String)] = NSScreen.screens.compactMap { s in
         guard let id = s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
-              CGDisplayIsBuiltin(id) == 0, id != TVMode.shared.displayID else { return nil }   // TV mode's own screen has no brightness
+              CGDisplayIsBuiltin(id) == 0, !DLVirtualScreen.isDaylitScreen(id) else { return nil }   // virtual screens (TV mode's and the extra ones) have no brightness
         let uuid = CGDisplayCreateUUIDFromDisplayID(id).map { CFUUIDCreateString(nil, $0.takeRetainedValue()) as String } ?? ""
         // Everything is keyed by the UUID (holds, sync, DDC): several displays without one would share the key "".
         guard !uuid.isEmpty else {
@@ -157,6 +158,10 @@ enum DDC {
 @MainActor enum Gamma {
     private struct Tables { var r: [Float], g: [Float], b: [Float] }
     private static var saved: [CGDirectDisplayID: Tables] = [:]
+    private static var stopped: Set<CGDirectDisplayID> = []            // another program keeps changing the tables: hands off until a display change or reload
+    private static var foreignAt: [CGDirectDisplayID: Date] = [:]      // when the tables were last found changed by another program
+    /// A display change or reload: Daylit may dim the displays it gave up on again.
+    static func resume() { stopped = [] }
 
     /// The display shows HDR right now: its colour tables would be ignored.
     static func isHDR(_ id: CGDirectDisplayID) -> Bool {
@@ -168,6 +173,7 @@ enum DDC {
     /// Dims the display to `factor` (1 puts it back). True only when macOS took the tables.
     static func apply(_ id: CGDirectDisplayID, factor: Double) -> Bool {
         if factor >= 1 { restore(id); return true }
+        if stopped.contains(id) { return false }
         if saved[id] == nil {
             let n = max(2, CGDisplayGammaTableCapacity(id))
             var r = [CGGammaValue](repeating: 0, count: Int(n)), g = r, b = r
@@ -182,18 +188,46 @@ enum DDC {
         return ok
     }
 
-    /// Puts one display's tables back; the system defaults when none of ours remain.
+    /// Puts one display's own saved tables back, and no other display's: a ColorSync reset would touch them all.
     static func restore(_ id: CGDirectDisplayID) {
-        guard let t = saved.removeValue(forKey: id) else { return }
-        if saved.isEmpty { CGDisplayRestoreColorSyncSettings() }
-        else { _ = CGSetDisplayTransferByTable(id, UInt32(t.r.count), t.r, t.g, t.b) }
+        guard let t = saved[id] else { return }
+        // Kept until macOS took the tables back: a failed put-back must not forget the original.
+        if CGSetDisplayTransferByTable(id, UInt32(t.r.count), t.r, t.g, t.b) == .success { saved.removeValue(forKey: id) }
     }
 
-    /// Every display back to the system's tables. Nothing happens when Daylit never dimmed one.
+    enum Foreign { case adopted, stopped, failed }
+    /// The tables in force are not the ones Daylit set. The first time they count as the display's new original and the
+    /// factor goes on top; if they change again within 10 minutes Daylit stops dimming this display (until resume())
+    /// rather than fight the other program.
+    static func adoptForeign(_ id: CGDirectDisplayID, factor: Double) -> Foreign {
+        if let t = foreignAt[id], Date().timeIntervalSince(t) < 600 {
+            saved.removeValue(forKey: id); stopped.insert(id)
+            return .stopped
+        }
+        foreignAt[id] = Date()
+        let n = max(2, CGDisplayGammaTableCapacity(id))
+        var r = [CGGammaValue](repeating: 0, count: Int(n)), g = r, b = r
+        var got: UInt32 = 0
+        guard CGGetDisplayTransferByTable(id, n, &r, &g, &b, &got) == .success, got > 1 else { return .failed }
+        saved[id] = Tables(r: Array(r.prefix(Int(got))), g: Array(g.prefix(Int(got))), b: Array(b.prefix(Int(got))))
+        return apply(id, factor: factor) ? .adopted : .failed
+    }
+
+    /// Every display Daylit dimmed back to its own tables. Nothing happens when Daylit never dimmed one.
     static func restoreAll() {
-        guard !saved.isEmpty else { return }
-        saved = [:]
-        CGDisplayRestoreColorSyncSettings()
+        for id in Array(saved.keys) { restore(id) }
+    }
+
+    /// The tables in force are the ones Daylit set for `factor`: another program (a colour profile loader, night
+    /// shift) may have replaced them. A display Daylit did not dim has nothing to compare.
+    static func installedMatches(_ id: CGDirectDisplayID, factor: Double) -> Bool {
+        guard let t = saved[id] else { return true }
+        var r = [CGGammaValue](repeating: 0, count: t.r.count), g = r, b = r
+        var got: UInt32 = 0
+        guard CGGetDisplayTransferByTable(id, UInt32(t.r.count), &r, &g, &b, &got) == .success, Int(got) == t.r.count else { return false }
+        let f = Float(min(1, max(0, factor)))
+        return zip(r, t.r).allSatisfy { abs($0 - $1 * f) < 0.02 } && zip(g, t.g).allSatisfy { abs($0 - $1 * f) < 0.02 }
+            && zip(b, t.b).allSatisfy { abs($0 - $1 * f) < 0.02 }
     }
 }
 
@@ -218,14 +252,15 @@ func idleSeconds() -> Double {
     CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
 }
 
-enum Control: String { case native, ddc, none }
+/// `software`: no hardware control, so the picture itself is dimmed (DaylitCore SoftDim); only on a monitor with config `softwareDim`.
+enum Control: String { case native, ddc, none, software }
 
 struct Mon: Identifiable {
     let id: CGDirectDisplayID
     let uuid: String
     let name: String
     let label: String
-    let control: Control
+    var control: Control
     let day, blindDown, night: Double
     let ha: MonitorHA?
     var contrast: Double? = nil   // config: fixed DDC contrast, written by Daylit.applyContrast
@@ -248,5 +283,10 @@ struct Mon: Identifiable {
     var applied: Int? = nil          // DDC: the level the monitor last took (ReadState.appliedAfter)
     /// Software dimming below the monitor's lowest level (DimBelow): 0 = off. Config `dimBelow`, but 0 while the display is in HDR.
     var dimBelow: Double = 0
+    /// Nothing but the picture can be changed on this monitor right now (no hardware control, not in HDR): Settings offers `softwareDim`.
+    var softwareCapable = false
+    var softwareDimWanted = false    // config `softwareDim`
+    var readFails = 0                // DDC reads in a row that failed (SoftDim.noHardware)
+    var ddcGaveUp = false            // its DDC does not answer: software brightness took over (until the config is reloaded)
     var softFactor: Double = 1       // the picture factor now in force (1 = untouched); the colour tables are put back at 1
 }
