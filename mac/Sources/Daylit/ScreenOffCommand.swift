@@ -19,7 +19,7 @@ extension ScreenOff {
     func listenForRequests() {
         DistributedNotificationCenter.default().addObserver(forName: Notification.Name(DisplayOffCommand.requestName), object: nil, queue: .main) { n in
             guard let r = n.userInfo.flatMap(DisplayOffCommand.Request.init) else { return }
-            Task { @MainActor in ScreenOff.shared.handle(r) }
+            Task { @MainActor in if ScreenOff.shared.ownsLock { ScreenOff.shared.handle(r) } }   // another copy of Daylit must not answer too
         }
     }
 

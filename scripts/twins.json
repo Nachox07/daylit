@@ -50,6 +50,7 @@
     "mac/Sources/Daylit/ScreenWindow.swift": "the Screens window and the picture-in-picture window (issue #118): ScreenCaptureKit and its Screen Recording permission are macOS only",
     "mac/Sources/DaylitCore/DisplayOffCommand.swift": "`Daylit --display` talks to the running app through macOS distributed notifications, like --tv and --screen; Windows has no command-line channel to the running app, its menu does the same (issue #115)",
     "mac/Sources/Daylit/ScreenOff.swift": "turning a screen's picture off with USB kept on: the private SkyLight call and its state file; Windows detaches the display with ChangeDisplaySettingsEx in App.cs and Displays.cs (issue #115)",
+    "mac/Sources/Daylit/InstanceLock.swift": "a per-user lock for the screen-off recovery file, needed because an unbundled macOS executable slips past the bundle-identifier single-instance check (issue #115); Windows uses a named mutex in its own code",
     "mac/Sources/Daylit/ScreenOffCommand.swift": "the app and command-line sides of `Daylit --display` (see DisplayOffCommand.swift); Windows has no such command (issue #115)",
     "mac/Sources/Daylit/AppMenu.swift": "the macOS menu bar (About Daylit, Settings…, Edit) while a window is open; Windows apps have no such menu",
     "mac/Sources/Daylit/Demo.swift": "scripted panel demo for README recordings, made on the Mac"

@@ -434,20 +434,27 @@ off the screen holding the focused window); and on macOS `Daylit --display list 
 - **Refused** for the built-in screen, the main screen (macOS: make another screen main first), a screen already off, a
   screen mirrored, and always for the **last active screen**, so a picture is left somewhere. Also refused while TV mode is
   on, a layout or resolution change waits for *Keep*, or a screen is mirrored by Daylit.
+- Also refused on macOS for a screen that is part of a mirror set made in System Settings (either end), and when another copy of
+  Daylit holds the per-user lock (`daylit.lock` next to the state file): only one process may write the recovery file or answer
+  `--display`. The recovery record must be written before the screen is turned off, or nothing is turned off.
 - **macOS** uses the private SkyLight call `SLSConfigureDisplayEnabled` (`CGSConfigureDisplayEnabled` in CoreGraphics when
   that is missing), looked up at run time inside one display configuration "for the session". It is a private API: if
   the symbol is missing or the call fails Daylit says so (alert, log, or the command's error) and changes nothing.
   The DDC power value 5 is never used.
-- **Windows** detaches the display from the desktop (`ChangeDisplaySettingsEx` with a 0 x 0 mode, not saved to the registry, so a restart
-  brings it back) and puts back the position, size, refresh rate and orientation it had. It is the equivalent of Extend →
-  Disconnect in Display settings. **Not tested on a real monitor yet**: whether a detached display keeps the USB hub on
-  depends on the monitor and the cable (DisplayPort / USB-C alt mode).
+- **Windows** drops that monitor's display path with `SetDisplayConfig` for this session only (nothing is saved to Windows'
+  display database, so a restart brings it back) and re-applies the saved path and modes to turn it on, falling back to the
+  layout Windows keeps for that set of displays; it then checks the monitor really left or came back. Only the monitor with
+  that device path is touched, and a screen without a device path cannot be turned off. **Not tested on a real monitor yet**:
+  whether a detached display keeps the USB hub on depends on the monitor and the cable (DisplayPort / USB-C alt mode).
 - **It always comes back.** Daylit turns everything it turned off back on when it quits (menu, `kill`, logout all end in a
   normal quit). The list is also written to `display-off.json` (macOS: `~/Library/Application Support/Daylit/`; Windows:
   `%LOCALAPPDATA%\Daylit\`) *before* the call and removed when empty, and the next start of Daylit turns those screens back on.
   A restart of the computer brings every screen back by itself, and the file then carries an older boot time and is ignored.
   When no other screen is left active (the others were unplugged) everything comes back at once. A screen the system lists
   again by itself (cable replugged, woken) is dropped from the list after 10 seconds.
+- A screen is dropped from the list only once macOS shows that very monitor active again (not just because the call returned
+  success, and never because another monitor now uses its old display number). All saved screens are loaded before the first
+  one is restored, and ones macOS did not take yet are retried after 5 seconds and at every screen change.
 - **If Daylit is killed hard and not started again** (a crash with no restart, `kill -9`) the screen stays off until you
   start Daylit again (it restores it at launch), restart or log out of the Mac, or unplug and replug the monitor. On Windows,
   Win+P → *Extend*, or Settings → System → Display, brings it back. Nothing needs the monitor's power button.

@@ -13,6 +13,7 @@ import DaylitCore
     static var attempts: [String: Int] = [:]   // monitor UUID -> reads tried since launch
     static var want: [String: Int] = [:]       // the newest value waiting to be sent
     static var busy: Set<String> = []          // monitors with a write under way
+    static var probing: Set<String> = []       // monitors with a read under way: probes never overlap
     static var applied: [String: Int] = [:]    // what the monitor last reported or took
     static let maxProbes = 3
 }
@@ -21,12 +22,18 @@ extension Daylit {
     /// Asks each monitor that has no volume yet whether it answers a volume read.
     func probeVolume() {
         guard DDC.available else { return }
-        for m in mons where m.volume == nil && (VolumeState.attempts[m.uuid] ?? 0) < VolumeState.maxProbes {
+        // A monitor that is gone gets a fresh budget when it comes back (a monitor that failed three times while another computer
+        // had its input is tried again after a reconnect or wake).
+        let here = Set(mons.map(\.uuid))
+        for k in VolumeState.attempts.keys where !here.contains(k) { VolumeState.attempts[k] = nil }
+        for m in mons where m.volume == nil && !VolumeState.probing.contains(m.uuid) && (VolumeState.attempts[m.uuid] ?? 0) < VolumeState.maxProbes {
             VolumeState.attempts[m.uuid, default: 0] += 1
+            VolumeState.probing.insert(m.uuid)
             let uuid = m.uuid, label = m.label
             ddcQ.async {
                 let r = DDC.getVolume(uuid)
                 Task { @MainActor in
+                    VolumeState.probing.remove(uuid)
                     // After the read the monitor may be gone or a reload may have rebuilt the list: look it up again by its UUID.
                     guard let i = self.mons.firstIndex(where: { $0.uuid == uuid }), self.mons[i].volume == nil, let r else { return }
                     self.mons[i].volume = r.percent

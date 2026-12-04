@@ -130,6 +130,7 @@ import DaylitCore
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in
                 log("wake"); for i in self.mons.indices { self.mons[i].lastSet = nil }   // as after idle
+                VolumeState.attempts.removeAll()   // a wake may have changed which computer a monitor shows: volume is probed afresh
                 try? await Task.sleep(nanoseconds: 3_000_000_000); self.redetect(); self.push.reconnect("wake") }
         }
         // Quit puts the display's colour tables back at once (macOS also does when the process ends, crash included).
