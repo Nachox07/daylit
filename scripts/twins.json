@@ -10,6 +10,8 @@
     { "name": "suggested levels (pure)", "mac": ["mac/Sources/DaylitCore/Suggest.swift"], "windows": ["windows/Suggest.cs"] },
     { "name": "suggested levels (app)", "mac": ["mac/Sources/Daylit/Suggestions.swift"], "windows": ["windows/Suggestions.cs"] },
     { "name": "monitor input switching (pure)", "mac": ["mac/Sources/DaylitCore/Input.swift"], "windows": ["windows/Input.cs"] },
+    { "name": "monitor volume (pure)", "mac": ["mac/Sources/DaylitCore/Volume.swift"], "windows": ["windows/Volume.cs"] },
+    { "name": "turning a monitor's picture off, USB kept on (pure)", "mac": ["mac/Sources/DaylitCore/DisplayOff.swift"], "windows": ["windows/DisplayOff.cs"] },
     { "name": "update check (pure)", "mac": ["mac/Sources/DaylitCore/Update.swift"], "windows": ["windows/Update.cs"] },
     { "name": "update check (app)", "mac": ["mac/Sources/Daylit/Updates.swift"], "windows": ["windows/Updates.cs"] },
     { "name": "controller and the tick", "mac": ["mac/Sources/Daylit/Model.swift"], "windows": ["windows/App.cs"] },

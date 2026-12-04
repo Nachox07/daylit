@@ -11,7 +11,7 @@ final class ParityTests: XCTestCase {
     static let runners: [String: (String, [String: Any]) throws -> Any] = [
         "update.json": update, "ha-numbers.json": haNumbers, "levels.json": levels, "hold.json": hold,
         "config-load.json": config, "config-edit.json": configEdit, "suggest.json": suggest, "ha-cache.json": haCache, "read-state.json": readState,
-        "write-commit.json": writeCommitCase, "inputs.json": inputs, "dim-below.json": dimBelow, "soft-dim.json": softDim,
+        "write-commit.json": writeCommitCase, "inputs.json": inputs, "volume.json": volume, "display-off.json": displayOff, "dim-below.json": dimBelow, "soft-dim.json": softDim,
     ]
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -258,6 +258,59 @@ final class ParityTests: XCTestCase {
         case "target":
             let c = InputRule.choices(listed: listed, configured: configured())
             return InputRule.target(switchTo: optInt(i["switchTo"]), in: c).map { $0 as Any } ?? NSNull()
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
+
+    static func volume(_ fn: String, _ i: [String: Any]) throws -> Any {
+        let listed: Set<Int>? = isNull(i["listed"]) ? nil : Set((i["listed"] as? [Any] ?? []).map { int($0) })
+        switch fn {
+        case "features": return InputRule.features(str(i["text"])).map { $0.sorted() as Any } ?? NSNull()
+        case "offered": return VolumeRule.offered(listed: listed, readable: bool(i["readable"]))
+        case "raw": return VolumeRule.raw(percent: int(i["percent"]), max: int(i["max"]))
+        case "percent": return VolumeRule.percent(raw: int(i["raw"]), max: int(i["max"])).map { $0 as Any } ?? NSNull()
+        case "pressed": return VolumeRule.pressed(current: int(i["current"]), up: bool(i["up"]))
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
+
+    static func displayOff(_ fn: String, _ i: [String: Any]) throws -> Any {
+        func strings(_ v: Any?) -> [String] { (v as? [Any] ?? []).map { str($0) } }
+        func entry(_ d: [String: Any]) -> DisplayOff.Entry { DisplayOff.Entry(key: str(d["key"]), name: str(d["name"]), restore: str(d["restore"])) }
+        func out(_ e: DisplayOff.Entry) -> [String: Any] { ["key": e.key, "name": e.name, "restore": e.restore] }
+        switch fn {
+        case "problem":
+            switch DisplayOff.problem(target: str(i["target"]), builtIn: bool(i["builtIn"]), active: strings(i["active"]), off: strings(i["off"])) {
+            case nil: return NSNull()
+            case .unknown?: return "unknown"
+            case .alreadyOff?: return "alreadyOff"
+            case .builtIn?: return "builtIn"
+            case .onlyScreen?: return "onlyScreen"
+            }
+        case "mustRestoreNow": return DisplayOff.mustRestoreNow(active: int(i["active"]), off: int(i["off"]))
+        case "list":
+            var list = DisplayOff.List(), returned: [String] = []
+            for case let s as [String: Any] in i["steps"] as? [Any] ?? [] {
+                switch str(s["op"]) {
+                case "off": list.turnedOff(entry(s))
+                case "on": list.turnedOn(str(s["key"]))
+                case "reconcile": returned += list.reconcile(online: strings(s["online"])).map(\.key)
+                default: throw UnknownFunction(fn: str(s["op"]))
+                }
+            }
+            return ["keys": list.keys, "returned": returned] as [String: Any]
+        case "pick":
+            switch DisplayOff.pick(match: str(i["match"]), names: strings(i["names"])) {
+            case .one(let n): return n
+            case .none: return "none"
+            case .many: return "many"
+            }
+        case "decode":
+            return DisplayOff.decode(Data(str(i["text"]).utf8), boot: int(i["boot"])).map { $0.map(out) as Any } ?? NSNull()
+        case "roundTrip":
+            let list = DisplayOff.List((i["entries"] as? [Any] ?? []).compactMap { ($0 as? [String: Any]).map(entry) })
+            guard let data = DisplayOff.encode(list, boot: int(i["boot"])), let back = DisplayOff.decode(data, boot: int(i["boot"])) else { return NSNull() }
+            return back.map(out)
         default: throw UnknownFunction(fn: fn)
         }
     }

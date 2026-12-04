@@ -31,17 +31,24 @@ static class InputRule {
     /// with brackets inside it. An empty list when it reads fine but the monitor has no input control, so
     /// nothing may be sent. Inside `vcp(...)` codes are two hex digits each, with or without spaces between
     /// them (some monitors run them together: `16181A5260(...)`), and a group may follow after a space.
-    public static List<int>? Capabilities(string text) {
+    public static List<int>? Capabilities(string text) => Parse(text)?.Inputs;
+
+    /// The feature codes a monitor lists in its capabilities string (`vcp(10 12 62 ...)`), whatever they are; null when
+    /// the string cannot be read (the same cases as `Capabilities`). Volume (0x62) is looked up here.
+    public static HashSet<int>? Features(string text) => Parse(text)?.Codes;
+
+    static (List<int> Inputs, HashSet<int> Codes)? Parse(string text) {
         // The string ends at the first NUL (the real terminator); whatever the buffer holds after it is not part of it.
         var t = (text.IndexOf('\0') is var nul and >= 0 ? text[..nul] : text).Trim();
         if (t.Length == 0 || Groups(t) is not { Count: 1 } top || top[0].Name.Length != 0 || top[0].Body is not { } body || Groups(body) is not { } parts) return null;
         var list = new List<int>();
+        var codes = new HashSet<int>();
         foreach (var p in parts) {
             if (!p.Name.Equals("vcp", StringComparison.OrdinalIgnoreCase)) continue;
-            if (p.Body is not { } b || InputsInVcp(b) is not { } v) return null;
+            if (p.Body is not { } b || InputsInVcp(b, codes) is not { } v) return null;
             foreach (var x in v) if (!list.Contains(x)) list.Add(x);
         }
-        return list;
+        return (list, codes);
     }
 
     static bool IsSpace(char c) => c is ' ' or '\t' or '\n' or '\r';
@@ -60,12 +67,13 @@ static class InputRule {
     }
 
     /// The values of every feature 0x60 in a `vcp(...)` body; null when the body cannot be read.
-    static List<int>? InputsInVcp(string b) {
+    static List<int>? InputsInVcp(string b, HashSet<int> codes) {
         var list = new List<int>();
         int i = 0;
         while (i < b.Length) {
             if (IsSpace(b[i])) { i++; continue; }
             if (Byte(b, i) is not int code) return null;
+            codes.Add(code);
             i += 2;
             int j = i;
             while (j < b.Length && IsSpace(b[j])) j++;
