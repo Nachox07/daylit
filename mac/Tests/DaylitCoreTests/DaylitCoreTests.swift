@@ -627,12 +627,13 @@ final class ConfigTests: XCTestCase {
         let (c, err) = Config.load(from: example)
         XCTAssertNil(err)
         XCTAssertEqual(c.resolvedSource().0, .homeAssistant)
-        XCTAssertEqual(c.monitors?.count, 2)
+        XCTAssertEqual(c.monitors?.count, 3)
+        XCTAssertEqual(c.monitors?.last?.softwareDim, true)
         XCTAssertNotNil(c.location)
         XCTAssertEqual(c.monitors?.first?.contrast, 60)
-        XCTAssertNil(c.monitors?.last?.contrast)
+        XCTAssertNil(c.monitors?[1].contrast)
         XCTAssertEqual(c.monitors?.first?.homeAssistant?.nightLights, "input_number.daylit_left_night_lights")
-        XCTAssertEqual(c.monitors?.last?.nightLights, 40)
+        XCTAssertEqual(c.monitors?[1].nightLights, 40)
         XCTAssertEqual(c.homeAssistant?.push, true)   // the example spells out the default
     }
     func testSourceDefaults() {
@@ -952,6 +953,23 @@ final class ConfigEditTests: XCTestCase {
         // No box (unchanged text, or no brightness control): the file's value stays, a decimal included.
         let kept = (json(try ConfigPatch.apply(SettingsEdit(source: "off", monitors: [dell]), to: Data(#"{ "monitors": [ { "match": "U2723QE", "dimBelow": 42.5 } ] }"#.utf8)))["monitors"] as! [[String: Any]])[0]
         XCTAssertEqual(kept["dimBelow"] as? Double, 42.5)
+    }
+    func testSoftwareDimBoxWritesAndRemovesTheKeyAndKeepsTheRest() throws {
+        let original = #"{ "monitors": [ { "match": "U2723QE", "softwareDim": true, "future": 1 } ] }"#
+        var e = SettingsEdit(source: "off", monitors: [dell])
+        e.monitors[0].softwareDimEditable = true; e.monitors[0].softwareDim = true
+        var m = (json(try ConfigPatch.apply(e, to: Data(#"{ "monitors": [ { "match": "U2723QE", "future": 1 } ] }"#.utf8)))["monitors"] as! [[String: Any]])[0]
+        XCTAssertEqual(m["softwareDim"] as? Bool, true); XCTAssertEqual(m["future"] as? Int, 1)
+        e.monitors[0].softwareDim = false
+        m = (json(try ConfigPatch.apply(e, to: Data(original.utf8)))["monitors"] as! [[String: Any]])[0]
+        XCTAssertNil(m["softwareDim"], "an unticked box removes the key")
+        // The box was not touched (or is not shown): the file keeps its value.
+        let kept = (json(try ConfigPatch.apply(SettingsEdit(source: "off", monitors: [dell]), to: Data(original.utf8)))["monitors"] as! [[String: Any]])[0]
+        XCTAssertEqual(kept["softwareDim"] as? Bool, true)
+    }
+    func testSoftwareDimIsReadFromAMonitorEntry() throws {
+        let c = try JSONDecoder().decode(Config.self, from: Data(#"{"monitors":[{"match":"U2723QE","softwareDim":true}]}"#.utf8))
+        XCTAssertEqual(c.monitors?.first?.softwareDim, true)
     }
     func testDimBelowIsReadFromAMonitorEntry() throws {
         let c = try JSONDecoder().decode(Config.self, from: Data(#"{"monitors":[{"match":"U2723QE","dimBelow":55}]}"#.utf8))

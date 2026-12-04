@@ -11,7 +11,7 @@ final class ParityTests: XCTestCase {
     static let runners: [String: (String, [String: Any]) throws -> Any] = [
         "update.json": update, "ha-numbers.json": haNumbers, "levels.json": levels, "hold.json": hold,
         "config-load.json": config, "config-edit.json": configEdit, "suggest.json": suggest, "ha-cache.json": haCache, "read-state.json": readState,
-        "write-commit.json": writeCommitCase, "dim-below.json": dimBelow,
+        "write-commit.json": writeCommitCase, "dim-below.json": dimBelow, "soft-dim.json": softDim,
     ]
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -122,6 +122,20 @@ final class ParityTests: XCTestCase {
         case "parseField":
             let r = DimBelow.parseField(str(i["text"]))
             return ["ok": r.ok, "value": r.value.map { $0 as Any } ?? NSNull()]
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
+
+    static func softDim(_ fn: String, _ i: [String: Any]) throws -> Any {
+        switch fn {
+        case "factor": return SoftDim.factor(scale: num(i["scale"]), depth: num(i["depth"]))
+        case "scale": return SoftDim.scale(factor: num(i["factor"]), depth: num(i["depth"]))
+        case "roundTrip":
+            return nums(i["depths"]).allSatisfy { d in (0...100).allSatisfy { s in SoftDim.scale(factor: SoftDim.factor(scale: Double(s), depth: d), depth: d) == s } }
+        case "nextAfterRefusal": return SoftDim.nextAfterRefusal(num(i["depth"]))
+        case "noHardware":
+            return SoftDim.noHardware(failedReads: int(i["failedReads"]), readable: bool(i["readable"]), writeOnly: bool(i["writeOnly"]), writeFailing: bool(i["writeFailing"]), latched: bool(i["latched"]))
+        case "startLevel": return SoftDim.startLevel(lastSet: optInt(i["lastSet"])).map { $0 as Any } ?? NSNull()
         default: throw UnknownFunction(fn: fn)
         }
     }

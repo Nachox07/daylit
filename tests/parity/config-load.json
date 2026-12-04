@@ -24,6 +24,7 @@
     {"name": "a block comment that never closes does not load", "fn": "parse", "in": {"text": "{\"source\": \"off\"} /* never closed"}, "out": {"problem": "json", "source": "off"}},
     {"name": "a tv block (macOS only) is no problem, whatever it holds", "fn": "parse", "in": {"text": "{\"tv\": {\"width\": 99999, \"dim\": 5, \"hiDPI\": false, \"other\": [1]}}"}, "out": {"problem": "none", "source": "off"}},
     {"name": "comment marks inside a string are text", "fn": "parse", "in": {"text": "{\"homeAssistant\": {\"url\": \"http://ha.example/*x*/\"}}"}, "out": {"problem": "none", "source": "homeAssistant"}},
+    {"name": "softwareDim true loads", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"softwareDim\": true}]}"}, "out": {"problem": "none", "source": "off"}},
     {"name": "dimBelow in range loads", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"dimBelow\": 60}]}"}, "out": {"problem": "none", "source": "off"}},
     {"name": "dimBelow above 90 is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"dimBelow\": 95}]}"}, "out": {"problem": "value", "source": "off"}},
     {"name": "a negative dimBelow is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"dimBelow\": -1}]}"}, "out": {"problem": "value", "source": "off"}}

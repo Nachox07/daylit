@@ -69,6 +69,9 @@ public struct SettingsEdit: Equatable {
         /// The window shows the "Dim below minimum" box for this monitor. When false, `dimBelow` in the file is kept as it is.
         public var dimBelowEditable = false
         public var dimBelow: Int? = nil       // nil = not set: the key is removed
+        /// The window shows the "Software brightness" box (the monitor has no hardware control, HDR off). When false, `softwareDim` in the file is kept.
+        public var softwareDimEditable = false
+        public var softwareDim = false        // false = the key is removed
         public init(name: String, suggestedMatch: String, label: String, day: Int, blindDown: Int, night: Int) {
             self.name = name; self.suggestedMatch = suggestedMatch; self.label = label
             self.day = day; self.blindDown = blindDown; self.night = night
@@ -153,6 +156,7 @@ public enum ConfigPatch {
             if m.dimBelowEditable {
                 if let v = m.dimBelow { entry["dimBelow"] = min(Int(DimBelow.maxDim), max(0, v)) } else { entry["dimBelow"] = nil }
             }
+            if m.softwareDimEditable { entry["softwareDim"] = m.softwareDim ? true : nil }
             // A new entry is claimed too: a second monitor of the same model keeps the first one's levels (as on Windows).
             if let i { list[i] = entry } else { list.append(entry); claimed.insert(list.count - 1) }
         }
