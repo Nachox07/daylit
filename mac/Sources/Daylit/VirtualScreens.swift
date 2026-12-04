@@ -84,14 +84,16 @@ import VirtualDisplay
     private func shutDown() {
         TVMode.shared.stop("Daylit quit")
         guard !entries.isEmpty else { return }
-        let ids = entries.map(\.displayID)
-        while !entries.isEmpty { drop(entries.count - 1, why: "released on quit") }
-        let end = Date().addingTimeInterval(1.5)
-        while Date() < end, onlineDisplays().contains(where: ids.contains) { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
-        for id in ids { Self.logRelease(name: "screen", id: id, gone: CGDisplayIsOnline(id) == 0) }
+        let gone = entries.map { (name: $0.name, id: $0.displayID) }
+        while !entries.isEmpty { drop(entries.count - 1, why: "released on quit", confirm: false) }
+        let start = Date(), end = start.addingTimeInterval(1.5)
+        while Date() < end, gone.contains(where: { Self.isOnline($0.id) }) { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
+        for g in gone { Self.logRelease(name: g.name, id: g.id, gone: !Self.isOnline(g.id), after: Date().timeIntervalSince(start)) }
+        Log.flush()   // the process ends right after this: the file write is asynchronous
     }
 
-    private func drop(_ i: Int, why: String) {
+    /// `confirm`: log (after up to 2 s) whether macOS really took the screen off. The quit path does its own wait and passes false.
+    private func drop(_ i: Int, why: String, confirm: Bool = true) {
         let e = entries.remove(at: i)
         let id = e.displayID, name = e.name
         PictureWindows.closeAll(showing: id)   // stops their capture before the screen is gone
@@ -99,14 +101,20 @@ import VirtualDisplay
         if entries.isEmpty { stopWatchingDisplays() }
         // `e` goes out of scope here: releasing its DLVirtualScreen asks macOS to remove the screen. Releasing is not
         // proof it went: say what happened, so a screen macOS keeps shows up in the log.
+        guard confirm else { return }
         Task { @MainActor in
-            let gone = await waitFor(seconds: 2) { CGDisplayIsOnline(id) == 0 }
-            Self.logRelease(name: name, id: id, gone: gone)
+            let start = Date()
+            let gone = await waitFor(seconds: 2) { !Self.isOnline(id) }
+            Self.logRelease(name: name, id: id, gone: gone, after: Date().timeIntervalSince(start))
         }
     }
 
-    private static func logRelease(name: String, id: CGDirectDisplayID, gone: Bool) {
-        Log.write(gone ? "screen: \(name) (display \(id)) is offline after the release"
+    /// Is macOS listing this display? Not `CGDisplayIsOnline(id) == 0`: for a display macOS no longer knows that call
+    /// answers -1, not 0 (seen live: the check logged "still online" for a screen that was already gone).
+    private static func isOnline(_ id: CGDirectDisplayID) -> Bool { onlineDisplays().contains(id) }
+
+    private static func logRelease(name: String, id: CGDirectDisplayID, gone: Bool, after: TimeInterval) {
+        Log.write(gone ? "screen: \(name) (display \(id)) is offline \(Int((after * 1000).rounded())) ms after the release"
             : "screen: \(name) (display \(id)) is STILL ONLINE 2 s after the release; macOS keeps it (seen on a Mac with no physical monitor); it goes at the next restart")
     }
 
