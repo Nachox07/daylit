@@ -149,6 +149,10 @@ and when night starts, and shows each step with the numbers right now
 - **Contrast**, optional: a fixed value per monitor (Settings → Displays, or `"contrast": 60` in the config), set over DDC/CI
   at start and after a display change, wake or config reload. It is never automated
   ([details](docs/setup.md#contrast)).
+- **Color profile and color preset**, optional, per monitor (Settings → Displays, or `colorProfile` / `colorPreset` in the config):
+  pick the ICC profile (ColorSync on macOS, Windows Color System on Windows) and, on Windows, the monitor's own
+  DDC color preset, from the ones it lists. Each can follow light and dark mode. Daylit never overrides a change
+  you make by hand until the next switch ([details](docs/setup.md#color-profile-and-color-preset)).
 - **Input switching**, optional per monitor (`inputs` and `switchTo` in its config entry): when two computers share a
   monitor, the gear menu gets *Switch to HDMI 1*-style items and a hotkey sends the monitor to the input you set, over
   DDC/CI. Only inputs you list are offered; Windows also requires the monitor to report them in its capabilities, and

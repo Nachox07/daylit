@@ -66,6 +66,11 @@ public struct SettingsEdit: Equatable {
         /// The window shows the "Lights on" box for this monitor (a lights entity is set). When false, `nightLights` in the file is kept.
         public var nightLightsEditable = false
         public var nightLights: Int? = nil    // nil = not set: the key is removed
+        /// The window shows the color pickers for this monitor. When false, the `color*` keys in the file are kept as they are.
+        public var colorEditable = false
+        public var colorProfile: String? = nil, colorProfileDark: String? = nil   // nil = not set: the key is removed
+        public var colorPreset: Int? = nil, colorPresetDark: Int? = nil
+        public var colorByAppearance = false   // false removes the key (off is the default)
         /// The window shows the "Dim below minimum" box for this monitor. When false, `dimBelow` in the file is kept as it is.
         public var dimBelowEditable = false
         public var dimBelow: Int? = nil       // nil = not set: the key is removed
@@ -152,6 +157,13 @@ public enum ConfigPatch {
             }
             if m.nightLightsEditable {
                 if let v = m.nightLights { entry["nightLights"] = clamp(v) } else { entry["nightLights"] = nil }
+            }
+            if m.colorEditable {
+                entry["colorProfile"] = m.colorProfile
+                entry["colorProfileDark"] = m.colorByAppearance ? m.colorProfileDark : nil   // the dark choice only exists with the switch on
+                entry["colorPreset"] = m.colorPreset.map { min(255, max(0, $0)) }
+                entry["colorPresetDark"] = m.colorByAppearance ? m.colorPresetDark.map { min(255, max(0, $0)) } : nil
+                entry["colorByAppearance"] = m.colorByAppearance ? true : nil   // off is the default
             }
             if m.dimBelowEditable {
                 if let v = m.dimBelow { entry["dimBelow"] = min(Int(DimBelow.maxDim), max(0, v)) } else { entry["dimBelow"] = nil }

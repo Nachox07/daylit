@@ -558,6 +558,91 @@ static class ContrastRule {
     }
 }
 
+/// Color profile and DDC color preset per display, optionally one choice for light mode and another for dark.
+/// Same rule as mac/ (DaylitCore/Rules.swift, ColorRule). Changing either is the user's choice, so Daylit writes
+/// only when `Decide` says so and never fights a change made by hand:
+///  - A choice is written once per "period": the whole run for a fixed choice, or one stretch of light (or dark)
+///    mode when the choice follows the appearance. Inside a period a display that differs from the choice was
+///    changed by hand (or by the monitor's own menu) and stays as it is: a wake, a display change or a config
+///    reload never writes it again. The next switch of the appearance writes the new period's choice, as asked.
+///  - Changing the choice itself (Settings, or the file) is a new target, so it is written once.
+///  - A write the display refused is not recorded, so it is tried again at the next display change, wake or reload.
+static class ColorRule {
+    public sealed record Choice(string? Profile, int? Preset);
+    /// What Daylit last settled for one property of one display: the period and the target.
+    public sealed record Seen(bool? Period = null, string? Target = null);
+    public enum Action { Skip, Record, Write }
+
+    /// The choice that applies now. Without `byAppearance` the light values are the one choice. A missing
+    /// value means "leave it as it is", also for dark mode: it does not fall back to the light one.
+    public static Choice ChoiceFor(string? profile, int? preset, string? darkProfile, int? darkPreset, bool byAppearance, bool dark) {
+        bool useDark = byAppearance && dark;
+        return new Choice(Clean(useDark ? darkProfile : profile), useDark ? darkPreset : preset);
+    }
+    /// Which stretch of time a choice belongs to: always the same for a fixed choice, else light or dark.
+    public static bool Period(bool byAppearance, bool dark) => byAppearance && dark;
+
+    /// A profile name with spaces trimmed; null means none.
+    static string? Clean(string? s) { var t = s?.Trim(); return string.IsNullOrEmpty(t) ? null : t; }
+    /// Names (profile) or numbers (preset, as text) are the same when they only differ in case or spaces.
+    public static bool Same(string? a, string? b) {
+        var x = Clean(a); var y = Clean(b);
+        return x == null || y == null ? x == null && y == null : string.Equals(x, y, StringComparison.OrdinalIgnoreCase);
+    }
+    /// True when the target has not been settled yet for this period: nothing to look at otherwise, so the
+    /// display need not even be read.
+    public static bool IsFresh(string? target, Seen seen, bool period) =>
+        Clean(target) != null && (seen.Period != period || !Same(seen.Target, target));
+    /// What to do about one property: `Write` it, `Record` that it is already right (so a later change by hand is
+    /// held), or `Skip`. A `current` of null (unreadable) counts as different.
+    public static Action Decide(string? target, string? current, Seen seen, bool period) {
+        if (!IsFresh(target, seen, period)) return Action.Skip;
+        return Clean(current) != null && Same(current, target) ? Action.Record : Action.Write;
+    }
+
+    /// Clearing a profile choice puts back what was there before Daylit's first write, but only while the display still has
+    /// the profile Daylit set: a different one was picked by hand since, and stays.
+    public static bool ShouldRestore(string? lastWritten, string? current) => Clean(lastWritten) != null && Clean(current) != null && Same(lastWritten, current);
+    /// The whole profile choice is "Don't change": no profile, and, when it follows the appearance, no dark profile either.
+    /// A dark profile in the file is ignored while the switch is off.
+    public static bool ProfileCleared(string? profile, string? darkProfile, bool byAppearance) =>
+        Clean(profile) == null && (!byAppearance || Clean(darkProfile) == null);
+
+    /// Entering a new stretch of light or dark mode starts it afresh even when nothing can be written yet (an idle PC leaves a
+    /// DDC preset for later): what was settled in the stretch before no longer counts as settled in this one.
+    public static Seen EnteredStretch(Seen seen, bool period) => seen.Period == period ? seen : new Seen(period, null);
+
+    /// A DDC color preset (VCP 0x14) value is one byte.
+    public static bool ValidPreset(int v) => v is >= 0 and <= 255;
+
+    /// The values a monitor lists for color preset (VCP 0x14) in its capabilities string, in its order, like
+    /// `(prot(monitor)vcp(02 10 14(01 05 0B) 16)mccs_ver(2.2))` gives [1, 5, 11]. null when the string cannot be read; an empty
+    /// list when it reads fine but lists no preset values (so nothing may be sent). It is the parser of the input feature
+    /// (`InputRule.Capabilities`, VCP 0x60) asked for feature 0x14: one parser for every feature.
+    public static List<int>? PresetsFromCapabilities(string text) => InputRule.Capabilities(text, 0x14);
+
+    /// The preset to send: `value` only when the monitor was seen to list it. No list (not read, or it failed), an
+    /// empty one, or a value outside it (256, 0, a typo in the config) sends nothing.
+    public static int? PresetToSend(int? value, IReadOnlyCollection<int>? listed) =>
+        value is int v && ValidPreset(v) && listed != null && listed.Contains(v) ? v : null;
+
+    /// After a pass with no target for this property, the record of the previous stretch is forgotten, so coming back to a
+    /// stretch with a target settles it again (a dark mode with "Don't change" must not leave light mode's record behind).
+    public static Seen SettledAfterEmpty(string? target, Seen seen, bool period) =>
+        Clean(target) != null ? seen : seen.Period == period && seen.Target == null ? seen : new Seen(period, null);
+
+    /// The MCCS names for color preset values; anything else is shown by its number.
+    public static string PresetName(int v) => v switch {
+        1 => "sRGB", 2 => "Native", 3 => "4000 K", 4 => "5000 K", 5 => "6500 K", 6 => "7500 K", 7 => "8200 K",
+        8 => "9300 K", 9 => "10000 K", 10 => "11500 K", 11 => "User 1", 12 => "User 2", 13 => "User 3", _ => $"Preset {v}",
+    };
+    /// An ICC profile header (the first 40 bytes are enough) of an RGB display profile: class `mntr`, color space `RGB `,
+    /// signature `acsp`. Printer, scanner, gray and other profiles are not offered for a display.
+    public static bool IsDisplayProfile(byte[] header) =>
+        header.Length >= 40 && header.AsSpan(36, 4).SequenceEqual("acsp"u8) && header.AsSpan(12, 4).SequenceEqual("mntr"u8)
+        && header.AsSpan(16, 4).SequenceEqual("RGB "u8);
+}
+
 /// Dimming below the monitor's own lowest level (config `dimBelow`, 0–90, default 0 = off). One scale per
 /// monitor, 0–100 as the slider and the automatic levels already use it, that continues below hardware 0:
 /// the scale covers `dimBelow` extra points of software dimming, then the 100 points of hardware level.

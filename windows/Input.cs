@@ -31,14 +31,14 @@ static class InputRule {
     /// with brackets inside it. An empty list when it reads fine but the monitor has no input control, so
     /// nothing may be sent. Inside `vcp(...)` codes are two hex digits each, with or without spaces between
     /// them (some monitors run them together: `16181A5260(...)`), and a group may follow after a space.
-    public static List<int>? Capabilities(string text) {
+    public static List<int>? Capabilities(string text, int feature = 0x60) {
         // The string ends at the first NUL (the real terminator); whatever the buffer holds after it is not part of it.
         var t = (text.IndexOf('\0') is var nul and >= 0 ? text[..nul] : text).Trim();
         if (t.Length == 0 || Groups(t) is not { Count: 1 } top || top[0].Name.Length != 0 || top[0].Body is not { } body || Groups(body) is not { } parts) return null;
         var list = new List<int>();
         foreach (var p in parts) {
             if (!p.Name.Equals("vcp", StringComparison.OrdinalIgnoreCase)) continue;
-            if (p.Body is not { } b || InputsInVcp(b) is not { } v) return null;
+            if (p.Body is not { } b || InputsInVcp(b, feature) is not { } v) return null;
             foreach (var x in v) if (!list.Contains(x)) list.Add(x);
         }
         return list;
@@ -60,7 +60,7 @@ static class InputRule {
     }
 
     /// The values of every feature 0x60 in a `vcp(...)` body; null when the body cannot be read.
-    static List<int>? InputsInVcp(string b) {
+    static List<int>? InputsInVcp(string b, int feature) {
         var list = new List<int>();
         int i = 0;
         while (i < b.Length) {
@@ -72,7 +72,7 @@ static class InputRule {
             if (j >= b.Length || b[j] != '(') continue;
             int k = Closing(b, j);
             if (k < 0) return null;
-            if (code == 0x60) {
+            if (code == feature) {
                 if (Values(b[(j + 1)..k]) is not { } v) return null;
                 foreach (var x in v) if (!list.Contains(x)) list.Add(x);
             }

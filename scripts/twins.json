@@ -23,11 +23,13 @@
     { "name": "sun curve view", "mac": ["mac/Sources/Daylit/SunCurve.swift"], "windows": ["windows/SunCurve.cs"] },
     { "name": "command line", "mac": ["mac/Sources/Daylit/Cli.swift"], "windows": ["windows/Cli.cs"] },
     { "name": "monitor I/O, idle time, power source", "mac": ["mac/Sources/Daylit/Displays.swift"], "windows": ["windows/Displays.cs", "windows/Win.cs"] },
+    { "name": "color profiles and presets (OS calls)", "mac": ["mac/Sources/Daylit/ColorProfiles.swift"], "windows": ["windows/ColorProfiles.cs", "windows/ColorLayout.cs"] },
     { "name": "UI snapshots", "mac": ["mac/Sources/Daylit/Snapshots.swift"], "windows": ["windows/Snapshots.cs"] },
     { "name": "log file", "mac": ["mac/Sources/Daylit/Log.swift"], "windows": ["windows/Win.cs"] },
     { "name": "light/dark mode switching", "mac": ["mac/Sources/Daylit/Look.swift"], "windows": ["windows/Win.cs"] }
   ],
   "macOnly": {
+    "mac/Sources/DaylitCore/ColorSyncLayout.swift": "the layout of ColorSync's device info; Windows Color System has its own calls (windows/ColorProfiles.cs)",
     "mac/Sources/DaylitCore/TV.swift": "TV mode for streaming: a virtual 16:9 screen; streaming hosts on Windows bring their own virtual display",
     "mac/Sources/Daylit/TVMode.swift": "TV mode for streaming: a virtual 16:9 screen; streaming hosts on Windows bring their own virtual display",
     "mac/Sources/DaylitCore/AccessibilityPrompt.swift": "macOS needs the Accessibility permission for the brightness keys; Windows needs none",

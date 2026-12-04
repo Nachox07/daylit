@@ -11,7 +11,7 @@ final class ParityTests: XCTestCase {
     static let runners: [String: (String, [String: Any]) throws -> Any] = [
         "update.json": update, "ha-numbers.json": haNumbers, "levels.json": levels, "hold.json": hold,
         "config-load.json": config, "config-edit.json": configEdit, "suggest.json": suggest, "ha-cache.json": haCache, "read-state.json": readState,
-        "write-commit.json": writeCommitCase, "inputs.json": inputs, "dim-below.json": dimBelow, "soft-dim.json": softDim,
+        "write-commit.json": writeCommitCase, "inputs.json": inputs, "color.json": color, "dim-below.json": dimBelow, "soft-dim.json": softDim,
     ]
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -174,6 +174,50 @@ final class ParityTests: XCTestCase {
     }
 
     /// `level`: the new slider level the tick decided (null: none).
+    static func color(_ fn: String, _ i: [String: Any]) throws -> Any {
+        switch fn {
+        case "choice":
+            let c = ColorRule.choice(profile: optStr(i["profile"]), preset: optInt(i["preset"]), darkProfile: optStr(i["darkProfile"]),
+                                     darkPreset: optInt(i["darkPreset"]), byAppearance: bool(i["byAppearance"]), dark: bool(i["dark"]))
+            return ["profile": c.profile.map { $0 as Any } ?? NSNull(), "preset": c.preset.map { $0 as Any } ?? NSNull()] as [String: Any]
+        case "decide":
+            let seen = ColorRule.Seen(period: i["seenPeriod"] is NSNull || i["seenPeriod"] == nil ? nil : bool(i["seenPeriod"]), target: optStr(i["seenTarget"]))
+            return ColorRule.decide(target: optStr(i["target"]), current: optStr(i["current"]), seen: seen, period: bool(i["period"])).rawValue
+        case "timeline":
+            // One display over several passes: a pass is an appearance switch, a wake, a reload or a display change.
+            var display = optStr(i["display"])
+            var seen = ColorRule.Seen()
+            var shown: [Any] = []
+            for step in i["steps"] as? [[String: Any]] ?? [] {
+                if let hand = optStr(step["hand"]) { display = hand }
+                let dark = bool(step["dark"]), byAppearance = bool(i["byAppearance"])
+                let target = ColorRule.choice(profile: optStr(i["profile"]), preset: nil, darkProfile: optStr(i["darkProfile"]), darkPreset: nil,
+                                              byAppearance: byAppearance, dark: dark).profile
+                let period = ColorRule.period(byAppearance: byAppearance, dark: dark)
+                seen = ColorRule.settledAfterEmpty(target: target, seen: seen, period: period)
+                if bool(step["idle"]) { seen = ColorRule.enteredStretch(seen: seen, period: period); shown.append(display ?? NSNull()); continue }
+                switch ColorRule.decide(target: target, current: display, seen: seen, period: period) {
+                case .skip: break
+                case .record: seen = .init(period: period, target: target)
+                case .write: if !bool(step["refuse"]) { display = target; seen = .init(period: period, target: target) }
+                }
+                shown.append(display ?? NSNull())
+            }
+            return shown
+        case "shouldRestore": return ColorRule.shouldRestore(lastWritten: optStr(i["lastWritten"]), current: optStr(i["current"]))
+        case "profileCleared": return ColorRule.profileCleared(profile: optStr(i["profile"]), darkProfile: optStr(i["darkProfile"]), byAppearance: bool(i["byAppearance"]))
+        case "presets": return ColorRule.presets(fromCapabilities: str(i["caps"])).map { $0 as Any } ?? NSNull()
+        case "presetToSend":
+            let listed = isNull(i["listed"]) ? nil : (i["listed"] as? [Any] ?? []).map { int($0) }
+            return ColorRule.presetToSend(optInt(i["value"]), listed: listed).map { $0 as Any } ?? NSNull()
+        case "presetName": return ColorRule.presetName(int(i["v"]))
+        case "isDisplayProfile":
+            let hex = Array(str(i["header"]))
+            let bytes = stride(from: 0, to: hex.count - 1, by: 2).compactMap { UInt8(String(hex[$0...$0 + 1]), radix: 16) }
+            return ColorRule.isDisplayProfile(header: bytes)
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
     static func writeCommitCase(_ fn: String, _ i: [String: Any]) throws -> Any {
         guard fn == "writeCommit" else { throw UnknownFunction(fn: fn) }
         var step = Step(state: holdState(i["state"]), applied: 0)
@@ -206,9 +250,14 @@ final class ParityTests: XCTestCase {
             return saved { try ConfigPatch.setLevels(levels, display: str(i["display"]), suggestedMatch: str(i["suggestedMatch"]), in: original) }
         case "apply":
             let e = i["edit"] as? [String: Any] ?? [:]
-            let monitors = (e["monitors"] as? [[String: Any]] ?? []).map {
-                SettingsEdit.Monitor(name: str($0["name"]), suggestedMatch: str($0["suggestedMatch"]), label: str($0["label"]),
-                                     day: int($0["day"]), blindDown: int($0["blindDown"]), night: int($0["night"]))
+            let monitors = (e["monitors"] as? [[String: Any]] ?? []).map { j -> SettingsEdit.Monitor in
+                var m = SettingsEdit.Monitor(name: str(j["name"]), suggestedMatch: str(j["suggestedMatch"]), label: str(j["label"]),
+                                             day: int(j["day"]), blindDown: int(j["blindDown"]), night: int(j["night"]))
+                m.colorEditable = bool(j["colorEditable"])
+                m.colorProfile = optStr(j["colorProfile"]); m.colorProfileDark = optStr(j["colorProfileDark"])
+                m.colorPreset = optInt(j["colorPreset"]); m.colorPresetDark = optInt(j["colorPresetDark"])
+                m.colorByAppearance = bool(j["colorByAppearance"])
+                return m
             }
             let edit = SettingsEdit(source: str(e["source"]), latitude: optNum(e["latitude"]), longitude: optNum(e["longitude"]), monitors: monitors,
                                     haURL: optStr(e["haURL"]) ?? "", autoSwitch: optStr(e["autoSwitch"]) ?? "", sun: optStr(e["sun"]) ?? "",
