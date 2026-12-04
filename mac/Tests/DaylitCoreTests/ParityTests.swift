@@ -356,10 +356,10 @@ final class ParityTests: XCTestCase {
             case .many: return "many"
             }
         case "decode":
-            return DisplayOff.decode(Data(str(i["text"]).utf8), boot: int(i["boot"])).map { $0.map(out) as Any } ?? NSNull()
+            return DisplayOff.decode(Data(str(i["text"]).utf8)).map { $0.map(out) as Any } ?? NSNull()
         case "roundTrip":
             let list = DisplayOff.List((i["entries"] as? [Any] ?? []).compactMap { ($0 as? [String: Any]).map(entry) })
-            guard let data = DisplayOff.encode(list, boot: int(i["boot"])), let back = DisplayOff.decode(data, boot: int(i["boot"])) else { return NSNull() }
+            guard let data = DisplayOff.encode(list), let back = DisplayOff.decode(data) else { return NSNull() }
             return back.map(out)
         default: throw UnknownFunction(fn: fn)
         }

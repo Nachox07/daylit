@@ -230,10 +230,10 @@ public class ParityTests {
                 return n >= 0 ? n : n == -1 ? "none" : "many";
             }
             case "decode":
-                return DisplayOff.Decode(Str(i["text"]), (long)Num(i["boot"])) is { } l ? new JsonArray(l.Select(Out).ToArray()) : null;
+                return DisplayOff.Decode(Str(i["text"])) is { } l ? new JsonArray(l.Select(Out).ToArray()) : null;
             case "roundTrip": {
                 var list = new DisplayOffList((i["entries"]?.AsArray() ?? new JsonArray()).OfType<JsonObject>().Select(Entry));
-                var back = DisplayOff.Decode(DisplayOff.Encode(list, (long)Num(i["boot"])), (long)Num(i["boot"]));
+                var back = DisplayOff.Decode(DisplayOff.Encode(list));
                 return back is null ? null : new JsonArray(back.Select(Out).ToArray());
             }
             default: throw new UnknownFunction(fn);

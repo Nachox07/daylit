@@ -9,8 +9,8 @@
 // A screen disabled this way stays disabled for the login session, also when Daylit crashes or is killed. So:
 //  - everything Daylit turned off comes back when Daylit quits (menu, SIGTERM, SIGINT, SIGHUP all end in a normal quit);
 //  - the list is kept in display-off.json (Application Support/Daylit), written before the call and cleared when empty,
-//    and the next launch turns those screens back on (a restart of the Mac brings them back by itself: the file then
-//    carries an older boot time and is ignored);
+//    and the next launch turns those screens back on. There is no boot stamp: an entry is cleared only when that same monitor
+//    (by UUID) is seen active, and one whose identity cannot be confirmed is kept, so a stale entry after a restart is harmless;
 //  - when no other screen is left (the others unplugged), everything comes back at once.
 // A screen macOS lists again by itself (unplugged and plugged, woken) is forgotten after a 10 s grace.
 // Rules and the list bookkeeping: DaylitCore/DisplayOff.swift (shared with Windows). Windows has no twin of this file:
@@ -54,6 +54,8 @@ enum SkyLight {
     private static let grace: Double = 10
     private var observer: NSObjectProtocol?
     private var restoring = false
+    /// Screens this process turned off itself (not read from the file): their saved display number was read from a live screen.
+    private var ownTurnedOff: Set<String> = []
     /// Screens an earlier Daylit left off that are not confirmed back yet. Kept apart from screens held off on purpose: they are
     /// retried at every display change (a dock may appear long after launch) until each is seen active.
     private var awaitingRecovery: Set<String> = []
@@ -69,18 +71,15 @@ enum SkyLight {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Daylit/display-off.json")
     }
 
-    /// Seconds since 1970 at which this start of the Mac happened.
-    static var boot: Int {
-        var tv = timeval(); var size = MemoryLayout<timeval>.size
-        return sysctlbyname("kern.boottime", &tv, &size, nil, 0) == 0 ? Int(tv.tv_sec) : 0
-    }
-
     /// Writes the record (removes the file when the list is empty). False when it could not be written.
-    @discardableResult private func persist() -> Bool {
+    @discardableResult private func persist() -> Bool { persist(list) }
+
+    /// Writes this list (the flow hands over the list it means, never the property: see DisplayOffFlow.turnOff).
+    @discardableResult private func persist(_ l: DisplayOff.List) -> Bool {
         do {
-            if list.isEmpty { try? FileManager.default.removeItem(at: Self.url); return true }
+            if l.isEmpty { try? FileManager.default.removeItem(at: Self.url); return true }
             try FileManager.default.createDirectory(at: Self.url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            guard let data = DisplayOff.encode(list, boot: Self.boot) else { return false }
+            guard let data = DisplayOff.encode(l) else { return false }
             try data.write(to: Self.url, options: .atomic)
             return true
         } catch { Log.write("display off: could not write display-off.json: \(error.localizedDescription)"); return false }
@@ -136,22 +135,25 @@ enum SkyLight {
     /// Turns the picture of the screen off. Nil when done, else the reason it was not (also logged). The order of the steps
     /// (record, last check against the list from before, call with the last reading's display number) is DisplayOffFlow.turnOff.
     @discardableResult func turnOff(_ uuid: String) -> String? {
-        let result = DisplayOffFlow.turnOff(uuid, list: &list, blocked: blocked(), read: { self.seen() }, persist: { _ in self.persist() },
-                                            disable: { id in
+        let out = DisplayOffFlow.turnOff(uuid, list: list, blocked: blocked(), read: { self.seen() }, persist: { self.persist($0) },
+                                         disable: { id in
             Log.write("display off: calling \(SkyLight.found?.name ?? "?") to disable display \(id)")
             return SkyLight.set(id, enabled: false)
         })
-        switch result {
+        list = out.list
+        switch out.result {
         case .refused(let why):
             Log.write("display off: not turned off: \(why)")
             return why
         case .uncertain(let name, let err):
+            ownTurnedOff.insert(uuid)
             // It may have been applied: the record stays until the screen is seen active again (screensChanged) or turned on.
             since[uuid] = ProcessInfo.processInfo.systemUptime
             Log.write("display off: \(name): outcome unclear (\(err)); keeping it on the list until it is seen active again")
             watch()
             return "macOS gave an unclear answer (\(err)). If the screen went dark, Turn On brings it back; Daylit keeps track of it."
         case .done(let name):
+            ownTurnedOff.insert(uuid)
             since[uuid] = ProcessInfo.processInfo.systemUptime
             Log.write("display off: \(name) turned off; its USB stays on. Daylit turns it back on when it quits")
             watch()
@@ -170,9 +172,9 @@ enum SkyLight {
     @discardableResult func turnOn(_ uuid: String) -> String? {
         guard ownsLock || ScreenOff.restoringAtQuit, let e = list.entry(uuid) else { return DisplayOffProblem.unknown.text }
         let id: UInt32
-        switch DisplayOffFlow.restoreStep(e, screens: seen(), uuidOf: Self.uuidOf) {
+        switch DisplayOffFlow.restoreStep(e, screens: seen(), trusted: ownTurnedOff.contains(uuid), uuidOf: Self.uuidOf) {
         case .alreadyActive:
-            list.turnedOn(uuid); since[uuid] = nil; persist(); watch()
+            list.turnedOn(uuid); ownTurnedOff.remove(uuid); since[uuid] = nil; persist(); watch()
             Log.write("display off: \(e.name) is already back on")
             return nil
         case .unclear(let why):
@@ -193,7 +195,7 @@ enum SkyLight {
             watch()
             return "\(e.name) was asked to come back but macOS does not show it yet. Daylit keeps trying; unplugging it and plugging it in again also works."
         }
-        list.turnedOn(uuid); since[uuid] = nil; persist()
+        list.turnedOn(uuid); ownTurnedOff.remove(uuid); since[uuid] = nil; persist()
         Log.write("display off: \(e.name) is back on")
         watch()
         return nil
@@ -236,12 +238,12 @@ enum SkyLight {
         ownsLock = InstanceLock.take()
         guard ownsLock else { Log.write("display off: another Daylit holds the lock; this one neither turns screens off nor recovers"); return }
         guard let data = try? Data(contentsOf: Self.url), !data.isEmpty else { return }
-        guard let entries = DisplayOff.decode(data, boot: Self.boot) else {
+        guard let entries = DisplayOff.decode(data) else {
             Log.write("display off: display-off.json is unreadable, ignored")
             try? FileManager.default.removeItem(at: Self.url)
             return
         }
-        if entries.isEmpty { try? FileManager.default.removeItem(at: Self.url); return }   // from before the last restart
+        if entries.isEmpty { try? FileManager.default.removeItem(at: Self.url); return }
         // Every entry is in memory (and in the file) before the first one is restored, so a restore that succeeds can never
         // delete the record of one that has not been tried yet. The observer is on from the start.
         list = DisplayOff.List(entries)

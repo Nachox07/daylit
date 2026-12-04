@@ -16,6 +16,8 @@ import DaylitCore
     static var probing: Set<String> = []       // monitors with a read under way: probes never overlap
     static var applied: [String: Int] = [:]    // what the monitor last reported or took
     static let maxProbes = 3
+    /// Discovery reads, one at a time, behind everything the user does (writes stay on the model's DDC queue).
+    static let probeQ = DispatchQueue(label: "ddc.volume-probe", qos: .utility)
 }
 
 extension Daylit {
@@ -30,7 +32,7 @@ extension Daylit {
             VolumeState.attempts[m.uuid, default: 0] += 1
             VolumeState.probing.insert(m.uuid)
             let uuid = m.uuid, label = m.label
-            ddcQ.async {
+            VolumeState.probeQ.async {   // not the brightness queue: a silent monitor's 10 s timeout must not hold other screens' writes
                 let r = DDC.getVolume(uuid)
                 Task { @MainActor in
                     VolumeState.probing.remove(uuid)

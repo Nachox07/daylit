@@ -436,7 +436,7 @@ off the screen holding the focused window); and on macOS `Daylit --display list 
   on, a layout or resolution change waits for *Keep*, or a screen is mirrored by Daylit.
 - Also refused on macOS for a screen that is part of a mirror set made in System Settings (either end), and when another copy of
   Daylit holds the per-user lock (`daylit.lock` next to the state file): only one process may write the recovery file or answer
-  `--display`. The recovery record must be written before the screen is turned off, or nothing is turned off.
+  `--display`; a second copy of Daylit hands over to the running one and exits. The recovery record must be written before the screen is turned off, or nothing is turned off.
 - **macOS** uses the private SkyLight call `SLSConfigureDisplayEnabled` (`CGSConfigureDisplayEnabled` in CoreGraphics when
   that is missing), looked up at run time inside one display configuration "for the session". It is a private API: if
   the symbol is missing or the call fails Daylit says so (alert, log, or the command's error) and changes nothing.
@@ -449,7 +449,9 @@ off the screen holding the focused window); and on macOS `Daylit --display list 
 - **It always comes back.** Daylit turns everything it turned off back on when it quits (menu, `kill`, logout all end in a
   normal quit). The list is also written to `display-off.json` (macOS: `~/Library/Application Support/Daylit/`; Windows:
   `%LOCALAPPDATA%\Daylit\`) *before* the call and removed when empty, and the next start of Daylit turns those screens back on.
-  A restart of the computer brings every screen back by itself, and the file then carries an older boot time and is ignored.
+  A restart or logout brings every screen back by itself; the file carries no boot stamp, so a leftover entry is harmless: it is
+  cleared only when that same monitor is seen active, and one whose identity cannot be confirmed is simply kept (the menu then
+  offers *Turn On* for it until the monitor shows up or you turn it on).
   When no other screen is left active (the others were unplugged) everything comes back at once. A screen the system lists
   again by itself (cable replugged, woken) is dropped from the list after 10 seconds.
 - A screen is dropped from the list only once macOS shows that very monitor active again (not just because the call returned

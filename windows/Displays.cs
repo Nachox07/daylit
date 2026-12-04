@@ -149,70 +149,91 @@ static class Native {
         }
     }
 
+    /// The active paths and modes are still exactly the snapshot a configuration was built from. A display added (or
+    /// changed) in between would be missing from that configuration and go dark with nothing recorded.
+    static bool Unchanged(PathInfo[] paths, byte[] modes) =>
+        Query(QDC_ONLY_ACTIVE_PATHS) is var (now, nowModes) && now.Length == paths.Length
+        && Enumerable.Range(0, now.Length).All(i => Bytes(now[i]).AsSpan().SequenceEqual(Bytes(paths[i]))) && nowModes.AsSpan().SequenceEqual(modes);
+
     /// Takes the one active display with this device path out of the desktop. `ready` gets what is needed to bring it
-    /// back and must have stored it (true) before anything changes; false stops here. Null when there is no single
-    /// active path to that monitor; else whether the change was tried and SetDisplayConfig's answer (0: Windows took
-    /// it). The other displays keep their paths and modes as they are.
-    internal static (bool Tried, int Result)? Detach(string key, Func<SavedPath, bool> ready) {
-        if (Query(QDC_ONLY_ACTIVE_PATHS) is not var (paths, modes)) return null;
-        var hits = Enumerable.Range(0, paths.Length).Where(i => PathOf(paths[i].Tgt.Adapter, paths[i].Tgt.Id) == key).ToList();
-        if (hits.Count != 1) return null;
-        var p = paths[hits[0]];
-        if (paths.Count(x => Same(x.Src.Adapter, p.Src.Adapter) && x.Src.Id == p.Src.Id) != 1) return null;   // its source shows on another display too
-        var saved = new SavedPath(key, Convert.ToBase64String(Bytes(p)), ModeAt(modes, p.Src.ModeIdx) is { } s ? Convert.ToBase64String(s) : null,
-                                  ModeAt(modes, p.Tgt.ModeIdx) is { } t ? Convert.ToBase64String(t) : null);
-        if (!ready(saved)) return (false, 0);
-        // The other paths, with only the modes they use, renumbered.
-        var keep = paths.Where((_, i) => i != hits[0]).ToArray();
-        var outModes = new List<byte>(); var moved = new Dictionary<uint, uint>();
-        uint Keep(uint idx) {
-            if (ModeAt(modes, idx) is not { } m) return MODE_IDX_INVALID;
-            if (!moved.TryGetValue(idx, out var at)) { at = (uint)(outModes.Count / ModeSize); outModes.AddRange(m); moved[idx] = at; }
-            return at;
+    /// back and must have stored it (true) before anything changes; false stops here. Null, with `why`, when nothing was
+    /// tried: no single active path to that monitor, it is the main display (its source sits at 0,0), or the displays
+    /// changed between the snapshot and the apply twice in a row. Else whether it was tried and SetDisplayConfig's
+    /// answer (0: Windows took it). The other displays keep their paths and modes as they are.
+    internal static (bool Tried, int Result)? Detach(string key, Func<SavedPath, bool> ready, out string? why) {
+        why = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (Query(QDC_ONLY_ACTIVE_PATHS) is not var (paths, modes)) { why = "Windows did not list the displays"; return null; }
+            var hits = Enumerable.Range(0, paths.Length).Where(i => PathOf(paths[i].Tgt.Adapter, paths[i].Tgt.Id) == key).ToList();
+            if (hits.Count != 1) { why = "it is not one single active display"; return null; }
+            var p = paths[hits[0]];
+            if (paths.Count(x => Same(x.Src.Adapter, p.Src.Adapter) && x.Src.Id == p.Src.Id) != 1) { why = "it shows the same picture as another display"; return null; }
+            if (ModeAt(modes, p.Src.ModeIdx) is { } sm && SourcePlace(sm) is { X: 0, Y: 0 }) { why = "it is the main display"; return null; }
+            var saved = new SavedPath(key, Convert.ToBase64String(Bytes(p)), ModeAt(modes, p.Src.ModeIdx) is { } s ? Convert.ToBase64String(s) : null,
+                                      ModeAt(modes, p.Tgt.ModeIdx) is { } t ? Convert.ToBase64String(t) : null);
+            if (!ready(saved)) return (false, 0);
+            // The other paths, with only the modes they use, renumbered.
+            var keep = paths.Where((_, i) => i != hits[0]).ToArray();
+            var outModes = new List<byte>(); var moved = new Dictionary<uint, uint>();
+            uint Keep(uint idx) {
+                if (ModeAt(modes, idx) is not { } m) return MODE_IDX_INVALID;
+                if (!moved.TryGetValue(idx, out var at)) { at = (uint)(outModes.Count / ModeSize); outModes.AddRange(m); moved[idx] = at; }
+                return at;
+            }
+            for (int i = 0; i < keep.Length; i++) { keep[i].Src.ModeIdx = Keep(keep[i].Src.ModeIdx); keep[i].Tgt.ModeIdx = Keep(keep[i].Tgt.ModeIdx); }
+            var arr = outModes.ToArray();
+            if (!Unchanged(paths, modes)) continue;   // built from a snapshot that is out of date: build it again once
+            return (true, SetDisplayConfig((uint)keep.Length, keep, (uint)(arr.Length / ModeSize), arr, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES));
         }
-        for (int i = 0; i < keep.Length; i++) { keep[i].Src.ModeIdx = Keep(keep[i].Src.ModeIdx); keep[i].Tgt.ModeIdx = Keep(keep[i].Tgt.ModeIdx); }
-        var arr = outModes.ToArray();
-        return (true, SetDisplayConfig((uint)keep.Length, keep, (uint)(arr.Length / ModeSize), arr, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES));
+        why = "the displays kept changing";
+        return null;
     }
 
     /// Puts a display taken out by Detach back, on the monitor with that device path only: the inactive path Windows
-    /// offers to that monitor (on a source no active display uses, the saved one first), with its saved modes; if
-    /// Windows does not take those, with the layout Windows keeps for that set of displays. Null when the payload is
-    /// not for this monitor or cannot be read, or the monitor is not connected; else SetDisplayConfig's answer.
-    internal static int? Attach(string key, SavedPath s) {
-        if (s.Key != key || SavedPath.Decode(s.Path, Marshal.SizeOf<PathInfo>()) is not { } pathBytes) return null;
+    /// offers to that monitor (on a source no active display uses, the saved one first), with its saved modes; else
+    /// with Windows choosing its mode; else with the layout Windows keeps for that set of displays. Every try is
+    /// applied only while the active displays are still the snapshot it was built from (rebuilt once). Null, with
+    /// `why`, when nothing was tried; else SetDisplayConfig's last answer (0 also when it is active already).
+    internal static int? Attach(string key, SavedPath s, out string? why) {
+        why = null;
+        if (s.Key != key || SavedPath.Decode(s.Path, Marshal.SizeOf<PathInfo>()) is not { } pathBytes) { why = "what was saved for it is not for this monitor"; return null; }
         var old = MemoryMarshal.Read<PathInfo>(pathBytes);
-        if (Query(QDC_ONLY_ACTIVE_PATHS) is not var (active, modes)) return null;
-        if (active.Any(a => PathOf(a.Tgt.Adapter, a.Tgt.Id) == key)) return 0;   // already back
-        if (Query(QDC_ALL_PATHS) is not var (all, _)) return null;
-        bool Used(PathInfo c) => active.Any(a => Same(a.Src.Adapter, c.Src.Adapter) && a.Src.Id == c.Src.Id);
-        var free = all.Where(c => (c.Flags & PATH_ACTIVE) == 0 && c.Tgt.Available != 0 && !Used(c) && PathOf(c.Tgt.Adapter, c.Tgt.Id) == key).ToList();
-        if (free.Count == 0) return null;
-        var path = free.FirstOrDefault(c => Same(c.Src.Adapter, old.Src.Adapter) && c.Src.Id == old.Src.Id, free[0]);
-        path.Flags |= PATH_ACTIVE;
-        path.Tgt.Rot = old.Tgt.Rot; path.Tgt.Scale = old.Tgt.Scale; path.Tgt.Refresh = old.Tgt.Refresh; path.Tgt.ScanLine = old.Tgt.ScanLine;
-        int r = -1;
-        if (SavedPath.Decode(s.Source, ModeSize) is { } src && SavedPath.Decode(s.Target, ModeSize) is { } tgt) {
-            uint n = (uint)(modes.Length / ModeSize);
-            var m = modes.Concat(Retarget(src, path.Src.Id, path.Src.Adapter)).Concat(Retarget(tgt, path.Tgt.Id, path.Tgt.Adapter)).ToArray();
-            var exact = path; exact.Src.ModeIdx = n; exact.Tgt.ModeIdx = n + 1;
-            PathInfo[] ps = [.. active, exact];
-            r = SetDisplayConfig((uint)ps.Length, ps, (uint)(m.Length / ModeSize), m, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (Query(QDC_ONLY_ACTIVE_PATHS) is not var (active, modes)) { why = "Windows did not list the displays"; return null; }
+            if (active.Any(a => PathOf(a.Tgt.Adapter, a.Tgt.Id) == key)) return 0;   // already back
+            if (Query(QDC_ALL_PATHS) is not var (all, _)) { why = "Windows did not list the displays"; return null; }
+            bool Used(PathInfo c) => active.Any(a => Same(a.Src.Adapter, c.Src.Adapter) && a.Src.Id == c.Src.Id);
+            var free = all.Where(c => (c.Flags & PATH_ACTIVE) == 0 && c.Tgt.Available != 0 && !Used(c) && PathOf(c.Tgt.Adapter, c.Tgt.Id) == key).ToList();
+            if (free.Count == 0) { why = "it is not connected"; return null; }
+            var path = free.FirstOrDefault(c => Same(c.Src.Adapter, old.Src.Adapter) && c.Src.Id == old.Src.Id, free[0]);
+            path.Flags |= PATH_ACTIVE;
+            path.Tgt.Rot = old.Tgt.Rot; path.Tgt.Scale = old.Tgt.Scale; path.Tgt.Refresh = old.Tgt.Refresh; path.Tgt.ScanLine = old.Tgt.ScanLine;
+            if (!Unchanged(active, modes)) continue;   // a display came or went while this was built: build it again once
+            int r = -1;
+            if (SavedPath.Decode(s.Source, ModeSize) is { } src && SavedPath.Decode(s.Target, ModeSize) is { } tgt) {
+                uint n = (uint)(modes.Length / ModeSize);
+                var m = modes.Concat(Retarget(src, path.Src.Id, path.Src.Adapter)).Concat(Retarget(tgt, path.Tgt.Id, path.Tgt.Adapter)).ToArray();
+                var exact = path; exact.Src.ModeIdx = n; exact.Tgt.ModeIdx = n + 1;
+                PathInfo[] ps = [.. active, exact];
+                r = SetDisplayConfig((uint)ps.Length, ps, (uint)(m.Length / ModeSize), m, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+            }
+            if (r != 0 && Unchanged(active, modes)) {
+                // The saved modes no longer fit (another display moved, a mode went away): the other displays keep their
+                // paths and modes, and Windows picks the returning display's mode and place.
+                PathInfo[] ps = [.. active, path];
+                ps[^1].Src.ModeIdx = MODE_IDX_INVALID; ps[^1].Tgt.ModeIdx = MODE_IDX_INVALID;
+                r = SetDisplayConfig((uint)ps.Length, ps, (uint)(modes.Length / ModeSize), modes, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+            }
+            if (r != 0 && Unchanged(active, modes)) {
+                // Last: Windows lays the displays out as it keeps them for this set, which Daylit never wrote to (this
+                // fails when that set of displays was never saved).
+                var topo = active.Append(path).Select(x => { x.Src.ModeIdx = MODE_IDX_INVALID; x.Tgt.ModeIdx = MODE_IDX_INVALID; return x; }).ToArray();
+                r = SetDisplayConfig((uint)topo.Length, topo, 0, null, SDC_APPLY | SDC_TOPOLOGY_SUPPLIED | SDC_ALLOW_PATH_ORDER_CHANGES);
+            }
+            return r;
         }
-        if (r != 0) {
-            // The saved modes no longer fit (another display moved, a mode went away): the other displays keep their
-            // paths and modes, and Windows picks the returning display's mode and place.
-            PathInfo[] ps = [.. active, path];
-            ps[^1].Src.ModeIdx = MODE_IDX_INVALID; ps[^1].Tgt.ModeIdx = MODE_IDX_INVALID;
-            r = SetDisplayConfig((uint)ps.Length, ps, (uint)(modes.Length / ModeSize), modes, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
-        }
-        if (r != 0) {
-            // Last: Windows lays the displays out as it keeps them for this set, which Daylit never wrote to (this fails
-            // when that set of displays was never saved).
-            var topo = active.Append(path).Select(x => { x.Src.ModeIdx = MODE_IDX_INVALID; x.Tgt.ModeIdx = MODE_IDX_INVALID; return x; }).ToArray();
-            r = SetDisplayConfig((uint)topo.Length, topo, 0, null, SDC_APPLY | SDC_TOPOLOGY_SUPPLIED | SDC_ALLOW_PATH_ORDER_CHANGES);
-        }
-        return r;
+        why = "the displays kept changing";
+        return null;
     }
 }
 
@@ -848,28 +869,34 @@ static class ScreenOff {
     // `op` is held for a whole change (seconds); `gate` only for a quick look at the list, so the UI thread never waits
     // behind a change that is broadcasting to its windows.
     static readonly object op = new(), gate = new();
-    static bool changing;   // a change is under way: Reconcile waits for the next enumeration
     static readonly DisplayOffList list = new();
     static readonly string File_ = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Daylit", "display-off.json");
-    static int version;
-    // Not every entry is a screen known to be off. `recovering`: left by a run that did not exit cleanly, tried again
-    // on every display change and on a short timer until each is back. `pendingDetach`: Windows took the change but
-    // the display had not gone yet; it stays off on the list until it is seen gone or settles as active. `sightings`:
-    // per entry, when it was recorded and how many enumerations in a row saw it active (Reconcile).
-    static readonly HashSet<string> recovering = [], pendingDetach = [];
-    static readonly Dictionary<string, (DateTime At, int Online)> sightings = [];
-    static readonly TimeSpan Settle = TimeSpan.FromSeconds(10), DetachSettle = TimeSpan.FromSeconds(30);
-    /// Something on the list is not settled yet: worth enumerating again soon (the controller's short timer).
-    public static bool NeedsWatching { get { lock (gate) return recovering.Count > 0 || pendingDetach.Count > 0 || sightings.Values.Any(x => x.Online > 0); } }
-    public static bool HasRecovering { get { lock (gate) return recovering.Count > 0; } }
-    /// The entry is gone from the list: nothing else about it is kept. The caller holds `gate`.
-    static void Forget(string key) { list.TurnedOn(key); recovering.Remove(key); pendingDetach.Remove(key); sightings.Remove(key); version++; }
 
-    /// The screens Daylit holds off now, in the order they were turned off.
+    // One rule clears an entry: its monitor (by device path) is seen active in two enumerations in a row, both taken at
+    // least 10 s after the last change Daylit made to it. Nothing else does: not a restore that Windows accepted, not
+    // one sighting right after a change (a detach can still be completing), not the boot (a stale entry after a
+    // restart is harmless: the monitor is seen active and the entry clears). Per entry, in memory only:
+    //  - On: Daylit wants it back (Turn on, quit, a crashed run's file, no other screen left); while it is not seen
+    //    active it is attached again, at most every 10 s. Off: held off on purpose.
+    //  - Changed: the last detach or attach Daylit made; Shown: the last enumeration since then saw it active;
+    //    Streak: settled enumerations in a row that saw it active.
+    sealed class Track { public bool On; public DateTime Changed; public bool Shown; public int Streak; public string? LastWhy; }
+    static readonly Dictionary<string, Track> track = [];
+    static readonly TimeSpan Settle = TimeSpan.FromSeconds(10);
+    static Track TrackOf(string key) => track.TryGetValue(key, out var t) ? t : track[key] = new Track { Changed = DateTime.UtcNow };
+
+    /// Every entry, also one that is back but not settled yet.
     public static List<DisplayOffEntry> Entries { get { lock (gate) return list.Entries.ToList(); } }
+    /// The entries whose screen is not seen active: what the menus offer to turn on, what counts as off for the rules.
+    public static List<DisplayOffEntry> Off { get { lock (gate) return list.Entries.Where(e => !TrackOf(e.Key).Shown).ToList(); } }
+    public static bool AnyOff { get { lock (gate) return list.Entries.Any(e => !TrackOf(e.Key).Shown); } }
     public static bool IsEmpty { get { lock (gate) return list.IsEmpty; } }
-    /// Bumped by every change: an enumeration taken before one says nothing about what is off now.
-    public static int Version { get { lock (gate) return version; } }
+    /// Some screen Daylit wants back does not show yet (RetryWanted has work).
+    public static bool AnyWanted { get { lock (gate) return list.Entries.Any(e => TrackOf(e.Key) is { On: true, Shown: false }); } }
+    /// Something on the list is not settled yet: worth enumerating again soon (the controller's short timer).
+    public static bool NeedsWatching {
+        get { lock (gate) return list.Entries.Select(e => TrackOf(e.Key)).Any(t => t.On || t.Streak > 0 || DateTime.UtcNow - t.Changed < 3 * Settle); }
+    }
 
     /// The screens that show a desktop: attached and not a duplicate (two displays on one source cannot be taken out
     /// alone, so neither counts). The ones Daylit turned off are not attached, so they are not here.
@@ -889,177 +916,132 @@ static class ScreenOff {
         try { return System.Text.Json.JsonSerializer.Deserialize<Native.SavedPath>(restore); } catch { return null; }
     }
 
-    /// Takes the display with this device path out of the desktop. Null when it is off, else why not (for the log and
-    /// the caller). Refuses whatever DisplayOff.Problem refuses, and anything when the state file cannot be written
+    /// Takes the display with this device path out of the desktop. Null when Windows took it, else why not (for the log
+    /// and the caller). Refuses whatever DisplayOff.Problem refuses, and anything when the state file cannot be written
     /// first; a call Windows does not take changes nothing here.
     public static string? TurnOff(string key, string name) {
         lock (op) {
-            lock (gate) changing = true;
-            try { return TurnOffNow(key, name); } finally { lock (gate) changing = false; }
+            var all = Native.ActiveDisplays();
+            var d = all.FirstOrDefault(x => x.Key == key);
+            List<DisplayOffEntry> before; List<string> off;
+            lock (gate) { before = list.Entries.ToList(); off = list.Entries.Where(e => !TrackOf(e.Key).Shown).Select(e => e.Key).ToList(); }
+            if (DisplayOff.Problem(key, d?.Internal ?? true, d?.Primary ?? false, Active(all), off) is { } problem) {
+                Log.Write($"display off: {name} not turned off: {DisplayOff.Text(problem)}");
+                return DisplayOff.Text(problem);
+            }
+            DisplayOffEntry? entry = null; bool stored = false;
+            var r = Native.Detach(key, saved => {
+                entry = new DisplayOffEntry(key, name, System.Text.Json.JsonSerializer.Serialize(saved));
+                // In the file before the change: a crash right after it must still bring the screen back at the next start.
+                var next = new DisplayOffList(before); next.TurnedOff(entry);
+                lock (gate) stored = Persist(next);
+                var at = saved.Place() is { } p ? $", {p.W}x{p.H} at {p.X},{p.Y}" : "";
+                if (stored) Log.Write($"display off: taking {name} ({d!.Gdi}{at}) out of the desktop");
+                return stored;
+            }, out var why);
+            if (r is not var (tried, result)) {
+                if (stored) lock (gate) Persist(list);   // written for a change that was not made
+                Log.Write($"display off: {name} not turned off: {why}; nothing changed");
+                return why == "it is the main display" ? DisplayOff.Text(DisplayOffProblem.IsMain) : "Windows did not turn that screen off.";
+            }
+            if (!tried) {
+                Log.Write($"display off: {name} not turned off: the state file could not be written, so it might not come back after a crash");
+                return "Daylit could not save what it needs to turn that screen back on.";
+            }
+            if (result != 0) {
+                lock (gate) Persist(list);
+                Log.Write($"display off: Windows did not take {name} out ({result}); nothing changed");
+                return "Windows did not turn that screen off.";
+            }
+            lock (gate) { list.TurnedOff(entry!); track[key] = new Track { On = false, Changed = DateTime.UtcNow }; Persist(list); }
+            Log.Write(Gone(key) ? $"display off: {name} is off, its USB stays on" : $"display off: Windows took {name} out; it still shows for now and stays on the list");
+            return null;
         }
-    }
-    static string? TurnOffNow(string key, string name) {
-        var all = Native.ActiveDisplays();
-        var d = all.FirstOrDefault(x => x.Key == key);
-        List<DisplayOffEntry> before; lock (gate) before = list.Entries.ToList();
-        if (DisplayOff.Problem(key, d?.Internal ?? true, d?.Primary ?? false, Active(all), before.Select(e => e.Key).ToList()) is { } problem) {
-            Log.Write($"display off: {name} not turned off: {DisplayOff.Text(problem)}");
-            return DisplayOff.Text(problem);
-        }
-        DisplayOffEntry? entry = null;
-        var r = Native.Detach(key, saved => {
-            entry = new DisplayOffEntry(key, name, System.Text.Json.JsonSerializer.Serialize(saved));
-            // In the file before the change: a crash right after it must still bring the screen back at the next start.
-            var next = new DisplayOffList(before); next.TurnedOff(entry);
-            bool stored; lock (gate) stored = Persist(next);
-            var at = saved.Place() is { } p ? $", {p.W}x{p.H} at {p.X},{p.Y}" : "";
-            if (stored) Log.Write($"display off: taking {name} ({d!.Gdi}{at}) out of the desktop");
-            return stored;
-        });
-        if (r is not var (tried, result)) {
-            Log.Write($"display off: {name} is not one single active display any more; nothing changed");
-            return DisplayOff.Text(DisplayOffProblem.Unknown);
-        }
-        if (!tried) {
-            Log.Write($"display off: {name} not turned off: the state file could not be written, so it might not come back after a crash");
-            return "Daylit could not save what it needs to turn that screen back on.";
-        }
-        if (result != 0) {
-            lock (gate) Persist(list);
-            Log.Write($"display off: Windows did not take {name} out ({result}); nothing changed");
-            return "Windows did not turn that screen off.";
-        }
-        // Windows took it. Recorded even if the display still shows for a moment: an uncertain outcome is never
-        // forgotten. It stays a pending detach until an enumeration sees it gone, or it settles as active (Reconcile).
-        lock (gate) { list.TurnedOff(entry!); recovering.Remove(key); pendingDetach.Add(key); sightings[key] = (DateTime.UtcNow, 0); version++; Persist(list); }
-        if (Gone(key, true)) { lock (gate) pendingDetach.Remove(key); Log.Write($"display off: {name} is off, its USB stays on"); }
-        else Log.Write($"display off: Windows took {name} out but it still shows; kept as off until it is seen gone or stays on for {DetachSettle.TotalSeconds:0} s");
-        return null;
     }
 
-    /// True once the display with this key is (`gone`) or is not (`!gone`) among the active ones; Windows may take a
-    /// moment after the call returns.
-    static bool Gone(string key, bool gone) {
+    /// For the log only: the display has left the active ones within 3 s. Nothing is cleared or recorded from this.
+    static bool Gone(string key) {
         for (int i = 0; i < 12; i++) {
             if (i > 0) Thread.Sleep(250);
-            if (Native.ActiveDisplays().Any(x => x.Key == key) != gone) return true;
+            if (!Native.ActiveDisplays().Any(x => x.Key == key)) return true;
         }
         return false;
     }
 
-    /// Puts one screen back where it was. True when it shows a desktop again.
-    public static bool TurnOn(string key) { lock (op) return Restore([key], "asked") == 0; }
+    /// Brings one screen back (an explicit Turn on, also while a detach may still be completing). True when Windows
+    /// took the attach; the entry is cleared later, once the monitor is seen active in settled enumerations.
+    public static bool TurnOn(string key) { lock (op) return Attach(key, "asked", force: true); }
 
-    /// Puts every screen Daylit holds off back. Returns how many are still off. Waits at most 10 s for a change under
-    /// way (at exit this runs on the UI thread, which that change may be broadcasting to).
+    /// Every screen on the list is wanted back and attached now. Waits at most 10 s for a change under way (at exit
+    /// this runs on the UI thread, which that change may be broadcasting to). Returns how many Windows did not take.
     public static int RestoreAll(string why) {
         List<string> keys; lock (gate) keys = list.Keys;
         if (keys.Count == 0) return 0;
         if (!Monitor.TryEnter(op, TimeSpan.FromSeconds(10))) { Log.Write($"display off: another change is still under way; nothing brought back ({why})"); return keys.Count; }
-        try { lock (gate) keys = list.Keys; return Restore(keys, why); } finally { Monitor.Exit(op); }
+        try { return keys.Count(k => !Attach(k, why, force: true)); } finally { Monitor.Exit(op); }
     }
 
-    /// Each screen goes back on its own monitor (Native.Attach finds it by device path). An entry is cleared only once
-    /// that monitor is seen active again; one that cannot be found, that Windows refuses, or that has not shown up yet
-    /// stays on the list (and in the file) for the next try or the next display change.
-    static int Restore(List<string> keys, string why, bool quietMissing = false) {
-        lock (gate) changing = true;
-        try {
-            foreach (var key in keys) {
-                DisplayOffEntry? found; lock (gate) found = list.Entry(key);
-                if (found is not { } e) continue;
-                if (Parse(e.Restore) is not { } saved) {
-                    Log.Write($"display off: what Daylit saved for {e.Name} cannot be read; it stays off until Windows brings it back");
-                    continue;
-                }
-                var r = Native.Attach(key, saved);
-                if (r == null) {
-                    if (!quietMissing) Log.Write($"display off: {e.Name} is not connected (or its saved state is not for it); it stays on the list");
-                    continue;
-                }
-                if (r != 0) { Log.Write($"display off: Windows did not bring {e.Name} back ({r}); it stays on the list"); continue; }
-                if (Gone(key, false)) {
-                    lock (gate) Forget(key);
-                    var now = Native.PlaceOf(key);
-                    Log.Write($"display off: {e.Name} is on again ({why})" + (now is { } n ? $", {n.W}x{n.H} at {n.X},{n.Y}" : "")
-                              + (now != null && saved.Place() is { } was && was != now ? $" (it was {was.W}x{was.H} at {was.X},{was.Y}; Windows placed it differently)" : ""));
-                }
-                else Log.Write($"display off: Windows took {e.Name} back but it does not show yet ({why}); it stays on the list until it does");
-            }
-            lock (gate) { Persist(list); return keys.Count(list.Contains); }
-        } finally { lock (gate) changing = false; }
+    /// Screens Daylit wants back that are not seen active are attached again, at most every 10 s each: a monitor that
+    /// shows up late (a dock after start), or a detach that completed after a Turn on. Called after every enumeration.
+    public static void RetryWanted() {
+        List<string> keys;
+        lock (gate) keys = list.Entries.Where(e => TrackOf(e.Key) is { On: true, Shown: false } t && DateTime.UtcNow - t.Changed >= Settle).Select(e => e.Key).ToList();
+        if (keys.Count == 0) return;
+        lock (op) foreach (var k in keys) Attach(k, "again", force: false);
     }
 
-    /// Screens that are online again were brought back by Windows (plugged again, a new sign-in) or came up late after
-    /// a restore: no longer held off. Only with an enumeration taken at `seen` (Version): one from before a change
-    /// says nothing about it.
-    /// One sighting never clears an entry: it must be active in two enumerations in a row, recorded at least 10 s
-    /// earlier (30 s for a pending detach, which may still complete). A pending detach seen gone is off for sure.
-    public static List<DisplayOffEntry> Reconcile(IReadOnlyCollection<string> online, int seen) {
+    /// Marks the entry wanted on and attaches it on its own monitor (Native.Attach finds it by device path). The caller
+    /// holds `op`. A failure is logged when its reason changes, so a retry every 10 s does not fill the log.
+    static bool Attach(string key, string why, bool force) {
+        DisplayOffEntry? e; Track t;
+        lock (gate) { e = list.Entry(key); if (e == null) return true; t = TrackOf(key); t.On = true; }
+        string? problem; int? r;
+        if (Parse(e.Restore) is not { } saved) { problem = "what Daylit saved for it cannot be read"; r = null; }
+        else { r = Native.Attach(key, saved, out problem); if (r is int code && code != 0) problem = $"Windows refused ({code})"; }
+        lock (gate) { t.Changed = DateTime.UtcNow; t.Shown = false; t.Streak = 0; }
+        if (r == 0) {
+            t.LastWhy = null;
+            var now = Native.PlaceOf(key);
+            Log.Write($"display off: bringing {e.Name} back ({why})" + (now is { } n ? $", {n.W}x{n.H} at {n.X},{n.Y}" : ""));
+            return true;
+        }
+        if (force || problem != t.LastWhy) Log.Write($"display off: {e.Name} not back ({why}): {problem}; it stays on the list");
+        t.LastWhy = problem;
+        return false;
+    }
+
+    /// After an enumeration taken at `seenAt`: notes which entries show, and clears the ones that have settled as
+    /// active (the rule above). An enumeration from before an entry's last change says nothing about it.
+    public static List<DisplayOffEntry> Observe(IReadOnlyCollection<string> online, DateTime seenAt) {
         lock (gate) {
-            if (seen != version || changing || list.IsEmpty) return [];
-            var now = DateTime.UtcNow;
-            var settled = new List<string>();
+            var back = new List<DisplayOffEntry>();
             foreach (var e in list.Entries) {
-                var (at, count) = sightings.GetValueOrDefault(e.Key, (now, 0));
-                bool on = online.Contains(e.Key);
-                count = on ? count + 1 : 0;
-                if (!on && pendingDetach.Remove(e.Key)) Log.Write($"display off: {e.Name} is off now, its USB stays on");
-                sightings[e.Key] = (at, count);
-                if (count >= 2 && now - at >= (pendingDetach.Contains(e.Key) ? DetachSettle : Settle)) settled.Add(e.Key);
+                var t = TrackOf(e.Key);
+                if (seenAt < t.Changed) continue;
+                t.Shown = online.Contains(e.Key);
+                t.Streak = !t.Shown ? 0 : seenAt - t.Changed >= Settle ? t.Streak + 1 : t.Streak;
+                if (t.Streak >= 2) back.Add(e);
             }
-            var back = list.Entries.Where(e => settled.Contains(e.Key)).ToList();
-            foreach (var e in back) { Forget(e.Key); Log.Write($"display off: {e.Name} is on again"); }
+            foreach (var e in back) { list.TurnedOn(e.Key); track.Remove(e.Key); Log.Write($"display off: {e.Name} is on again"); }
             if (back.Count > 0) Persist(list);
             return back;
         }
     }
 
-    /// Entries a crashed run left: tried again (on every display change and by the controller's timer) until each is
-    /// back. One whose monitor is not connected yet is tried again quietly.
-    public static void RetryRecovery() {
-        List<string> keys; lock (gate) keys = recovering.Where(list.Contains).ToList();
-        if (keys.Count == 0) return;
-        lock (op) Restore(keys, "after an unclean exit", quietMissing: true);
-    }
-
-    /// At start: the screens a Daylit that did not exit cleanly left off come back. The file is only good for this
-    /// start of the computer (a restart brought them back already).
+    /// At start: the screens a Daylit that did not exit cleanly (or that quit before they had settled) left on the list
+    /// are wanted back. One already active is attached as a no-op and clears once seen; one whose monitor is not here yet
+    /// is tried again after every enumeration until it shows.
     public static void RecoverAfterCrash() {
         string text;
         try { if (!File.Exists(File_)) return; text = File.ReadAllText(File_); } catch (Exception e) { Log.Write("display off: " + e.Message); return; }
-        long boot = Boot();
-        // Only the fallback (time now minus the time since start) can come out a second apart for the same start.
-        if (!bootExact) try {
-            long saved = System.Text.Json.JsonDocument.Parse(text).RootElement.GetProperty("boot").GetInt64();
-            if (Math.Abs(saved - boot) <= 5) boot = saved;
-        } catch { }
-        var entries = DisplayOff.Decode(text, boot);
+        var entries = DisplayOff.Decode(text);
         if (entries == null) { Log.Write("display off: the state file cannot be read; removed"); Delete(); return; }
         if (entries.Count == 0) { Delete(); return; }
-        lock (gate) {
-            foreach (var e in entries) { list.TurnedOff(e); recovering.Add(e.Key); sightings[e.Key] = (DateTime.UtcNow, 0); }
-            version++;
-        }
-        int left = RestoreAll("after an unclean exit");   // one already back is found active and cleared here
-        Log.Write($"display off: {entries.Count} screen(s) were left off by the last run; {left} still off"
-                  + (left > 0 ? ", tried again on every display change until each is back" : ""));
+        lock (gate) foreach (var e in entries) { list.TurnedOff(e); track[e.Key] = new Track { On = true, Changed = DateTime.MinValue }; }
+        int left = RestoreAll("left on the list by the last run");
+        Log.Write($"display off: {entries.Count} screen(s) on the list from the last run; {left} not back yet"
+                  + (left > 0 ? ", tried again after every display change until each shows" : ""));
     }
-
-    /// Which start of the computer this is, in Unix seconds: the creation time of the System process (PID 4), which
-    /// Windows records once at boot and does not move when the clock is changed later, so every launch in the same
-    /// boot gets the same number (DisplayOff.Decode compares it exactly). If that cannot be read: the time now minus
-    /// the time since start (GetTickCount64 counts sleep too), which a clock change can move.
-    static long Boot() {
-        if (bootId is long b) return b;
-        try {
-            bootId = new DateTimeOffset(System.Diagnostics.Process.GetProcessById(4).StartTime.ToUniversalTime()).ToUnixTimeSeconds();
-            bootExact = true;
-            return bootId.Value;
-        } catch { return DateTimeOffset.UtcNow.ToUnixTimeSeconds() - Environment.TickCount64 / 1000; }
-    }
-    static long? bootId;
-    static bool bootExact;
 
     /// Written whole to a new file and moved over the old one, so a crash never leaves half a file; none when empty.
     /// False when it could not be written (or removed).
@@ -1068,7 +1050,7 @@ static class ScreenOff {
             if (l.IsEmpty) { if (File.Exists(File_)) File.Delete(File_); return true; }
             Directory.CreateDirectory(Path.GetDirectoryName(File_)!);
             var tmp = File_ + ".tmp";
-            File.WriteAllText(tmp, DisplayOff.Encode(l, Boot()));
+            File.WriteAllText(tmp, DisplayOff.Encode(l));
             File.Move(tmp, File_, true);
             return true;
         } catch (Exception e) { Log.Write("display off: could not save the state file: " + e.Message); return false; }

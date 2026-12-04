@@ -83,22 +83,20 @@ static class DisplayOff {
 
     // The state file.
     sealed class FileModel {
-        [JsonPropertyName("boot")] public long Boot { get; set; }
         [JsonPropertyName("off")] public List<DisplayOffEntry?>? Off { get; set; }
     }
 
-    /// The file for these entries. `boot` is the time the computer started (seconds): a restart brings every screen back
-    /// by itself, so a file from an earlier start is worth nothing.
-    public static string Encode(DisplayOffList list, long boot) =>
-        JsonSerializer.Serialize(new FileModel { Boot = boot, Off = list.Entries.Cast<DisplayOffEntry?>().ToList() }, new JsonSerializerOptions { WriteIndented = true });
+    /// The file for these entries. There is no boot or session stamp on purpose: after a restart or logout the system brings the
+    /// screens back itself, and an entry is cleared only when that same monitor (by device path) is seen active, so a stale entry
+    /// is harmless and one whose identity cannot be resolved is simply kept.
+    public static string Encode(DisplayOffList list) =>
+        JsonSerializer.Serialize(new FileModel { Off = list.Entries.Cast<DisplayOffEntry?>().ToList() }, new JsonSerializerOptions { WriteIndented = true });
 
-    /// The screens to bring back at launch: null when the file cannot be read, empty when it is from an earlier start
-    /// of the computer. A bad or repeated entry is dropped and the list is cut to `MaxEntries`.
-    public static List<DisplayOffEntry>? Decode(string text, long boot) {
+    /// The screens recorded: null when the file cannot be read. A bad or repeated entry is dropped and the list is cut to `MaxEntries`.
+    public static List<DisplayOffEntry>? Decode(string text) {
         FileModel? f;
         try { f = JsonSerializer.Deserialize<FileModel>(text); } catch (JsonException) { return null; }
         if (f?.Off is null) return null;
-        if (f.Boot != boot) return [];
         var seen = new HashSet<string>();
         return f.Off.Where(e => e is { Key.Length: > 0, Restore.Length: > 0 } && seen.Add(e.Key)).Select(e => e!).Take(MaxEntries).ToList();
     }

@@ -233,6 +233,12 @@ struct VisualEffect: View {
             DistributedNotificationCenter.default().postNotificationName(AppDelegate.showNote, object: nil, userInfo: nil, deliverImmediately: true)
             exit(0)
         }
+        // One Daylit per user, also for an executable started outside the app bundle (which the bundle-identifier check above
+        // cannot see): the loser hands over to the owner and exits, so it never changes the screens beside it.
+        if !DemoController.enabled, !InstanceLock.take() {
+            DistributedNotificationCenter.default().postNotificationName(AppDelegate.showNote, object: nil, userInfo: nil, deliverImmediately: true)
+            exit(0)
+        }
         // Plain AppKit run loop: the app has no windows of its own besides the panel, so no SwiftUI
         // scene (an empty Settings scene used to open on ⌘,).
         MainActor.assumeIsolated {

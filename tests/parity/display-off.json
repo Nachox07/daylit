@@ -28,11 +28,11 @@
     {"name": "a name that fits nothing", "fn": "pick", "in": {"match": "BenQ", "names": ["Dell S2725QC"]}, "out": "none"},
     {"name": "an empty name fits nothing", "fn": "pick", "in": {"match": "  ", "names": ["Dell S2725QC"]}, "out": "none"},
 
-    {"name": "a state file from this start of the computer is read", "fn": "decode", "in": {"text": "{\"boot\": 1000, \"off\": [{\"key\": \"u1\", \"name\": \"Dell\", \"restore\": \"7\"}]}", "boot": 1000}, "out": [{"key": "u1", "name": "Dell", "restore": "7"}]},
-    {"name": "a state file from an earlier start is empty", "fn": "decode", "in": {"text": "{\"boot\": 900, \"off\": [{\"key\": \"u1\", \"name\": \"Dell\", \"restore\": \"7\"}]}", "boot": 1000}, "out": []},
-    {"name": "a repeated key and an entry with no key or restore are dropped", "fn": "decode", "in": {"text": "{\"boot\": 1, \"off\": [{\"key\": \"u1\", \"name\": \"A\", \"restore\": \"7\"}, {\"key\": \"u1\", \"name\": \"B\", \"restore\": \"8\"}, {\"key\": \"\", \"name\": \"C\", \"restore\": \"9\"}, {\"key\": \"u2\", \"name\": \"D\", \"restore\": \"\"}]}", "boot": 1}, "out": [{"key": "u1", "name": "A", "restore": "7"}]},
-    {"name": "text that is not a state file cannot be read", "fn": "decode", "in": {"text": "not json", "boot": 1}, "out": null},
-    {"name": "a file with no list cannot be read", "fn": "decode", "in": {"text": "{\"boot\": 1}", "boot": 1}, "out": null},
-    {"name": "an encoded list reads back the same", "fn": "roundTrip", "in": {"boot": 5, "entries": [{"key": "u1", "name": "Dell", "restore": "7"}, {"key": "u2", "name": "LG", "restore": "8"}]}, "out": [{"key": "u1", "name": "Dell", "restore": "7"}, {"key": "u2", "name": "LG", "restore": "8"}]}
+    {"name": "a state file is read", "fn": "decode", "in": {"text": "{\"off\": [{\"key\": \"u1\", \"name\": \"Dell\", \"restore\": \"7\"}]}"}, "out": [{"key": "u1", "name": "Dell", "restore": "7"}]},
+    {"name": "a file written by an older Daylit with a boot stamp is still read", "fn": "decode", "in": {"text": "{\"boot\": 1000, \"off\": [{\"key\": \"u1\", \"name\": \"Dell\", \"restore\": \"7\"}]}"}, "out": [{"key": "u1", "name": "Dell", "restore": "7"}]},
+    {"name": "a repeated key and an entry with no key or restore are dropped", "fn": "decode", "in": {"text": "{\"off\": [{\"key\": \"u1\", \"name\": \"A\", \"restore\": \"7\"}, {\"key\": \"u1\", \"name\": \"B\", \"restore\": \"8\"}, {\"key\": \"\", \"name\": \"C\", \"restore\": \"9\"}, {\"key\": \"u2\", \"name\": \"D\", \"restore\": \"\"}]}"}, "out": [{"key": "u1", "name": "A", "restore": "7"}]},
+    {"name": "text that is not a state file cannot be read", "fn": "decode", "in": {"text": "not json"}, "out": null},
+    {"name": "a file with no list cannot be read", "fn": "decode", "in": {"text": "{}"}, "out": null},
+    {"name": "an encoded list reads back the same", "fn": "roundTrip", "in": {"entries": [{"key": "u1", "name": "Dell", "restore": "7"}, {"key": "u2", "name": "LG", "restore": "8"}]}, "out": [{"key": "u1", "name": "Dell", "restore": "7"}, {"key": "u2", "name": "LG", "restore": "8"}]}
   ]
 }

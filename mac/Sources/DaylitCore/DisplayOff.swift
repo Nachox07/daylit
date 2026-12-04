@@ -89,20 +89,19 @@ public enum DisplayOff {
 
     // MARK: the state file
 
-    private struct File: Codable { var boot: Int; var off: [Entry] }
+    private struct File: Codable { var off: [Entry] }
 
-    /// The file for these entries. `boot` is the time the computer started (seconds): a restart brings every screen back
-    /// by itself, so a file from an earlier start is worth nothing.
-    public static func encode(_ list: List, boot: Int) -> Data? {
+    /// The file for these entries. There is no boot or session stamp on purpose: after a restart or logout the system brings the
+    /// screens back itself, and an entry is cleared only when that same monitor (by UUID) is seen active, so a stale entry is
+    /// harmless and one whose identity cannot be resolved is simply kept.
+    public static func encode(_ list: List) -> Data? {
         let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return try? e.encode(File(boot: boot, off: list.entries))
+        return try? e.encode(File(off: list.entries))
     }
 
-    /// The screens to bring back at launch: nil when the file cannot be read, empty when it is from an earlier start
-    /// of the computer. A bad or repeated entry is dropped and the list is cut to `maxEntries`.
-    public static func decode(_ data: Data, boot: Int) -> [Entry]? {
+    /// The screens recorded; nil when the file cannot be read. A bad or repeated entry is dropped and the list is cut to `maxEntries`.
+    public static func decode(_ data: Data) -> [Entry]? {
         guard let f = try? JSONDecoder().decode(File.self, from: data) else { return nil }
-        guard f.boot == boot else { return [] }
         var seen = Set<String>()
         return Array(f.off.filter { !$0.key.isEmpty && !$0.restore.isEmpty && seen.insert($0.key).inserted }.prefix(maxEntries))
     }

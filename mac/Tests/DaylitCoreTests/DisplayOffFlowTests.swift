@@ -19,7 +19,28 @@ final class DisplayOffFlowTests: XCTestCase {
     }
 
     func run(_ f: Fake, list: inout DisplayOff.List, blocked: String? = nil) -> TurnOffResult {
-        DisplayOffFlow.turnOff("B", list: &list, blocked: blocked, read: f.read, persist: f.persist, disable: f.disable)
+        let out = DisplayOffFlow.turnOff("B", list: list, blocked: blocked, read: f.read, persist: f.persist, disable: f.disable)
+        list = out.list
+        return out.result
+    }
+
+    func testThePersistedListIsTheOneTheFlowIsGivenNotTheCallersCopy() {
+        // The app keeps the list in a property that only changes when the flow returns. A persist that read that property
+        // would write the OLD list (empty) before the disable call and delete the recovery file: it must write its argument.
+        final class Owner { var list = DisplayOff.List() }
+        let owner = Owner(), f = Fake([[main, dell]])
+        var writtenBeforeTheCall: [String]?
+        let out = DisplayOffFlow.turnOff("B", list: owner.list, blocked: nil, read: f.read,
+                                         persist: { given in
+            if f.calls.isEmpty { writtenBeforeTheCall = given.keys }   // what a real persist would put on disk
+            return true
+        }, disable: { id in
+            XCTAssertEqual(writtenBeforeTheCall, ["B"], "the record on disk already names the screen when it is disabled")
+            XCTAssertTrue(owner.list.isEmpty, "the caller's own copy is still the old one during the call")
+            return f.disable(id)
+        })
+        owner.list = out.list
+        XCTAssertEqual(owner.list.keys, ["B"])
     }
 
     func testAnEligibleSecondaryReachesTheCallExactlyOnceAfterTheRecordIsWritten() {
@@ -108,15 +129,17 @@ final class DisplayOffFlowTests: XCTestCase {
         XCTAssertEqual(DisplayOffFlow.restoreStep(entry, screens: [main, back], uuidOf: { _ in nil }), .enable(9))
     }
 
-    func testAnAbsentScreenIsEnabledUnderItsSavedNumber() {
-        XCTAssertEqual(DisplayOffFlow.restoreStep(entry, screens: [main], uuidOf: { _ in nil }), .enable(2))
+    func testAnAbsentScreenIsEnabledUnderItsSavedNumberOnlyOnAPositiveMatchOrWhenTrusted() {
+        XCTAssertEqual(DisplayOffFlow.restoreStep(entry, screens: [main], uuidOf: { _ in "B" }), .enable(2))
+        XCTAssertEqual(DisplayOffFlow.restoreStep(entry, screens: [main], trusted: true, uuidOf: { _ in nil }), .enable(2))
+        guard case .unclear = DisplayOffFlow.restoreStep(entry, screens: [main], uuidOf: { _ in nil }) else { return XCTFail("no proof, not trusted") }
+        guard case .unclear = DisplayOffFlow.restoreStep(entry, screens: [main], trusted: true, uuidOf: { _ in "C" }) else { return XCTFail("contradicted") }
     }
 
     func testASavedNumberThatBelongsToAnotherMonitorIsLeftAlone() {
         let other = ScreenState(id: 2, uuid: "C", name: "LG")
         guard case .unclear = DisplayOffFlow.restoreStep(entry, screens: [main, other], uuidOf: { _ in nil }) else { return XCTFail("visible owner") }
         guard case .unclear = DisplayOffFlow.restoreStep(entry, screens: [main], uuidOf: { _ in "C" }) else { return XCTFail("reverse mapping") }
-        XCTAssertEqual(DisplayOffFlow.restoreStep(entry, screens: [main], uuidOf: { _ in "B" }), .enable(2))
     }
 
     func testNothingReadMeansUnclear() {

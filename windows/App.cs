@@ -433,9 +433,9 @@ sealed partial class Controller {
     bool pictureBusy;
 
     /// "Turn off picture (keep USB)" for each external monitor that may be turned off (DisplayOff.Problem), with its
-    /// name first when there are several, and "Turn on <name>" for each screen Daylit holds off.
+    /// name first when there are several, and "Turn on <name>" for each screen on Daylit's list that does not show.
     public List<(string Text, Action Run)> PictureActions() {
-        var off = ScreenOff.Entries;
+        var off = ScreenOff.Off;
         var offKeys = off.Select(e => e.Key).ToList();
         var active = ScreenOff.Active(lastFound);
         var can = Mons.Where(m => DisplayOff.Problem(m.Key, m.D.Internal, m.D.Primary, active, offKeys) == null).ToList();
@@ -447,7 +447,7 @@ sealed partial class Controller {
 
     /// Ctrl+Alt+O: brings back every screen Daylit turned off; with none off, turns off the one with the active window.
     void PictureHotkey() {
-        if (!ScreenOff.IsEmpty) { RunPicture("turn on", () => ScreenOff.RestoreAll("shortcut")); return; }
+        if (ScreenOff.AnyOff) { RunPicture("turn on", () => ScreenOff.RestoreAll("shortcut")); return; }
         var gdi = Win.ForegroundScreen();
         var here = lastFound.Where(x => x.Gdi == gdi).ToList();
         if (here.Count != 1) { Log.Write("display off: the active window's screen is not a single display; nothing turned off"); return; }
@@ -470,28 +470,27 @@ sealed partial class Controller {
         _ = Tick("display off");
     }
 
-    /// After every enumeration: a screen Daylit holds off that is online again was brought back by Windows, and when
-    /// nothing shows a desktop any more everything comes back at once. `offSeen`: ScreenOff.Version before the
-    /// enumeration, so a change made meanwhile is not undone by a list from before it. The monitor list shrinking
-    /// because a screen was turned off is not an unplug for ScreenOff: only this decides what is still off.
-    /// Screens a crashed run left off are tried again here, every time, until each is back (a dock can show up well
-    /// after Daylit starts).
-    async Task AfterDisplays(List<Display> found, int offSeen) {
+    /// After every enumeration (`seenAt`: when it was taken): ScreenOff notes which screens on its list show and clears
+    /// the ones that settled as active; when nothing shows a desktop any more everything comes back at once; screens
+    /// Daylit wants back that do not show yet are attached again (a dock that shows up after start, a detach that
+    /// completed after a Turn on). The monitor list shrinking because a screen was turned off is not an unplug for
+    /// ScreenOff: only this decides what is still off.
+    async Task AfterDisplays(List<Display> found, DateTime seenAt) {
         if (ScreenOff.IsEmpty || pictureBusy) { WatchScreensOff(); return; }
-        ScreenOff.Reconcile(found.Select(d => d.Key).ToList(), offSeen);
-        bool all = DisplayOff.MustRestoreNow(ScreenOff.Active(found).Count, ScreenOff.Entries.Count);
-        if (all || ScreenOff.HasRecovering) {
+        ScreenOff.Observe(found.Select(d => d.Key).ToList(), seenAt);
+        bool all = DisplayOff.MustRestoreNow(ScreenOff.Active(found).Count, ScreenOff.Off.Count);
+        if (all || ScreenOff.AnyWanted) {
             if (all) Log.Write("display off: no screen shows a desktop; bringing back every screen Daylit turned off");
             pictureBusy = true;
-            try { await Task.Run(() => { if (all) ScreenOff.RestoreAll("no other screen"); else ScreenOff.RetryRecovery(); }); } finally { pictureBusy = false; }
+            try { await Task.Run(() => { if (all) ScreenOff.RestoreAll("no other screen"); else ScreenOff.RetryWanted(); }); } finally { pictureBusy = false; }
         }
         UpdateFixedKeys();
         WatchScreensOff();
     }
 
-    /// While something on the off list is not settled (a crashed run's screens, a detach that has not shown yet, a
+    /// While something on the off list is not settled (a screen wanted back, a change of ours less than 30 s old, a
     /// screen seen back once), the displays are read again every 10 s, for 2 minutes after a display change, a start
-    /// or a change of ours (longer than a pending detach takes to settle); after that, display changes and ticks.
+    /// or a change of ours; after that, display changes and ticks.
     readonly DispatcherTimer offWatch = new() { Interval = TimeSpan.FromSeconds(10) };
     DateTime offWatchUntil;
     void WatchScreensOff(bool extend = false) {
@@ -501,9 +500,9 @@ sealed partial class Controller {
     async void CheckScreensOff() {
         if (pictureBusy || busy) return;   // a change, or a tick that reads them itself
         try {
-            int seen = ScreenOff.Version;
+            var seenAt = DateTime.UtcNow;
             var found = await Task.Run(Native.ActiveDisplays);
-            await AfterDisplays(found, seen);
+            await AfterDisplays(found, seenAt);
         } catch (Exception e) { Log.Write("display off: " + e.Message); }
     }
 
@@ -524,7 +523,7 @@ sealed partial class Controller {
         Fixed(6, Shortcut.InputKey, "switch input", Mons.Any(x => InputRule.Target(x.Spec?.SwitchToNumber, x.Inputs) != null), force);
         Fixed(7, Shortcut.VolumeUpKey, "volume up", volume, force, repeat: true);
         Fixed(8, Shortcut.VolumeDownKey, "volume down", volume, force, repeat: true);
-        Fixed(9, Shortcut.PictureKey, "turn a picture off or on", !ScreenOff.IsEmpty || ScreenOff.Active(lastFound).Count >= 2, force);
+        Fixed(9, Shortcut.PictureKey, "turn a picture off or on", ScreenOff.AnyOff || ScreenOff.Active(lastFound).Count >= 2, force);
     }
     void Fixed(int id, Shortcut s, string what, bool want, bool force, bool repeat = false) {
         if (want == (fixedKeys[id] != KeyState.Off) && !force) return;
@@ -925,10 +924,10 @@ sealed partial class Controller {
     async Task TickOnce() {
         lastTick = DateTime.UtcNow;
         int gen = generation;
-        int offSeen = ScreenOff.Version;
+        var seenAt = DateTime.UtcNow;
         var found = await Task.Run(Native.ActiveDisplays);
         RefreshDisplays(found);
-        await AfterDisplays(found, offSeen);
+        await AfterDisplays(found, seenAt);
         var mons = Mons.ToArray();
         await ApplyContrast(mons);
         await ApplyColor(mons);

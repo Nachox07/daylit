@@ -54,52 +54,53 @@ public enum DisplayOffFlow {
     /// Turns the screen off. `blocked` is why nothing may change right now (another process owns the screens, TV mode, a trial).
     /// Order: check, write the record, read the screens again and check again against the list from before, then call with the
     /// display number of that last reading. A refused call puts the list back; an unclear one keeps the record.
-    public static func turnOff(_ uuid: String, list: inout DisplayOff.List, blocked: String?, read: () -> [ScreenState],
-                               persist: (DisplayOff.List) -> Bool, disable: (UInt32) -> DisplayCall) -> TurnOffResult {
-        if let b = blocked { return .refused(b) }
+    ///
+    /// The list goes in and comes back as a value, and `persist` writes the list it is GIVEN: nothing reads the caller's own copy
+    /// while the flow runs (a property read during an inout access still holds the old value and would persist it).
+    public static func turnOff(_ uuid: String, list: DisplayOff.List, blocked: String?, read: () -> [ScreenState],
+                               persist: (DisplayOff.List) -> Bool, disable: (UInt32) -> DisplayCall) -> (result: TurnOffResult, list: DisplayOff.List) {
+        if let b = blocked { return (.refused(b), list) }
         let first = read()
-        if let why = check(uuid, in: first, off: list.keys) { return .refused(why) }
-        guard let t = first.first(where: { $0.uuid == uuid }) else { return .refused(DisplayOffProblem.unknown.text) }
-        let before = list
-        list.turnedOff(DisplayOff.Entry(key: uuid, name: t.name, restore: String(t.id)))
-        guard persist(list) else {
-            list = before
-            return .refused("Daylit could not write its recovery record, so it did not turn the screen off (nothing was changed).")
-        }
+        if let why = check(uuid, in: first, off: list.keys) { return (.refused(why), list) }
+        guard let t = first.first(where: { $0.uuid == uuid }) else { return (.refused(DisplayOffProblem.unknown.text), list) }
+        let noRecord = "Daylit could not write its recovery record, so it did not turn the screen off (nothing was changed)."
+        var now = list
+        now.turnedOff(DisplayOff.Entry(key: uuid, name: t.name, restore: String(t.id)))
+        guard persist(now) else { return (.refused(noRecord), list) }
         // The screens may have moved since the check (a plug, a change in System Settings): the final topology decides.
         let last = read()
-        if let why = check(uuid, in: last, off: before.keys) {
-            list = before; _ = persist(list)
-            return .refused(why)
+        if let why = check(uuid, in: last, off: list.keys) {
+            _ = persist(list)
+            return (.refused(why), list)
         }
-        guard let f = last.first(where: { $0.uuid == uuid }) else { list = before; _ = persist(list); return .refused(DisplayOffProblem.unknown.text) }
+        guard let f = last.first(where: { $0.uuid == uuid }) else { _ = persist(list); return (.refused(DisplayOffProblem.unknown.text), list) }
         if f.id != t.id {
-            list.turnedOff(DisplayOff.Entry(key: uuid, name: f.name, restore: String(f.id)))
-            guard persist(list) else {
-                list = before; _ = persist(list)
-                return .refused("Daylit could not write its recovery record, so it did not turn the screen off (nothing was changed).")
-            }
+            now.turnedOff(DisplayOff.Entry(key: uuid, name: f.name, restore: String(f.id)))
+            guard persist(now) else { _ = persist(list); return (.refused(noRecord), list) }
         }
         switch disable(f.id) {
-        case .done: return .done(name: f.name)
+        case .done: return (.done(name: f.name), now)
         case .refused(let e):
-            list = before; _ = persist(list)
-            return .refused("macOS refused: \(e). Nothing was changed.")
+            _ = persist(list)
+            return (.refused("macOS refused: \(e). Nothing was changed."), list)
         case .uncertain(let e):
-            return .uncertain(name: f.name, e)
+            return (.uncertain(name: f.name, e), now)
         }
     }
 
     /// What to do to bring back the screen with `entry`: by its identity (UUID), never by a number that may belong to another
     /// monitor now. `uuidOf` reads who owns a display number right now (nil when it cannot be read).
-    public static func restoreStep(_ entry: DisplayOff.Entry, screens s: [ScreenState], uuidOf: (UInt32) -> String?) -> RestoreStep {
+    /// A screen that is not visible is enabled by its saved number only on a POSITIVE match (`uuidOf` returns this entry's UUID),
+    /// or when `trusted`: the entry was made by this very process, which read the number from a live screen a moment ago.
+    /// Anything else is "unclear" and the entry is kept.
+    public static func restoreStep(_ entry: DisplayOff.Entry, screens s: [ScreenState], trusted: Bool = false, uuidOf: (UInt32) -> String?) -> RestoreStep {
         if let here = s.first(where: { $0.uuid == entry.key }) {
             return here.active ? .alreadyActive : .enable(here.id)   // seen but inactive: its CURRENT number, not the old one
         }
         guard !s.isEmpty else { return .unclear("no screen could be read yet") }
         guard let saved = UInt32(entry.restore) else { return .unclear("its saved display number is not readable") }
         if let owner = s.first(where: { $0.id == saved }) { return .unclear("display number \(saved) now belongs to \(owner.name)") }
-        if let who = uuidOf(saved), who != entry.key { return .unclear("display number \(saved) now belongs to another monitor") }
-        return .enable(saved)
+        guard let who = uuidOf(saved) else { return trusted ? .enable(saved) : .unclear("its saved display number cannot be confirmed to be this monitor") }
+        return who == entry.key ? .enable(saved) : .unclear("display number \(saved) now belongs to another monitor")
     }
 }
