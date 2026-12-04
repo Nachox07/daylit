@@ -17,10 +17,8 @@ public enum TV {
     }
 
     /// The screen TV mode makes: points, refresh rate, and whether pixels are doubled.
-    public struct Mode: Equatable, Sendable {
-        public let width: Int, height: Int, refresh: Double, hiDPI: Bool
-        public static let tv = Mode(width: 1920, height: 1080, refresh: 60, hiDPI: true)
-    }
+    /// The same description the extra virtual screens use (VirtualScreen.swift).
+    public typealias Mode = VirtualScreen.Spec
 
     /// What the user can change, from config.json's optional "tv" block (macOS only). Every key is optional;
     /// a missing one keeps the value TV mode has always used. Numbers are read as Doubles so that a
@@ -46,7 +44,7 @@ public enum TV {
     }
 
     /// The largest screen in pixels (8K): a bigger one is refused before macOS is asked for it.
-    public static let maxPixelsWide = 7680, maxPixelsHigh = 4320
+    public static let maxPixelsWide = VirtualScreen.maxPixelsWide, maxPixelsHigh = VirtualScreen.maxPixelsHigh
 
     /// Why `value` is not allowed for `key` ("width", "height", "refresh", "dim", "grace"), or nil. The text names the key
     /// like the rest of the config checks do.
@@ -114,15 +112,14 @@ public enum TV {
     /// What macOS reports after the change matches what was asked for. A rate of 0 means "not
     /// reported" (virtual screens often do that), so it is accepted; otherwise within 1 Hz.
     public static func modeIsRight(width: Int, height: Int, pixelWidth: Int, pixelHeight: Int, refresh: Double, want: Mode) -> Bool {
-        let scale = want.hiDPI ? 2 : 1
-        guard width == want.width, height == want.height,
-              pixelWidth == want.width * scale, pixelHeight == want.height * scale else { return false }
-        return refresh == 0 || abs(refresh - want.refresh) < 1
+        VirtualScreen.modeIsRight(width: width, height: height, pixelWidth: pixelWidth, pixelHeight: pixelHeight, refresh: refresh, want: want)
     }
 
-    /// Every active screen except the virtual one gets mirrored, so every window shows on the TV.
-    public static func mirrorTargets(active: [UInt32], virtual: UInt32) -> [UInt32] {
-        active.filter { $0 != virtual }
+    /// Every active screen except the TV's own gets mirrored, so every window shows on the TV. Daylit's extra
+    /// virtual screens (`excluding`) are left alone: mirroring one would make it a copy of the TV and break
+    /// the screen sharing or recording it was made for.
+    public static func mirrorTargets(active: [UInt32], virtual: UInt32, excluding extra: [UInt32] = []) -> [UInt32] {
+        active.filter { $0 != virtual && !extra.contains($0) }
     }
 
     public struct Process: Equatable, Sendable {
@@ -196,8 +193,16 @@ public enum TV {
 
     // MARK: messages between the command line and the running app (distributed notifications)
 
+    // The answer does not travel in a notification (anyone could post one): the app writes it to a file in
+    // Daylit's own folder and the command line reads it there (AnswerFiles in TVMode.swift).
+
     public static let requestName = "app.daylit.mac.tv"
-    public static let answerName = "app.daylit.mac.tv.answer"
+
+    /// A request id becomes a file name, and anyone on this Mac can post the notification: only letters,
+    /// digits and dashes (a UUID), at most 64.
+    public static func isSafeRequestID(_ id: String) -> Bool {
+        !id.isEmpty && id.count <= 64 && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+    }
 
     public struct Request: Equatable, Sendable {
         public let id: String, command: Command, watch: Int32?
@@ -212,7 +217,7 @@ public enum TV {
 
         /// Anyone on this Mac can post the notification, so everything in it is checked.
         public init?(_ info: [AnyHashable: Any]) {
-            guard let id = info["id"] as? String, !id.isEmpty, id.count <= 64,
+            guard let id = info["id"] as? String, TV.isSafeRequestID(id),
                   let c = (info["command"] as? String).flatMap(Command.init(rawValue:)) else { return nil }
             self.id = id; command = c
             watch = (info["watch"] as? String).flatMap(Int32.init).flatMap { $0 > 1 ? $0 : nil }
@@ -228,4 +233,9 @@ public enum TV {
             self.id = id; self.ok = ok == "1"; self.message = message
         }
     }
+}
+
+extension VirtualScreen.Spec {
+    /// The screen TV mode makes.
+    public static let tv = VirtualScreen.Spec(width: 1920, height: 1080, refresh: 60, hiDPI: true)
 }

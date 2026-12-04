@@ -41,7 +41,10 @@ public struct MonitorConfig: Decodable {
     public var night: Double?           // night level (default 20)
     public var nightLights: Double?     // optional: after sunset with the room lights on (none: night + the lights boost)
     public var contrast: Double?        // fixed contrast 0–100 over DDC (VCP 0x12), set at start and after a display change
+    public var inputs: [InputConfig?]?  // VCP 0x60 values and names (InputRule): on macOS the only inputs offered
+    public var switchTo: WholeNumber?  // the input the input hotkey sends this monitor to
     public var dimBelow: Double?        // 0–90: how far software dimming may go below hardware 0 (DimBelow); missing or 0 = off
+    public var softwareDim: Bool?       // true: a monitor with no hardware control is dimmed in software (SoftDim); default off
     public var homeAssistant: MonitorHA?
 }
 
@@ -149,6 +152,9 @@ public struct Config: Decodable {
             if let v = m.dimBelow, !(v.isFinite && (0...DimBelow.maxDim).contains(v)) {
                 return "config.json: monitor \"\(m.match)\" dimBelow is 0 to \(Int(DimBelow.maxDim))"
             }
+        }
+        for m in monitors ?? [] {
+            if let e = InputRule.validate(inputs: m.inputs, switchTo: m.switchTo.map { $0.value ?? 0 }, match: m.match) { return e }
         }
         for (key, v) in ids { if let v, !Self.isEntityId(v) { return "config.json: \(key) is not an entity id like light.office" } }
         return nil

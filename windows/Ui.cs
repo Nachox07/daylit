@@ -213,6 +213,11 @@ sealed class Flyout : Window {
             return i;
         }
         m.Items.Add(Item("Settings…", app.ShowSettings));
+        var inputs = app.InputActions();
+        if (inputs.Count > 0) {
+            m.Items.Add(new Separator());
+            foreach (var (text, run) in inputs) m.Items.Add(Item(text, run));
+        }
         m.Items.Add(new Separator());
         m.Items.Add(Item(Theme.Dark ? "Switch to light mode" : "Switch to dark mode", app.ToggleDark));
         var look = Check("Light or dark mode from daylight", Settings.AutoLook, app.SetLook);
@@ -366,7 +371,7 @@ sealed class Flyout : Window {
                 card.Opacity = m.Usable ? 1 : 0.55;
                 note.Cursor = m.Manual ? WI.Cursors.Hand : null;
                 note.ToolTip = m.Manual ? "Set by hand: follows the automatic level this far from it until the sun sets. Click to go back to automatic." : null;
-                note.Text = m.Untried ? "level not reported" : m.Reads == ReadState.Silent ? "refused (DDC/CI off?)"
+                note.Text = m.Soft ? (m.Manual ? "manual ✕" : "software dimming") : m.Untried ? "level not reported" : m.Reads == ReadState.Silent ? "refused (DDC/CI off?)"
                           : !m.On ? "no control: turn on HDR, or DDC/CI in its menu" : m.Manual ? "manual ✕" : m.D.Hdr ? "HDR"
                           : m.Reads == ReadState.WriteOnly ? "no readback" : "";
                 if (m.Cur is int c) {
@@ -612,11 +617,12 @@ sealed class HotkeyWindow : WF.NativeWindow, IDisposable {
     [DllImport("user32")] static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
     [DllImport("user32")] static extern bool UnregisterHotKey(IntPtr h, int id);
     readonly Action<bool, bool> on;
-    readonly Action onTheme;
+    readonly Action onTheme, onInput;
 
-    public HotkeyWindow(Action<bool, bool> on, Action onTheme) {
+    public HotkeyWindow(Action<bool, bool> on, Action onTheme, Action onInput) {
         this.on = on;
         this.onTheme = onTheme;
+        this.onInput = onInput;
         CreateHandle(new WF.CreateParams { Parent = new IntPtr(-3) });   // HWND_MESSAGE
         // The keyboard's own brightness keys (HID consumer control, page 0x0C usage 0x01), even while another app
         // has the focus. Windows' own handler leaves external monitors alone, so the two don't fight.
@@ -689,9 +695,15 @@ sealed class HotkeyWindow : WF.NativeWindow, IDisposable {
         UnregisterHotKey(Handle, 5);
         return RegisterHotKey(Handle, 5, (uint)t.Mods, (uint)t.Vk);
     }
-    public void Unregister() { for (int i = 1; i <= 5; i++) UnregisterHotKey(Handle, i); }
+    /// The input hotkey: id 6. False if taken.
+    public bool RegisterInput(Shortcut s) {
+        UnregisterHotKey(Handle, 6);
+        return RegisterHotKey(Handle, 6, (uint)s.Mods | 0x4000 /* MOD_NOREPEAT */, (uint)s.Vk);
+    }
+    public void UnregisterInput() => UnregisterHotKey(Handle, 6);
+    public void Unregister() { for (int i = 1; i <= 6; i++) UnregisterHotKey(Handle, i); }
     protected override void WndProc(ref WF.Message m) {
-        if (m.Msg == 0x0312 /* WM_HOTKEY */) { int id = (int)m.WParam; if (id == 5) onTheme(); else on(id is 1 or 3, id >= 3); }
+        if (m.Msg == 0x0312 /* WM_HOTKEY */) { int id = (int)m.WParam; if (id == 5) onTheme(); else if (id == 6) onInput(); else on(id is 1 or 3, id >= 3); }
         else if (m.Msg == 0x00FF /* WM_INPUT */) RawInput(m.LParam);
         base.WndProc(ref m);
     }
@@ -707,6 +719,8 @@ readonly record struct Shortcut(int Mods, int Vk) {
     public const int Alt = 1, Ctrl = 2, Shift = 4, Win = 8;
     public static readonly Shortcut DefaultUp = new(Ctrl | Alt, 0x21), DefaultDown = new(Ctrl | Alt, 0x22);   // PgUp, PgDn
     public static readonly Shortcut DefaultTheme = new(Ctrl | Alt, 0x44);   // D
+    /// Sends the monitor to its `switchTo` input. Fixed (not in the shortcuts dialog).
+    public static readonly Shortcut InputKey = new(Ctrl | Alt, 0x49);   // I
 
     public string ModsText {
         get {
@@ -792,9 +806,9 @@ static class ShortcutDialog {
         };
         reset.Click += (_, _) => { newUp = Shortcut.DefaultUp; newDown = Shortcut.DefaultDown; newTheme = Shortcut.DefaultTheme; upBox.Text = newUp.ToString(); downBox.Text = newDown.ToString(); themeBox.Text = newTheme.ToString(); Fail(null); };
         save.Click += (_, _) => {
-            var clash = ShortcutRule.Clash([(newUp.Mods, newUp.Vk), (newDown.Mods, newDown.Vk), (newTheme.Mods, newTheme.Vk)]);
+            var clash = ShortcutRule.Clash([(newUp.Mods, newUp.Vk), (newDown.Mods, newDown.Vk), (newTheme.Mods, newTheme.Vk), (Shortcut.InputKey.Mods, Shortcut.InputKey.Vk)]);
             if (clash is { } c) {
-                string[] names = ["Brighter", "Dimmer", "Light / dark mode"];
+                string[] names = ["Brighter", "Dimmer", "Light / dark mode", $"Switch input ({Shortcut.InputKey}, fixed)"];
                 Fail($"{names[c.Item1]} and {names[c.Item2]} need different combinations.");
                 return;
             }
