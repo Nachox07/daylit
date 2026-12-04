@@ -1,6 +1,7 @@
 // Monitor detection and brightness control.
 //  - HDR on:  Windows "SDR content brightness" (many monitors ignore DDC brightness while HDR is on).
 //  - HDR off: DDC/CI brightness (VCP 0x10).
+using System.Buffers.Binary;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -11,6 +12,7 @@ namespace Daylit;
 sealed class Display {
     public string Friendly = "", Gdi = "", DevicePath = "";
     public bool Hdr, Internal;
+    public bool Primary;   // the main display (Windows refuses to take it out of the desktop)
     /// Another active display (a laptop panel too) has the same screen name: Duplicate mode, or a mirror. Color changes
     /// are not offered then, as for input switching: the name no longer says which monitor is meant.
     public bool SharedGdi;
@@ -67,6 +69,8 @@ static class Native {
                                    Internal = IsInternal(p.Tgt.Tech) || IsInternal(tn.Tech),
                                    Hdr = Get(ref ci) == 0 && (ci.Value & 2) != 0 });
         }
+        var main = ScreenOff.PrimaryGdi();
+        foreach (var d in list) d.Primary = d.Gdi == main;
         foreach (var d in list) d.SharedGdi = list.Count(x => x.Gdi == d.Gdi) > 1;
         return list;
     }
@@ -82,9 +86,160 @@ static class Native {
         var w = new WhiteSet { H = H<WhiteSet>(SET_SDR_WHITE, d.Adapter, d.TargetId), Level = (uint)(1000 + Math.Clamp(v, 0, 100) * 50), Final = 1 };
         return Set(ref w) == 0;
     }
+
+    // Taking one display out of the desktop and putting it back (ScreenOff), for this session only: SetDisplayConfig
+    // without SDC_SAVE_TO_DATABASE changes what runs now and leaves the layouts Windows keeps for each set of displays
+    // untouched, so a restart or a new sign-in brings the display back by itself.
+    const uint QDC_ALL_PATHS = 1, QDC_ONLY_ACTIVE_PATHS = 2;
+    const uint SDC_TOPOLOGY_SUPPLIED = 0x10, SDC_USE_SUPPLIED_DISPLAY_CONFIG = 0x20, SDC_APPLY = 0x80, SDC_ALLOW_CHANGES = 0x400, SDC_ALLOW_PATH_ORDER_CHANGES = 0x2000;
+    const uint PATH_ACTIVE = 1, MODE_IDX_INVALID = 0xFFFFFFFF;
+    const int ModeSize = 64;   // DISPLAYCONFIG_MODE_INFO: type, id, adapter (8), then the mode (48)
+    [DllImport("user32")] static extern int SetDisplayConfig(uint np, [In] PathInfo[] paths, uint nm, [In] byte[]? modes, uint flags);
+
+    /// The paths and modes (raw DISPLAYCONFIG_MODE_INFO records) for these QDC flags, or null.
+    static (PathInfo[] Paths, byte[] Modes)? Query(uint flags) {
+        for (int tries = 0; tries < 3; tries++) {   // the layout can change between asking for the sizes and the query
+            if (GetDisplayConfigBufferSizes(flags, out uint np, out uint nm) != 0) return null;
+            var paths = new PathInfo[np]; var modes = new byte[nm * ModeSize];
+            int r = QueryDisplayConfig(flags, ref np, paths, ref nm, modes, IntPtr.Zero);
+            if (r == 122 /* ERROR_INSUFFICIENT_BUFFER */) continue;
+            if (r != 0) return null;
+            return (paths[..(int)np], modes[..(int)(nm * ModeSize)]);
+        }
+        return null;
+    }
+    /// The device path of the monitor on this target, or null (nothing connected there).
+    static string? PathOf(LUID adapter, uint target) {
+        var tn = new TargetName { H = H<TargetName>(GET_TARGET_NAME, adapter, target) };
+        return Get(ref tn) == 0 && !string.IsNullOrEmpty(tn.Path) ? tn.Path : null;
+    }
+    static bool Same(LUID a, LUID b) => a.Lo == b.Lo && a.Hi == b.Hi;
+    static byte[] Bytes(PathInfo p) => MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref p, 1)).ToArray();
+    static byte[]? ModeAt(byte[] modes, uint i) => i != MODE_IDX_INVALID && (long)(i + 1) * ModeSize <= modes.Length ? modes[(int)(i * ModeSize)..(int)((i + 1) * ModeSize)] : null;
+    /// A saved mode record moved onto another source or target: its id and adapter are the new ones.
+    static byte[] Retarget(byte[] mode, uint id, LUID adapter) {
+        var m = (byte[])mode.Clone();
+        BinaryPrimitives.WriteUInt32LittleEndian(m.AsSpan(4), id);
+        BinaryPrimitives.WriteUInt32LittleEndian(m.AsSpan(8), adapter.Lo);
+        BinaryPrimitives.WriteInt32LittleEndian(m.AsSpan(12), adapter.Hi);
+        return m;
+    }
+
+    /// A source mode record's size and place on the desktop; null for another kind of record.
+    static (int X, int Y, uint W, uint H)? SourcePlace(byte[] m) => BinaryPrimitives.ReadUInt32LittleEndian(m) == 1 /* SOURCE */
+        ? (BinaryPrimitives.ReadInt32LittleEndian(m.AsSpan(28)), BinaryPrimitives.ReadInt32LittleEndian(m.AsSpan(32)),
+           BinaryPrimitives.ReadUInt32LittleEndian(m.AsSpan(16)), BinaryPrimitives.ReadUInt32LittleEndian(m.AsSpan(20))) : null;
+    /// The size and place the active display with this device path has now, read back after a change.
+    internal static (int X, int Y, uint W, uint H)? PlaceOf(string key) {
+        if (Query(QDC_ONLY_ACTIVE_PATHS) is not var (paths, modes)) return null;
+        foreach (var p in paths)
+            if (PathOf(p.Tgt.Adapter, p.Tgt.Id) == key && ModeAt(modes, p.Src.ModeIdx) is { } m) return SourcePlace(m);
+        return null;
+    }
+
+    /// What a display was running when it was taken out: its path and its source and target modes, as Windows gave
+    /// them, plus its device path, so it is only ever put back on the same monitor.
+    internal sealed record SavedPath(string Key, string Path, string? Source, string? Target) {
+        /// The size and place on the desktop, for the log (null without a source mode).
+        public (int X, int Y, uint W, uint H)? Place() => Decode(Source, ModeSize) is { } m ? SourcePlace(m) : null;
+        /// Base64 of exactly `size` bytes, else null: the payload comes from a file.
+        internal static byte[]? Decode(string? b64, int size) {
+            if (b64 == null) return null;
+            try { var b = Convert.FromBase64String(b64); return b.Length == size ? b : null; } catch { return null; }
+        }
+    }
+
+    /// The active paths and modes are still exactly the snapshot a configuration was built from. A display added (or
+    /// changed) in between would be missing from that configuration and go dark with nothing recorded.
+    static bool Unchanged(PathInfo[] paths, byte[] modes) =>
+        Query(QDC_ONLY_ACTIVE_PATHS) is var (now, nowModes) && now.Length == paths.Length
+        && Enumerable.Range(0, now.Length).All(i => Bytes(now[i]).AsSpan().SequenceEqual(Bytes(paths[i]))) && nowModes.AsSpan().SequenceEqual(modes);
+
+    /// Takes the one active display with this device path out of the desktop. `ready` gets what is needed to bring it
+    /// back and must have stored it (true) before anything changes; false stops here. Null, with `why`, when nothing was
+    /// tried: no single active path to that monitor, it is the main display (its source sits at 0,0), or the displays
+    /// changed between the snapshot and the apply twice in a row. Else whether it was tried and SetDisplayConfig's
+    /// answer (0: Windows took it). The other displays keep their paths and modes as they are.
+    internal static (bool Tried, int Result)? Detach(string key, Func<SavedPath, bool> ready, out string? why) {
+        why = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (Query(QDC_ONLY_ACTIVE_PATHS) is not var (paths, modes)) { why = "Windows did not list the displays"; return null; }
+            var hits = Enumerable.Range(0, paths.Length).Where(i => PathOf(paths[i].Tgt.Adapter, paths[i].Tgt.Id) == key).ToList();
+            if (hits.Count != 1) { why = "it is not one single active display"; return null; }
+            var p = paths[hits[0]];
+            if (paths.Count(x => Same(x.Src.Adapter, p.Src.Adapter) && x.Src.Id == p.Src.Id) != 1) { why = "it shows the same picture as another display"; return null; }
+            if (ModeAt(modes, p.Src.ModeIdx) is { } sm && SourcePlace(sm) is { X: 0, Y: 0 }) { why = "it is the main display"; return null; }
+            var saved = new SavedPath(key, Convert.ToBase64String(Bytes(p)), ModeAt(modes, p.Src.ModeIdx) is { } s ? Convert.ToBase64String(s) : null,
+                                      ModeAt(modes, p.Tgt.ModeIdx) is { } t ? Convert.ToBase64String(t) : null);
+            if (!ready(saved)) return (false, 0);
+            // The other paths, with only the modes they use, renumbered.
+            var keep = paths.Where((_, i) => i != hits[0]).ToArray();
+            var outModes = new List<byte>(); var moved = new Dictionary<uint, uint>();
+            uint Keep(uint idx) {
+                if (ModeAt(modes, idx) is not { } m) return MODE_IDX_INVALID;
+                if (!moved.TryGetValue(idx, out var at)) { at = (uint)(outModes.Count / ModeSize); outModes.AddRange(m); moved[idx] = at; }
+                return at;
+            }
+            for (int i = 0; i < keep.Length; i++) { keep[i].Src.ModeIdx = Keep(keep[i].Src.ModeIdx); keep[i].Tgt.ModeIdx = Keep(keep[i].Tgt.ModeIdx); }
+            var arr = outModes.ToArray();
+            if (!Unchanged(paths, modes)) continue;   // built from a snapshot that is out of date: build it again once
+            return (true, SetDisplayConfig((uint)keep.Length, keep, (uint)(arr.Length / ModeSize), arr, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES));
+        }
+        why = "the displays kept changing";
+        return null;
+    }
+
+    /// Puts a display taken out by Detach back, on the monitor with that device path only: the inactive path Windows
+    /// offers to that monitor (on a source no active display uses, the saved one first), with its saved modes; else
+    /// with Windows choosing its mode; else with the layout Windows keeps for that set of displays. Every try is
+    /// applied only while the active displays are still the snapshot it was built from (rebuilt once). Null, with
+    /// `why`, when nothing was tried; else SetDisplayConfig's last answer (0 also when it is active already).
+    internal static int? Attach(string key, SavedPath s, out string? why) {
+        why = null;
+        if (s.Key != key || SavedPath.Decode(s.Path, Marshal.SizeOf<PathInfo>()) is not { } pathBytes) { why = "what was saved for it is not for this monitor"; return null; }
+        var old = MemoryMarshal.Read<PathInfo>(pathBytes);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (Query(QDC_ONLY_ACTIVE_PATHS) is not var (active, modes)) { why = "Windows did not list the displays"; return null; }
+            if (active.Any(a => PathOf(a.Tgt.Adapter, a.Tgt.Id) == key)) return 0;   // already back
+            if (Query(QDC_ALL_PATHS) is not var (all, _)) { why = "Windows did not list the displays"; return null; }
+            bool Used(PathInfo c) => active.Any(a => Same(a.Src.Adapter, c.Src.Adapter) && a.Src.Id == c.Src.Id);
+            var free = all.Where(c => (c.Flags & PATH_ACTIVE) == 0 && c.Tgt.Available != 0 && !Used(c) && PathOf(c.Tgt.Adapter, c.Tgt.Id) == key).ToList();
+            if (free.Count == 0) { why = "it is not connected"; return null; }
+            var path = free.FirstOrDefault(c => Same(c.Src.Adapter, old.Src.Adapter) && c.Src.Id == old.Src.Id, free[0]);
+            path.Flags |= PATH_ACTIVE;
+            path.Tgt.Rot = old.Tgt.Rot; path.Tgt.Scale = old.Tgt.Scale; path.Tgt.Refresh = old.Tgt.Refresh; path.Tgt.ScanLine = old.Tgt.ScanLine;
+            if (!Unchanged(active, modes)) continue;   // a display came or went while this was built: build it again once
+            int r = -1;
+            if (SavedPath.Decode(s.Source, ModeSize) is { } src && SavedPath.Decode(s.Target, ModeSize) is { } tgt) {
+                uint n = (uint)(modes.Length / ModeSize);
+                var m = modes.Concat(Retarget(src, path.Src.Id, path.Src.Adapter)).Concat(Retarget(tgt, path.Tgt.Id, path.Tgt.Adapter)).ToArray();
+                var exact = path; exact.Src.ModeIdx = n; exact.Tgt.ModeIdx = n + 1;
+                PathInfo[] ps = [.. active, exact];
+                r = SetDisplayConfig((uint)ps.Length, ps, (uint)(m.Length / ModeSize), m, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+            }
+            if (r != 0 && Unchanged(active, modes)) {
+                // The saved modes no longer fit (another display moved, a mode went away): the other displays keep their
+                // paths and modes, and Windows picks the returning display's mode and place.
+                PathInfo[] ps = [.. active, path];
+                ps[^1].Src.ModeIdx = MODE_IDX_INVALID; ps[^1].Tgt.ModeIdx = MODE_IDX_INVALID;
+                r = SetDisplayConfig((uint)ps.Length, ps, (uint)(modes.Length / ModeSize), modes, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+            }
+            if (r != 0 && Unchanged(active, modes)) {
+                // Last: Windows lays the displays out as it keeps them for this set, which Daylit never wrote to (this
+                // fails when that set of displays was never saved).
+                var topo = active.Append(path).Select(x => { x.Src.ModeIdx = MODE_IDX_INVALID; x.Tgt.ModeIdx = MODE_IDX_INVALID; return x; }).ToArray();
+                r = SetDisplayConfig((uint)topo.Length, topo, 0, null, SDC_APPLY | SDC_TOPOLOGY_SUPPLIED | SDC_ALLOW_PATH_ORDER_CHANGES);
+            }
+            return r;
+        }
+        why = "the displays kept changing";
+        return null;
+    }
 }
 
-/// DDC/CI brightness through the Monitor Configuration API. All calls are serialised; they are slow.
+/// DDC/CI brightness through the Monitor Configuration API. Calls to one screen are serialised (they are slow); calls
+/// to different screens are not, so a capabilities read that takes seconds on one monitor never holds up a brightness
+/// or volume write to another.
 static class Ddc {
     delegate bool MonitorEnumProc(IntPtr hMon, IntPtr hdc, IntPtr rc, IntPtr data);
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
@@ -102,13 +257,15 @@ static class Ddc {
     [DllImport("dxva2")] static extern bool SetVCPFeature(IntPtr h, byte code, uint v);
     [DllImport("dxva2")] static extern bool GetCapabilitiesStringLength(IntPtr h, out uint len);
     [DllImport("dxva2")] static extern bool CapabilitiesRequestAndCapabilitiesReply(IntPtr h, [Out] byte[] buf, uint len);
-    static readonly object gate = new();
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, object> gates = new();
+    /// The lock for one screen name: every call that talks to the monitor behind it holds it.
+    static object Gate(string gdi) => gates.GetOrAdd(gdi, _ => new object());
 
     public static string? DeviceOf(IntPtr hMon) {
         var mi = new MonitorInfoEx { Size = Marshal.SizeOf<MonitorInfoEx>() };
         return GetMonitorInfoW(hMon, ref mi) ? mi.Device : null;
     }
-    /// The physical monitor behind a screen name, or the fallback. The caller holds `gate`.
+    /// The physical monitor behind a screen name, or the fallback. The caller holds that name's Gate.
     static T OnPhysical<T>(string gdi, bool single, Func<IntPtr, T> f, T fallback) {
         IntPtr hm = IntPtr.Zero;
         EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (h, _, _, _) => { if (DeviceOf(h) == gdi) hm = h; return true; }, IntPtr.Zero);
@@ -118,17 +275,19 @@ static class Ddc {
         try { return f(a[0].H); } finally { DestroyPhysicalMonitors(n, a); }
     }
     static T With<T>(string gdi, Func<IntPtr, T> f, T fallback) {
-        lock (gate) return OnPhysical(gdi, false, f, fallback);
+        lock (Gate(gdi)) return OnPhysical(gdi, false, f, fallback);
     }
     /// Runs `f` on the monitor with this device path, with the check and the operation inside one lock: the path is
     /// looked up now (a screen name can move to another monitor when a dock reconnects), no other display (a laptop
     /// panel too) may share its screen name and it must be a single physical monitor (Duplicate mode is not), or
     /// the fallback comes back and nothing was read or written.
     static T WithIdentity<T>(string key, Func<IntPtr, T> f, T fallback) {
-        lock (gate) {
+        // Which screen name to lock is found first; inside that lock the path is looked up again and must still be on it.
+        if (Native.ActiveDisplays().FirstOrDefault(d => d.Key == key) is not { } first) return fallback;
+        lock (Gate(first.Gdi)) {
             var all = Native.ActiveDisplays();
             var cur = all.FirstOrDefault(d => d.Key == key);
-            if (cur == null || all.Count(d => d.Gdi == cur.Gdi) != 1) return fallback;
+            if (cur == null || cur.Gdi != first.Gdi || all.Count(d => d.Gdi == cur.Gdi) != 1) return fallback;
             return OnPhysical(cur.Gdi, true, f, fallback);
         }
     }
@@ -139,12 +298,13 @@ static class Ddc {
         uint m = GetVCPFeatureAndVCPFeatureReply(h, code, IntPtr.Zero, out _, out uint max) && max > 0 ? max : 100;
         return SetVCPFeature(h, code, (uint)Math.Round(v * m / 100.0));
     }, false);
-    public const byte Brightness = 0x10, Contrast = 0x12, Input = 0x60, ColorPreset = 0x14;
+    public const byte Brightness = 0x10, Contrast = 0x12, Input = 0x60, ColorPreset = 0x14, Volume = VolumeRule.Code;
 
     /// The monitor's MCCS capabilities string (the raw buffer; InputRule.Capabilities cuts it at the first NUL), or
     /// null when it does not answer or the monitor is not exactly the one with this device path. The reply takes
-    /// seconds and the lock is held for it, so a brightness write waits; it runs on a background thread, only for
-    /// monitors whose config lists `inputs`, and once per device path per session after it succeeds.
+    /// seconds and that screen's lock is held for it, so a write to the same monitor waits (others do not); it runs on
+    /// a background thread for every monitor (inputs and volume both come from it), once per device path per session
+    /// after it succeeds and at most three times per connection when it does not (Mon.EnsureCaps).
     public static string? CapabilitiesString(string key) => WithIdentity<string?>(key, h => {
         if (!GetCapabilitiesStringLength(h, out uint len) || len == 0 || len > 16384) return null;
         var buf = new byte[len];
@@ -154,6 +314,17 @@ static class Ddc {
     /// Switches the monitor's input (VCP 0x60). Callers send only values from `InputRule.Choices`: nothing here may
     /// guess one. True when the monitor acknowledged the write.
     public static bool SetInput(string key, int v) => InputRule.Valid(v) && WithIdentity(key, h => SetVCPFeature(h, Input, (uint)v), false);
+
+    /// The speaker volume (VCP 0x62) on the monitor's own scale, or null when it does not answer or is not exactly the
+    /// monitor with this device path. VolumeRule.Percent turns it into a percent and drops a garbled answer.
+    public static (int Cur, int Max)? GetVolume(string key) => WithIdentity<(int, int)?>(key, h =>
+        GetVCPFeatureAndVCPFeatureReply(h, Volume, IntPtr.Zero, out uint c, out uint m) ? ((int)Math.Min(c, int.MaxValue), (int)Math.Min(m, int.MaxValue)) : null, null);
+
+    /// Sets the speaker volume to `percent`. The monitor's scale is read first, in the same lock, so the raw value
+    /// always fits the monitor that gets it; without that read nothing is written. True when the monitor acknowledged.
+    public static bool SetVolume(string key, int percent) => WithIdentity(key, h =>
+        GetVCPFeatureAndVCPFeatureReply(h, Volume, IntPtr.Zero, out _, out uint max)
+        && SetVCPFeature(h, Volume, (uint)VolumeRule.Raw(percent, (int)Math.Min(max, int.MaxValue))), false);
 
     /// The monitor's raw value for a code (no scaling), e.g. its color preset; null when it does not answer or is not
     /// exactly the monitor with this device path.
@@ -404,52 +575,133 @@ sealed class Mon {
     public string Label => !string.IsNullOrWhiteSpace(Spec?.Label) ? Spec!.Label! : D.Friendly != "" ? D.Friendly : D.Gdi.Replace(@"\\.\", "");
     public bool On => Cur != null;
 
-    // Inputs (VCP 0x60), opt-in: only a monitor whose config has `inputs` is asked for its capabilities string (in the
-    // background, a few seconds after it is seen). Until that read succeeded nothing is offered, so no value is ever
-    // sent that the monitor was not seen to list. The answer is kept by the monitor's identity (its device path), so a
-    // reconnect does not lose it; a failed read is tried again after 10 s, 60 s, then every 5 minutes.
-    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (List<int>? Listed, DateTime At, int Fails, bool Final)> inputLists = new();
-    static readonly TimeSpan[] inputRetry = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(60), TimeSpan.FromMinutes(5)];
-    bool inputsBusy;
+    // The capabilities string (MCCS), read for every monitor in the background a few seconds after it is seen: it says
+    // which inputs (VCP 0x60) and whether a speaker volume (VCP 0x62) the monitor has. An answer is kept by the
+    // monitor's identity (its device path), so a reconnect does not ask again. A monitor that does not answer is asked
+    // at most three times per connection (after 3 s, then 10 s and 60 s later), and again only after a display change
+    // or wake (ResetCaps): the reply holds that monitor's DDC lock for seconds. Inputs stay opt-in: only a monitor
+    // whose config has `inputs` offers any, and only once the read succeeded, so no value is ever sent that the
+    // monitor was not seen to list.
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (List<int>? Listed, HashSet<int>? Features, bool Final)> caps = new();
+    static readonly TimeSpan[] capsRetry = [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(60)];
+    const int CapsTries = 3;
+    bool capsBusy;
+    int capsFails;   // reads with no answer on this connection (since it was seen, or the last ResetCaps)
     bool WantsInputs => Spec?.Inputs?.Any(c => c?.Value != null) == true;
     /// The inputs to offer and send (InputRule): the configured ones the monitor also lists; none for a monitor that
     /// refused DDC or whose list is not known yet.
     public List<InputChoice> Inputs =>
-        WantsInputs && Reads != ReadState.Silent && inputLists.TryGetValue(Key, out var e) && e.Listed != null ? InputRule.Choices(e.Listed, Spec!.Inputs) : [];
-    /// Reads the capabilities when they are wanted and not known, then calls `done` on the UI thread. A failed read
-    /// is tried again by its own timer (10 s, 60 s, then every 5 minutes) while `alive` says the monitor is still here,
-    /// so it does not depend on the tick or on Automatic being on.
-    public void EnsureInputs(Action done, Func<bool> alive) {
-        if (!WantsInputs || inputsBusy) return;
-        if (inputLists.TryGetValue(Key, out var e)) {
-            if (e.Listed != null || e.Final) return;   // read, or answered with a string that cannot be read: asking again would say the same
-            if (DateTime.UtcNow - e.At < inputRetry[Math.Clamp(e.Fails, 1, inputRetry.Length) - 1]) return;
-        }
-        inputsBusy = true;
-        var key = Key; var label = Label; var ui = SynchronizationContext.Current;
+        WantsInputs && Reads != ReadState.Silent && caps.TryGetValue(Key, out var e) && e.Listed != null ? InputRule.Choices(e.Listed, Spec!.Inputs) : [];
+    /// A display change or wake: a monitor that never answered gets another three tries (the next EnsureCaps), and so
+    /// does a volume read that did not answer (its budget and its 30 s wait start over).
+    public void ResetCaps() {
+        if (!capsBusy) capsFails = 0;
+        if (!volumeBusy) { volumeTries = 0; volumeTriedAt = default; }
+    }
+    /// Reads the capabilities when they are not known, then checks for a volume, and calls `done` on the UI thread
+    /// when either may have changed what is offered. A failed read is tried again by its own timer while `alive` says
+    /// the monitor is still here, so it does not depend on the tick or on Automatic; after three it waits for ResetCaps.
+    public void EnsureCaps(Action done, Func<bool> alive) {
+        if (capsBusy) return;
+        // Read, or answered with a string that cannot be read: asking again would say the same.
+        if (caps.TryGetValue(Key, out var e)) { ProbeVolume(e.Features, done, alive); return; }
+        if (capsFails >= CapsTries) return;
+        capsBusy = true;
+        var key = Key; var label = Label; var ui = SynchronizationContext.Current; bool wantsInputs = WantsInputs;
+        var delay = capsFails == 0 ? TimeSpan.FromSeconds(3) : capsRetry[Math.Min(capsFails, capsRetry.Length) - 1];
         Task.Run(async () => {
-            await Task.Delay(3000);
-            List<int>? listed = null; bool answered = false;
-            try { if (Ddc.CapabilitiesString(key) is { } text) { answered = true; listed = InputRule.Capabilities(text); } } catch { }
+            await Task.Delay(delay);
+            if (!await OnUi(ui, alive)) { capsBusy = false; return; }   // gone while waiting: nothing to ask
+            List<int>? listed = null; HashSet<int>? features = null; bool answered = false;
+            try { if (Ddc.CapabilitiesString(key) is { } text) { answered = true; listed = InputRule.Capabilities(text); features = InputRule.Features(text); } } catch { }
             void Finish(object? _) {
-                int fails = listed != null ? 0 : (inputLists.TryGetValue(key, out var old) ? old.Fails : 0) + 1;
                 bool final = answered && listed == null;   // answered but unreadable: final for this session
-                inputLists[key] = (listed, DateTime.UtcNow, fails, final);
-                inputsBusy = false;
-                if (listed != null || final || fails == 1)
-                    Log.Write(final ? $"display: {label} answered with a capabilities string Daylit cannot read; no inputs are offered"
-                              : listed == null ? $"display: {label} did not report its inputs; none are offered until it does"
-                              : $"display: {label} lists inputs " + (listed.Count == 0 ? "none" : string.Join(", ", listed)));
+                capsBusy = false;
+                if (answered) caps[key] = (listed, features, final); else capsFails++;
+                if (final) Log.Write($"display: {label} answered with a capabilities string Daylit cannot read" + (wantsInputs ? "; no inputs are offered" : ""));
+                else if (!answered && capsFails == 1) Log.Write(wantsInputs ? $"display: {label} did not report its inputs; none are offered until it does"
+                                                                            : $"display: {label} did not send its capabilities; trying again later");
+                else if (!answered && capsFails == CapsTries) Log.Write($"display: {label} did not send its capabilities {CapsTries} times; asking again after the next display change or wake");
+                else if (listed != null && wantsInputs) Log.Write($"display: {label} lists inputs " + (listed.Count == 0 ? "none" : string.Join(", ", listed)));
                 done();
-                if (listed != null || final) return;
-                var wait = inputRetry[Math.Min(fails, inputRetry.Length) - 1] + TimeSpan.FromMilliseconds(200);
-                _ = Task.Delay(wait).ContinueWith(_ => {
-                    void Again(object? __) { if (alive()) EnsureInputs(done, alive); }
-                    if (ui != null) ui.Post(Again, null); else Again(null);
-                });
+                if (!alive()) return;
+                if (answered) { ProbeVolume(features, done, alive); return; }
+                EnsureCaps(done, alive);   // the next try waits its own delay inside
             }
             if (ui != null) ui.Post(Finish, null); else Finish(null);
         });
+    }
+    /// Runs `alive` on the UI thread (where the monitor list lives) and returns its answer.
+    static Task<bool> OnUi(SynchronizationContext? ui, Func<bool> alive) {
+        if (ui == null) return Task.FromResult(alive());
+        var t = new TaskCompletionSource<bool>();
+        ui.Post(_ => { try { t.SetResult(alive()); } catch { t.SetResult(false); } }, null);
+        return t.Task;
+    }
+
+    // Speaker volume (VCP 0x62, VolumeRule): offered only when the capabilities list it (or cannot be read) AND a read
+    // of the volume answers with a value on the monitor's own scale. The read runs in the background, never in the
+    // tick; one that fails is tried twice more, at least 30 s apart, when the monitor is next looked at.
+    int? volume;
+    bool volumeBusy; int volumeTries; DateTime volumeTriedAt;
+    /// The volume the monitor last confirmed, in percent; null when it has none to offer (or refused DDC).
+    public int? Volume { get => Reads == ReadState.Silent ? null : volume; set => volume = value; }   // set: snapshots only
+    /// The newest volume asked for (slider or keys) that has not failed: the next key press steps from it.
+    public int? VolumeAsked;
+    void ProbeVolume(HashSet<int>? features, Action done, Func<bool> alive) {
+        if (volume != null || volumeBusy || volumeTries >= 3 || DateTime.UtcNow - volumeTriedAt < TimeSpan.FromSeconds(30)) return;
+        if (!VolumeRule.Offered(features, true)) return;   // not listed: never asked
+        volumeBusy = true; volumeTries++; volumeTriedAt = DateTime.UtcNow;
+        var key = Key; var label = Label; var ui = SynchronizationContext.Current;
+        Task.Run(() => {
+            int? pct = null;
+            try { if (Ddc.GetVolume(key) is var (c, m)) pct = VolumeRule.Percent(c, m); } catch { }
+            void Finish(object? _) {
+                volumeBusy = false;
+                if (!alive()) return;   // unplugged (or reshuffled) during the read
+                if (VolumeRule.Offered(features, pct != null)) {
+                    volume = pct;
+                    Log.Write($"display: {label} has a speaker volume, now {pct}%");
+                    done();
+                } else if (volumeTries == 1 && features != null) Log.Write($"display: {label} lists a volume but did not report it; it is not offered");
+            }
+            if (ui != null) ui.Post(Finish, null); else Finish(null);
+        });
+    }
+
+    // Volume writes: one at a time, always the newest value, and at most one every 150 ms so a drag does not flood
+    // DDC (the last value of a drag is always sent). A failed write leaves Volume where the monitor last confirmed.
+    static readonly TimeSpan volumeGap = TimeSpan.FromMilliseconds(150);
+    readonly object volumeLock = new();
+    int? volumeWant; bool volumeWriting, volumeFailing;
+    /// Sends `v` soon (Ddc.SetVolume finds the monitor again by its device path) and calls `done` on the UI thread
+    /// with what the monitor said.
+    public void WriteVolumeSoon(int v, Action<bool> done) {
+        VolumeAsked = v;
+        var ui = SynchronizationContext.Current; var key = Key;
+        lock (volumeLock) { volumeWant = v; if (volumeWriting) return; volumeWriting = true; }
+        Task.Run(async () => {
+            var last = DateTime.MinValue;
+            while (true) {
+                var wait = last + volumeGap - DateTime.UtcNow;
+                if (wait > TimeSpan.Zero) await Task.Delay(wait);
+                int x;
+                lock (volumeLock) { if (volumeWant is not int w) { volumeWriting = false; return; } x = w; volumeWant = null; }
+                last = DateTime.UtcNow;
+                bool ok; try { ok = Ddc.SetVolume(key, x); } catch { ok = false; }
+                if (ui != null) ui.Post(_ => Record(ok, x), null); else Record(ok, x);
+            }
+        });
+        void Record(bool ok, int sent) {
+            bool newer; lock (volumeLock) newer = volumeWant != null;
+            if (ok) volume = sent;
+            else if (!newer) VolumeAsked = null;   // the next key press steps from what the monitor confirmed
+            if (ok == volumeFailing) {
+                volumeFailing = !ok;
+                Log.Write(ok ? $"display: {Label} takes volume again" : $"display: {Label} did not take volume {sent}%, or it is not the same single monitor any more");
+            }
+            done(ok);
+        }
     }
     public double[]? HaLevels;                 // Home Assistant's last raw row [day, blindDown, night, nightLights] (-1: none), merged with the local levels each tick in the sun fallback
     public double Day => Spec?.Day ?? Config.DefaultDay;
@@ -590,6 +842,220 @@ sealed class Mon {
 
     public static MonitorConfig? Match(Display d, MonitorConfig[]? specs) =>
         specs != null && MonitorMatch.Best(d.Friendly, specs.Select(s => s.Match)) is int i ? specs[i] : null;
+}
+
+/// Turning a monitor's picture off while its USB hub stays on (DisplayOff.cs has the rules and the state file format).
+/// The display is taken out of the desktop: Windows stops sending it a signal, so the monitor goes to standby the way
+/// it does with the computer asleep, and its hub (webcam, microphone, Ethernet) keeps power. The monitor's own power
+/// button and the DDC power code (0xD6) would switch the hub off too, so neither is ever used.
+/// The change is for this session only (Native.Detach: SetDisplayConfig without saving to Windows' layout database),
+/// so a restart or a new sign-in brings the display back by itself. Daylit brings it back when it quits, when nothing
+/// else shows a desktop, and at the next start after a crash (the state file is %LOCALAPPDATA%\Daylit\display-off.json,
+/// written before every change). Everything here is slow and broadcasts a display change to every window: callers run
+/// it off the UI thread, except at exit, where no other thread may be waiting for the UI.
+static class ScreenOff {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct DisplayDevice {
+        public uint Cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+        public uint StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+    }
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern bool EnumDisplayDevicesW(string? device, uint i, ref DisplayDevice dd, uint flags);
+    const uint PRIMARY = 0x4;
+
+    // `op` is held for a whole change (seconds); `gate` only for a quick look at the list, so the UI thread never waits
+    // behind a change that is broadcasting to its windows.
+    static readonly object op = new(), gate = new();
+    static readonly DisplayOffList list = new();
+    static readonly string File_ = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Daylit", "display-off.json");
+
+    // One rule clears an entry: its monitor (by device path) is seen active in two enumerations in a row, both taken at
+    // least 10 s after the last change Daylit made to it. Nothing else does: not a restore that Windows accepted, not
+    // one sighting right after a change (a detach can still be completing), not the boot (a stale entry after a
+    // restart is harmless: the monitor is seen active and the entry clears). Per entry, in memory only:
+    //  - On: Daylit wants it back (Turn on, quit, a crashed run's file, no other screen left); while it is not seen
+    //    active it is attached again, at most every 10 s. Off: held off on purpose.
+    //  - Changed: the last detach or attach Daylit made; Shown: the last enumeration since then saw it active;
+    //    Streak: settled enumerations in a row that saw it active.
+    sealed class Track { public bool On; public DateTime Changed; public bool Shown; public int Streak; public string? LastWhy; }
+    static readonly Dictionary<string, Track> track = [];
+    static readonly TimeSpan Settle = TimeSpan.FromSeconds(10);
+    static Track TrackOf(string key) => track.TryGetValue(key, out var t) ? t : track[key] = new Track { Changed = DateTime.UtcNow };
+
+    /// Every entry, also one that is back but not settled yet.
+    public static List<DisplayOffEntry> Entries { get { lock (gate) return list.Entries.ToList(); } }
+    /// The entries whose screen is not seen active: what the menus offer to turn on, what counts as off for the rules.
+    public static List<DisplayOffEntry> Off { get { lock (gate) return list.Entries.Where(e => !TrackOf(e.Key).Shown).ToList(); } }
+    public static bool AnyOff { get { lock (gate) return list.Entries.Any(e => !TrackOf(e.Key).Shown); } }
+    public static bool IsEmpty { get { lock (gate) return list.IsEmpty; } }
+    /// Some screen Daylit wants back does not show yet (RetryWanted has work).
+    public static bool AnyWanted { get { lock (gate) return list.Entries.Any(e => TrackOf(e.Key) is { On: true, Shown: false }); } }
+    /// Something on the list is not settled yet: worth enumerating again soon (the controller's short timer).
+    public static bool NeedsWatching {
+        get { lock (gate) return list.Entries.Select(e => TrackOf(e.Key)).Any(t => t.On || t.Streak > 0 || DateTime.UtcNow - t.Changed < 3 * Settle); }
+    }
+
+    /// The screens that show a desktop: attached and not a duplicate (two displays on one source cannot be taken out
+    /// alone, so neither counts). The ones Daylit turned off are not attached, so they are not here.
+    public static List<string> Active(IReadOnlyList<Display> all) =>
+        all.GroupBy(d => d.Gdi).Where(g => g.Count() == 1).Select(g => g.First().Key).ToList();
+
+    /// The GDI name of the main display, or null.
+    public static string? PrimaryGdi() {
+        for (uint i = 0; ; i++) {
+            var a = new DisplayDevice { Cb = (uint)Marshal.SizeOf<DisplayDevice>() };
+            if (!EnumDisplayDevicesW(null, i, ref a, 0)) return null;
+            if ((a.StateFlags & PRIMARY) != 0) return a.DeviceName;
+        }
+    }
+
+    static Native.SavedPath? Parse(string restore) {
+        try { return System.Text.Json.JsonSerializer.Deserialize<Native.SavedPath>(restore); } catch { return null; }
+    }
+
+    /// Takes the display with this device path out of the desktop. Null when Windows took it, else why not (for the log
+    /// and the caller). Refuses whatever DisplayOff.Problem refuses, and anything when the state file cannot be written
+    /// first; a call Windows does not take changes nothing here.
+    public static string? TurnOff(string key, string name) {
+        lock (op) {
+            var all = Native.ActiveDisplays();
+            var d = all.FirstOrDefault(x => x.Key == key);
+            List<DisplayOffEntry> before; List<string> off;
+            lock (gate) { before = list.Entries.ToList(); off = list.Entries.Where(e => !TrackOf(e.Key).Shown).Select(e => e.Key).ToList(); }
+            if (DisplayOff.Problem(key, d?.Internal ?? true, d?.Primary ?? false, Active(all), off) is { } problem) {
+                Log.Write($"display off: {name} not turned off: {DisplayOff.Text(problem)}");
+                return DisplayOff.Text(problem);
+            }
+            DisplayOffEntry? entry = null; bool stored = false;
+            var r = Native.Detach(key, saved => {
+                entry = new DisplayOffEntry(key, name, System.Text.Json.JsonSerializer.Serialize(saved));
+                // In the file before the change: a crash right after it must still bring the screen back at the next start.
+                var next = new DisplayOffList(before); next.TurnedOff(entry);
+                lock (gate) stored = Persist(next);
+                var at = saved.Place() is { } p ? $", {p.W}x{p.H} at {p.X},{p.Y}" : "";
+                if (stored) Log.Write($"display off: taking {name} ({d!.Gdi}{at}) out of the desktop");
+                return stored;
+            }, out var why);
+            if (r is not var (tried, result)) {
+                if (stored) lock (gate) Persist(list);   // written for a change that was not made
+                Log.Write($"display off: {name} not turned off: {why}; nothing changed");
+                return why == "it is the main display" ? DisplayOff.Text(DisplayOffProblem.IsMain) : "Windows did not turn that screen off.";
+            }
+            if (!tried) {
+                Log.Write($"display off: {name} not turned off: the state file could not be written, so it might not come back after a crash");
+                return "Daylit could not save what it needs to turn that screen back on.";
+            }
+            if (result != 0) {
+                lock (gate) Persist(list);
+                Log.Write($"display off: Windows did not take {name} out ({result}); nothing changed");
+                return "Windows did not turn that screen off.";
+            }
+            lock (gate) { list.TurnedOff(entry!); track[key] = new Track { On = false, Changed = DateTime.UtcNow }; Persist(list); }
+            Log.Write(Gone(key) ? $"display off: {name} is off, its USB stays on" : $"display off: Windows took {name} out; it still shows for now and stays on the list");
+            return null;
+        }
+    }
+
+    /// For the log only: the display has left the active ones within 3 s. Nothing is cleared or recorded from this.
+    static bool Gone(string key) {
+        for (int i = 0; i < 12; i++) {
+            if (i > 0) Thread.Sleep(250);
+            if (!Native.ActiveDisplays().Any(x => x.Key == key)) return true;
+        }
+        return false;
+    }
+
+    /// Brings one screen back (an explicit Turn on, also while a detach may still be completing). True when Windows
+    /// took the attach; the entry is cleared later, once the monitor is seen active in settled enumerations.
+    public static bool TurnOn(string key) { lock (op) return Attach(key, "asked", force: true); }
+
+    /// Every screen on the list is wanted back and attached now. Waits at most 10 s for a change under way (at exit
+    /// this runs on the UI thread, which that change may be broadcasting to). Returns how many Windows did not take.
+    public static int RestoreAll(string why) {
+        List<string> keys; lock (gate) keys = list.Keys;
+        if (keys.Count == 0) return 0;
+        if (!Monitor.TryEnter(op, TimeSpan.FromSeconds(10))) { Log.Write($"display off: another change is still under way; nothing brought back ({why})"); return keys.Count; }
+        try { return keys.Count(k => !Attach(k, why, force: true)); } finally { Monitor.Exit(op); }
+    }
+
+    /// Screens Daylit wants back that are not seen active are attached again, at most every 10 s each: a monitor that
+    /// shows up late (a dock after start), or a detach that completed after a Turn on. Called after every enumeration.
+    public static void RetryWanted() {
+        List<string> keys;
+        lock (gate) keys = list.Entries.Where(e => TrackOf(e.Key) is { On: true, Shown: false } t && DateTime.UtcNow - t.Changed >= Settle).Select(e => e.Key).ToList();
+        if (keys.Count == 0) return;
+        lock (op) foreach (var k in keys) Attach(k, "again", force: false);
+    }
+
+    /// Marks the entry wanted on and attaches it on its own monitor (Native.Attach finds it by device path). The caller
+    /// holds `op`. A failure is logged when its reason changes, so a retry every 10 s does not fill the log.
+    static bool Attach(string key, string why, bool force) {
+        DisplayOffEntry? e; Track t;
+        lock (gate) { e = list.Entry(key); if (e == null) return true; t = TrackOf(key); t.On = true; }
+        string? problem; int? r;
+        if (Parse(e.Restore) is not { } saved) { problem = "what Daylit saved for it cannot be read"; r = null; }
+        else { r = Native.Attach(key, saved, out problem); if (r is int code && code != 0) problem = $"Windows refused ({code})"; }
+        lock (gate) { t.Changed = DateTime.UtcNow; t.Shown = false; t.Streak = 0; }
+        if (r == 0) {
+            t.LastWhy = null;
+            var now = Native.PlaceOf(key);
+            Log.Write($"display off: bringing {e.Name} back ({why})" + (now is { } n ? $", {n.W}x{n.H} at {n.X},{n.Y}" : ""));
+            return true;
+        }
+        if (force || problem != t.LastWhy) Log.Write($"display off: {e.Name} not back ({why}): {problem}; it stays on the list");
+        t.LastWhy = problem;
+        return false;
+    }
+
+    /// After an enumeration taken at `seenAt`: notes which entries show, and clears the ones that have settled as
+    /// active (the rule above). An enumeration from before an entry's last change says nothing about it.
+    public static List<DisplayOffEntry> Observe(IReadOnlyCollection<string> online, DateTime seenAt) {
+        lock (gate) {
+            var back = new List<DisplayOffEntry>();
+            foreach (var e in list.Entries) {
+                var t = TrackOf(e.Key);
+                if (seenAt < t.Changed) continue;
+                t.Shown = online.Contains(e.Key);
+                t.Streak = !t.Shown ? 0 : seenAt - t.Changed >= Settle ? t.Streak + 1 : t.Streak;
+                if (t.Streak >= 2) back.Add(e);
+            }
+            foreach (var e in back) { list.TurnedOn(e.Key); track.Remove(e.Key); Log.Write($"display off: {e.Name} is on again"); }
+            if (back.Count > 0) Persist(list);
+            return back;
+        }
+    }
+
+    /// At start: the screens a Daylit that did not exit cleanly (or that quit before they had settled) left on the list
+    /// are wanted back. One already active is attached as a no-op and clears once seen; one whose monitor is not here yet
+    /// is tried again after every enumeration until it shows.
+    public static void RecoverAfterCrash() {
+        string text;
+        try { if (!File.Exists(File_)) return; text = File.ReadAllText(File_); } catch (Exception e) { Log.Write("display off: " + e.Message); return; }
+        var entries = DisplayOff.Decode(text);
+        if (entries == null) { Log.Write("display off: the state file cannot be read; removed"); Delete(); return; }
+        if (entries.Count == 0) { Delete(); return; }
+        lock (gate) foreach (var e in entries) { list.TurnedOff(e); track[e.Key] = new Track { On = true, Changed = DateTime.MinValue }; }
+        int left = RestoreAll("left on the list by the last run");
+        Log.Write($"display off: {entries.Count} screen(s) on the list from the last run; {left} not back yet"
+                  + (left > 0 ? ", tried again after every display change until each shows" : ""));
+    }
+
+    /// Written whole to a new file and moved over the old one, so a crash never leaves half a file; none when empty.
+    /// False when it could not be written (or removed).
+    static bool Persist(DisplayOffList l) {
+        try {
+            if (l.IsEmpty) { if (File.Exists(File_)) File.Delete(File_); return true; }
+            Directory.CreateDirectory(Path.GetDirectoryName(File_)!);
+            var tmp = File_ + ".tmp";
+            File.WriteAllText(tmp, DisplayOff.Encode(l));
+            File.Move(tmp, File_, true);
+            return true;
+        } catch (Exception e) { Log.Write("display off: could not save the state file: " + e.Message); return false; }
+    }
+    static void Delete() { try { File.Delete(File_); } catch { } }
 }
 
 sealed class ColorMemory {

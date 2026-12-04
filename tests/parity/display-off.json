@@ -1,0 +1,38 @@
+{
+  "about": "Turning a monitor's picture off with its USB hub kept on (DisplayOff / DisplayOff.cs): which screen may be turned off, the list of screens held off, picking a screen by name and reading the state file. `problem` is unknown, alreadyOff, builtIn, isMain, onlyScreen or null.",
+  "cases": [
+    {"name": "an external screen may be turned off while another one is active", "fn": "problem", "in": {"target": "b", "builtIn": false, "isMain": false, "active": ["a", "b"], "off": []}, "out": null},
+    {"name": "the last active screen is refused", "fn": "problem", "in": {"target": "a", "builtIn": false, "isMain": false, "active": ["a"], "off": ["b"]}, "out": "onlyScreen"},
+    {"name": "a screen that is not active is unknown", "fn": "problem", "in": {"target": "z", "builtIn": false, "isMain": false, "active": ["a", "b"], "off": []}, "out": "unknown"},
+    {"name": "a screen already off is reported as off", "fn": "problem", "in": {"target": "b", "builtIn": false, "isMain": false, "active": ["a"], "off": ["b"]}, "out": "alreadyOff"},
+    {"name": "the built-in screen is refused", "fn": "problem", "in": {"target": "a", "builtIn": true, "isMain": false, "active": ["a", "b"], "off": []}, "out": "builtIn"},
+    {"name": "the main screen is refused", "fn": "problem", "in": {"target": "a", "builtIn": false, "isMain": true, "active": ["a", "b"], "off": []}, "out": "isMain"},
+    {"name": "a third screen may be turned off while one is already off", "fn": "problem", "in": {"target": "c", "builtIn": false, "isMain": false, "active": ["a", "c"], "off": ["b"]}, "out": null},
+    {"name": "with nothing active every screen is unknown", "fn": "problem", "in": {"target": "a", "builtIn": false, "isMain": false, "active": [], "off": []}, "out": "unknown"},
+
+    {"name": "everything comes back when no screen shows a desktop", "fn": "mustRestoreNow", "in": {"active": 0, "off": 1}, "out": true},
+    {"name": "nothing to restore when none is held off", "fn": "mustRestoreNow", "in": {"active": 0, "off": 0}, "out": false},
+    {"name": "no rush while a screen is active", "fn": "mustRestoreNow", "in": {"active": 1, "off": 2}, "out": false},
+
+    {"name": "turning screens off keeps their order", "fn": "list", "in": {"steps": [{"op": "off", "key": "b", "name": "B", "restore": "2"}, {"op": "off", "key": "c", "name": "C", "restore": "3"}]}, "out": {"keys": ["b", "c"], "returned": []}},
+    {"name": "turning a screen off twice keeps one record, the latest, last", "fn": "list", "in": {"steps": [{"op": "off", "key": "b", "name": "B", "restore": "2"}, {"op": "off", "key": "c", "name": "C", "restore": "3"}, {"op": "off", "key": "b", "name": "B", "restore": "9"}]}, "out": {"keys": ["c", "b"], "returned": []}},
+    {"name": "turning a screen on forgets it", "fn": "list", "in": {"steps": [{"op": "off", "key": "b", "name": "B", "restore": "2"}, {"op": "on", "key": "b"}]}, "out": {"keys": [], "returned": []}},
+    {"name": "turning on a screen that was not off changes nothing", "fn": "list", "in": {"steps": [{"op": "off", "key": "b", "name": "B", "restore": "2"}, {"op": "on", "key": "x"}]}, "out": {"keys": ["b"], "returned": []}},
+    {"name": "a screen that is online again is forgotten and reported", "fn": "list", "in": {"steps": [{"op": "off", "key": "b", "name": "B", "restore": "2"}, {"op": "off", "key": "c", "name": "C", "restore": "3"}, {"op": "reconcile", "online": ["a", "b"]}]}, "out": {"keys": ["c"], "returned": ["b"]}},
+    {"name": "a screen still missing stays held off", "fn": "list", "in": {"steps": [{"op": "off", "key": "b", "name": "B", "restore": "2"}, {"op": "reconcile", "online": ["a"]}]}, "out": {"keys": ["b"], "returned": []}},
+
+    {"name": "an exact name wins over a part of another", "fn": "pick", "in": {"match": "dell s2725qc", "names": ["Dell S2725QC", "Dell S2725QC 2"]}, "out": 0},
+    {"name": "a part of one name picks it", "fn": "pick", "in": {"match": "s27", "names": ["LG 27UP850", "Dell S2725QC"]}, "out": 1},
+    {"name": "a part that fits two names is ambiguous", "fn": "pick", "in": {"match": "dell", "names": ["Dell U2723QE", "Dell S2725QC"]}, "out": "many"},
+    {"name": "two screens with the same exact name are ambiguous", "fn": "pick", "in": {"match": "Dell", "names": ["Dell", "Dell"]}, "out": "many"},
+    {"name": "a name that fits nothing", "fn": "pick", "in": {"match": "BenQ", "names": ["Dell S2725QC"]}, "out": "none"},
+    {"name": "an empty name fits nothing", "fn": "pick", "in": {"match": "  ", "names": ["Dell S2725QC"]}, "out": "none"},
+
+    {"name": "a state file is read", "fn": "decode", "in": {"text": "{\"off\": [{\"key\": \"u1\", \"name\": \"Dell\", \"restore\": \"7\"}]}"}, "out": [{"key": "u1", "name": "Dell", "restore": "7"}]},
+    {"name": "a file written by an older Daylit with a boot stamp is still read", "fn": "decode", "in": {"text": "{\"boot\": 1000, \"off\": [{\"key\": \"u1\", \"name\": \"Dell\", \"restore\": \"7\"}]}"}, "out": [{"key": "u1", "name": "Dell", "restore": "7"}]},
+    {"name": "a repeated key and an entry with no key or restore are dropped", "fn": "decode", "in": {"text": "{\"off\": [{\"key\": \"u1\", \"name\": \"A\", \"restore\": \"7\"}, {\"key\": \"u1\", \"name\": \"B\", \"restore\": \"8\"}, {\"key\": \"\", \"name\": \"C\", \"restore\": \"9\"}, {\"key\": \"u2\", \"name\": \"D\", \"restore\": \"\"}]}"}, "out": [{"key": "u1", "name": "A", "restore": "7"}]},
+    {"name": "text that is not a state file cannot be read", "fn": "decode", "in": {"text": "not json"}, "out": null},
+    {"name": "a file with no list cannot be read", "fn": "decode", "in": {"text": "{}"}, "out": null},
+    {"name": "an encoded list reads back the same", "fn": "roundTrip", "in": {"entries": [{"key": "u1", "name": "Dell", "restore": "7"}, {"key": "u2", "name": "LG", "restore": "8"}]}, "out": [{"key": "u1", "name": "Dell", "restore": "7"}, {"key": "u2", "name": "LG", "restore": "8"}]}
+  ]
+}

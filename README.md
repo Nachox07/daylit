@@ -157,6 +157,13 @@ and when night starts, and shows each step with the numbers right now
   monitor, the gear menu gets *Switch to HDMI 1*-style items and a hotkey sends the monitor to the input you set, over
   DDC/CI. Only inputs you list are offered; Windows also requires the monitor to report them in its capabilities, and
   macOS (`m1ddc` cannot read that list) trusts your list ([details](docs/setup.md#switching-the-monitors-input)).
+- **Monitor volume**: a speaker slider in the monitor's card and `⌃⌥⌘→/←` (Windows `Ctrl+Alt+Right/Left`) keys, over DDC/CI, only
+  for monitors that report a volume ([details](docs/setup.md#monitor-volume)).
+- **Turn a monitor's picture off and keep its USB on**: the monitor's power button also kills its USB hub (webcam, Ethernet).
+  *Turn Off (Keep USB)* in the gear menu, `⌃⌥⌘O` / `Ctrl+Alt+O` and on macOS `Daylit --display off <screen>` take the screen out
+  of the desktop instead, so it goes to standby with USB on. Macs use a private call, Windows detaches the display; the last
+  active screen is never turned off and everything comes back when Daylit quits
+  ([details](docs/setup.md#turning-a-monitors-picture-off-and-keeping-its-usb-on)).
 - **Dim below the monitor's lowest level**, optional: a per-monitor `dimBelow` (Settings → Displays, or `"dimBelow": 60` in the
   config) extends the one scale downwards. The slider and the automatic levels then run from a darkened picture
   (the display's gamma, with the monitor's own brightness held at 0) up through the monitor's own range, and
@@ -174,7 +181,7 @@ and when night starts, and shows each step with the numbers right now
   asks for the Screen Recording permission only when the first window is opened, and the capture stops when it is closed
   ([details](docs/setup.md#extra-screens-and-picture-in-picture-macos)).
 - **Resolution, sharp text and refresh rate (macOS)** per monitor in Settings → Resolution. A change goes back by itself after 15 seconds unless you press *Keep* ([details](docs/setup.md#resolution-sharp-text-and-refresh-rate-macos)).
-- **Display layouts and turning a screen off (macOS)** in Settings → Layouts: save which screen is main, where each sits, what mirrors what and each screen's resolution, and apply it later with the same 15-second *Keep* / *Go Back*. A layout that cannot be applied in full changes nothing. *Turn Off* mirrors a screen into the main one, for Daylit only ([details](docs/setup.md#display-layouts-and-turning-a-display-off-macos)).
+- **Display layouts and turning a screen off (macOS)** in Settings → Layouts: save which screen is main, where each sits, what mirrors what and each screen's resolution, and apply it later with the same 15-second *Keep* / *Go Back*. A layout that cannot be applied in full changes nothing. *Mirror* mirrors a screen into the main one, for Daylit only; *Turn Off (Keep USB)* turns its picture off with the USB hub kept on ([details](docs/setup.md#display-layouts-and-turning-a-display-off-macos)).
 
 ## Settings on more than one Mac
 

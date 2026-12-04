@@ -1,0 +1,316 @@
+// Turn a monitor's picture off and keep its USB on (macOS only).
+//
+// Why: the monitor's own power button also switches its USB hub off (webcam, microphone, Ethernet behind it). Taking the
+// display out of the desktop instead leaves the monitor with no signal, so it goes to standby with the hub still powered.
+// How: the private SkyLight call SLSConfigureDisplayEnabled (CGSConfigureDisplayEnabled in CoreGraphics on older systems),
+// inside one display configuration. It is looked up at run time; when the symbol is missing or the call fails Daylit says
+// so and changes nothing. The DDC power code 0xD6=5 is the power button and is never used.
+//
+// A screen disabled this way stays disabled for the login session, also when Daylit crashes or is killed. So:
+//  - everything Daylit turned off comes back when Daylit quits (menu, SIGTERM, SIGINT, SIGHUP all end in a normal quit);
+//  - the list is kept in display-off.json (Application Support/Daylit), written before the call and cleared when empty,
+//    and the next launch turns those screens back on. There is no boot stamp: an entry is cleared only when that same monitor
+//    (by UUID) is seen active, and one whose identity cannot be confirmed is kept, so a stale entry after a restart is harmless;
+//  - when no other screen is left (the others unplugged), everything comes back at once.
+// A screen macOS lists again by itself (unplugged and plugged, woken) is forgotten after a 10 s grace.
+// Rules and the list bookkeeping: DaylitCore/DisplayOff.swift (shared with Windows). Windows has no twin of this file:
+// its own mechanism is in windows/App.cs and Displays.cs.
+import AppKit
+import CoreGraphics
+import DaylitCore
+import VirtualDisplay
+
+/// The private call, found at run time.
+enum SkyLight {
+    typealias ConfigureF = @convention(c) (CGDisplayConfigRef?, CGDirectDisplayID, Bool) -> Int32
+    /// The first symbol found, and its name for the log.
+    static let found: (name: String, call: ConfigureF)? = {
+        for (path, name) in [("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", "SLSConfigureDisplayEnabled"),
+                             ("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", "CGSConfigureDisplayEnabled")] {
+            if let h = dlopen(path, RTLD_NOW), let sym = dlsym(h, name) { return (name, unsafeBitCast(sym, to: ConfigureF.self)) }
+        }
+        return nil
+    }()
+
+    /// Enables or disables one display, for the login session.
+    static func set(_ id: CGDirectDisplayID, enabled: Bool) -> DisplayCall {
+        guard let f = found else { return .refused("this macOS has no SLSConfigureDisplayEnabled or CGSConfigureDisplayEnabled") }
+        var cfg: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { return .refused("CGBeginDisplayConfiguration failed") }
+        let r = f.call(cfg, id, enabled)
+        guard r == 0 else { CGCancelDisplayConfiguration(cfg); return .refused("\(f.name) returned \(r)") }
+        // Complete consumes the handle: a failure here is not cancelled, and the change may have gone through.
+        let c = CGCompleteDisplayConfiguration(cfg, .forSession)
+        return c == .success ? .done : .uncertain("CGCompleteDisplayConfiguration returned \(c.rawValue)")
+    }
+}
+
+@MainActor final class ScreenOff: ObservableObject {
+    static let shared = ScreenOff()
+
+    @Published private(set) var list = DisplayOff.List()
+    /// When each screen was turned off (system uptime): a screen still listed in the first seconds is not "back".
+    private var since: [String: Double] = [:]
+    private static let grace: Double = 10
+    private var observer: NSObjectProtocol?
+    private var restoring = false
+    /// Screens this process turned off itself (not read from the file): their saved display number was read from a live screen.
+    private var ownTurnedOff: Set<String> = []
+    /// Screens an earlier Daylit left off that are not confirmed back yet. Kept apart from screens held off on purpose: they are
+    /// retried at every display change (a dock may appear long after launch) until each is seen active.
+    private var awaitingRecovery: Set<String> = []
+    /// This process holds the per-user lock (InstanceLock): only then may it turn screens off, answer `--display` or recover
+    /// from the state file. Two processes (an unbundled copy next to the app) must never write the same recovery file.
+    private(set) var ownsLock = false
+    var answers: [String: TV.Answer] = [:]   // by request id, for the command line (ScreenOffCommand.swift)
+    weak var model: Daylit?
+
+    // MARK: the state file
+
+    private static var url: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Daylit/display-off.json")
+    }
+
+    /// Writes the record (removes the file when the list is empty). False when it could not be written.
+    @discardableResult private func persist() -> Bool { persist(list) }
+
+    /// Writes this list (the flow hands over the list it means, never the property: see DisplayOffFlow.turnOff).
+    @discardableResult private func persist(_ l: DisplayOff.List) -> Bool {
+        do {
+            if l.isEmpty { try? FileManager.default.removeItem(at: Self.url); return true }
+            try FileManager.default.createDirectory(at: Self.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            guard let data = DisplayOff.encode(l) else { return false }
+            try data.write(to: Self.url, options: .atomic)
+            return true
+        } catch { Log.write("display off: could not write display-off.json: \(error.localizedDescription)"); return false }
+    }
+
+    // MARK: reading the screens
+
+    typealias Seen = ScreenState
+
+    /// Every online screen that is not one of Daylit's virtual screens.
+    func seen() -> [Seen] {
+        var names: [CGDirectDisplayID: String] = [:]
+        for s in NSScreen.screens { if let n = s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID { names[n] = s.localizedName } }
+        let tv = TVMode.shared.displayID
+        return onlineDisplays().compactMap { id in
+            guard id != tv, !DLVirtualScreen.isDaylitScreen(id),
+                  let u = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue(), case let uuid = CFUUIDCreateString(nil, u) as String, !uuid.isEmpty else { return nil }
+            let mirrored = CGDisplayMirrorsDisplay(id) != kCGNullDirectDisplay
+            return Seen(id: id, uuid: uuid, name: names[id] ?? "Screen", builtIn: CGDisplayIsBuiltin(id) != 0, main: CGDisplayIsMain(id) != 0,
+                        active: CGDisplayIsActive(id) != 0 && !mirrored, inMirrorSet: CGDisplayIsInMirrorSet(id) != 0, asleep: CGDisplayIsAsleep(id) != 0)
+        }
+    }
+
+    /// Why this screen may not be turned off, or nil. Also when nothing may change the screens right now.
+    func problem(_ uuid: String) -> String? { blocked() ?? DisplayOffFlow.check(uuid, in: seen(), off: list.keys) }
+
+    /// Why nothing may change right now: another process owns the screens, or something else is changing them.
+    private func blocked() -> String? {
+        if !ownsLock { return "Another Daylit is running and owns the screens. Use that one." }
+        return busyReason()
+    }
+
+    /// Nothing else may be changing the screens: a layout trial, a resolution trial, TV mode, or a screen mirrored by Daylit.
+    private func busyReason() -> String? {
+        if SkyLight.found == nil { return "This macOS does not have the call Daylit needs for this, so nothing was changed." }
+        if TVMode.shared.busy || model?.tvOn == true { return "TV mode is on. Turn it off first." }
+        if ScreenLayouts.shared.busy || ScreenModes.shared.trials.needsTimer { return "A layout or resolution change is waiting for Keep. Answer it first." }
+        if !ScreenLayouts.shared.turnedOff.isEmpty { return "A screen is mirrored by Daylit (Settings → Layouts). Turn it back on first." }
+        return nil
+    }
+
+    // MARK: turning off and on
+
+    /// A menu click has no other place to say why nothing happened.
+    static func report(_ problem: String?) {
+        guard let problem else { return }
+        let a = NSAlert()
+        a.messageText = "Daylit could not do that"
+        a.informativeText = problem
+        a.runModal()
+    }
+
+    /// Turns the picture of the screen off. Nil when done, else the reason it was not (also logged). The order of the steps
+    /// (record, last check against the list from before, call with the last reading's display number) is DisplayOffFlow.turnOff.
+    @discardableResult func turnOff(_ uuid: String) -> String? {
+        let out = DisplayOffFlow.turnOff(uuid, list: list, blocked: blocked(), read: { self.seen() }, persist: { self.persist($0) },
+                                         disable: { id in
+            Log.write("display off: calling \(SkyLight.found?.name ?? "?") to disable display \(id)")
+            return SkyLight.set(id, enabled: false)
+        })
+        list = out.list
+        switch out.result {
+        case .refused(let why):
+            Log.write("display off: not turned off: \(why)")
+            return why
+        case .uncertain(let name, let err):
+            ownTurnedOff.insert(uuid)
+            // It may have been applied: the record stays until the screen is seen active again (screensChanged) or turned on.
+            since[uuid] = ProcessInfo.processInfo.systemUptime
+            Log.write("display off: \(name): outcome unclear (\(err)); keeping it on the list until it is seen active again")
+            watch()
+            return "macOS gave an unclear answer (\(err)). If the screen went dark, Turn On brings it back; Daylit keeps track of it."
+        case .done(let name):
+            ownTurnedOff.insert(uuid)
+            since[uuid] = ProcessInfo.processInfo.systemUptime
+            Log.write("display off: \(name) turned off; its USB stays on. Daylit turns it back on when it quits")
+            watch()
+            return nil
+        }
+    }
+
+    /// Every display is asleep right now (macOS then lists none as active and refuses every change).
+    func asleep() -> Bool { DisplayOffFlow.allAsleep(seen()) }
+
+    /// Who owns a display number right now, when macOS says.
+    private static func uuidOf(_ id: UInt32) -> String? {
+        guard let u = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() else { return nil }
+        let s = CFUUIDCreateString(nil, u) as String
+        return s.isEmpty ? nil : s
+    }
+
+    /// Turns a screen back on. Nil when done, else why not.
+    @discardableResult func turnOn(_ uuid: String) -> String? {
+        guard ownsLock || ScreenOff.restoringAtQuit, let e = list.entry(uuid) else { return DisplayOffProblem.unknown.text }
+        if asleep() { return DisplayOffFlow.asleepText }   // nothing is sent and nothing is cleared while the displays sleep
+        let id: UInt32
+        switch DisplayOffFlow.restoreStep(e, screens: seen(), trusted: ownTurnedOff.contains(uuid), uuidOf: Self.uuidOf) {
+        case .alreadyActive:
+            list.turnedOn(uuid); ownTurnedOff.remove(uuid); since[uuid] = nil; persist(); watch()
+            Log.write("display off: \(e.name) is already back on")
+            return nil
+        case .unclear(let why):
+            Log.write("display off: \(e.name): not touching anything, \(why); it stays on the list")
+            return "\(e.name) could not be identified right now (\(why)). Daylit tries again at the next screen change; unplugging it and plugging it in again, or logging out, also brings it back."
+        case .enable(let n): id = n
+        }
+        Log.write("display off: turning \(e.name) back on (id \(id))")
+        switch SkyLight.set(id, enabled: true) {
+        case .done: break
+        case .refused(let err), .uncertain(let err):
+            Log.write("display off: \(e.name) did not come back: \(err)")
+            return "macOS would not turn \(e.name) back on (\(err)). Unplugging it and plugging it in again, or logging out, brings it back."
+        }
+        // The entry goes only once that very monitor is seen active: a successful call is not proof.
+        guard Self.waitActive(uuid) else {
+            Log.write("display off: \(e.name) was asked to come back but is not active yet; keeping it on the list")
+            watch()
+            return "\(e.name) was asked to come back but macOS does not show it yet. Daylit keeps trying; unplugging it and plugging it in again also works."
+        }
+        list.turnedOn(uuid); ownTurnedOff.remove(uuid); since[uuid] = nil; persist()
+        Log.write("display off: \(e.name) is back on")
+        watch()
+        return nil
+    }
+
+    /// True while Daylit is quitting: it restores even without the lock (it cannot have written anything without it).
+    nonisolated(unsafe) static var restoringAtQuit = false
+
+    /// Waits up to 2 s for macOS to show the screen as active.
+    private static func waitActive(_ uuid: String) -> Bool {
+        for _ in 0..<20 {
+            if shared.seen().contains(where: { $0.uuid == uuid && $0.active }) { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        return false
+    }
+
+    /// The hotkey: any screen held off comes back; otherwise the screen with the active window goes off, when it may.
+    func hotkey() {
+        if !list.isEmpty { restoreAll("hotkey"); return }
+        let focused = Focus.screenID().flatMap { f in seen().first { $0.id == f } }
+        guard let t = focused, turnOff(t.uuid) == nil else { NSSound.beep(); return }
+    }
+
+    /// Everything Daylit turned off comes back. At quit and when no screen is left. A screen that will not come back stays
+    /// in the file for the next launch.
+    func restoreAll(_ why: String) {
+        guard !list.isEmpty, !restoring else { return }
+        restoring = true; defer { restoring = false }
+        Log.write("display off: bringing \(list.entries.count) screen(s) back (\(why))")
+        for e in list.entries { _ = turnOn(e.key) }
+        if !list.isEmpty { Log.write("display off: \(list.entries.map(\.name).joined(separator: ", ")) did not come back; the next launch tries again") }
+    }
+
+    // MARK: at launch, and while something is off
+
+    /// At launch: the screens a crashed or killed Daylit left off in this login session come back.
+    func recover() {
+        listenForQuit()
+        ownsLock = InstanceLock.take()
+        guard ownsLock else { Log.write("display off: another Daylit holds the lock; this one neither turns screens off nor recovers"); return }
+        guard let data = try? Data(contentsOf: Self.url), !data.isEmpty else { return }
+        guard let entries = DisplayOff.decode(data) else {
+            Log.write("display off: display-off.json is unreadable, ignored")
+            try? FileManager.default.removeItem(at: Self.url)
+            return
+        }
+        if entries.isEmpty { try? FileManager.default.removeItem(at: Self.url); return }
+        // Every entry is in memory (and in the file) before the first one is restored, so a restore that succeeds can never
+        // delete the record of one that has not been tried yet. The observer is on from the start.
+        list = DisplayOff.List(entries)
+        for e in entries { since[e.key] = -.infinity }
+        awaitingRecovery = Set(entries.map(\.key))
+        watch()
+        Log.write("display off: an earlier Daylit left \(entries.count) screen(s) off; bringing them back")
+        retryRecovery("launch")
+        // Timed retries as well as the one at every display change.
+        for t in [5.0, 15, 45] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { ScreenOff.shared.retryRecovery("retry after \(Int(t)) s") } }
+        }
+    }
+
+    /// Tries again every screen still awaiting recovery; one that is back (or gone from the list) stops waiting.
+    func retryRecovery(_ why: String) {
+        awaitingRecovery = awaitingRecovery.filter { list.contains($0) }
+        guard ownsLock, !awaitingRecovery.isEmpty, !restoring, !asleep() else { return }   // asleep: the wake retries (no log, no calls)
+        restoring = true; defer { restoring = false }
+        for key in awaitingRecovery.sorted() {
+            if turnOn(key) == nil { awaitingRecovery.remove(key) }
+        }
+        if !awaitingRecovery.isEmpty { Log.write("display off: \(awaitingRecovery.count) screen(s) still to bring back (\(why)); trying again at the next screen change") }
+        model?.syncPowerHotkey()
+    }
+
+    private func listenForQuit() {
+        // The signal sources (SIGTERM, SIGINT, SIGHUP) are set up in VirtualScreens.listen and end in a normal quit.
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { ScreenOff.restoringAtQuit = true; ScreenOff.shared.restoreAll("Daylit is quitting") }
+        }
+        // The displays woke (also from display sleep alone, which didWake does not cover): look again once they have settled.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { _ in
+            for t in [2.0, 8] { DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { ScreenOff.shared.screensChanged(why: "displays woke") } } }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { MainActor.assumeIsolated { ScreenOff.shared.screensChanged(why: "wake") } }
+        }
+    }
+
+    /// The screen-change observer exists only while something is off.
+    private func watch() {
+        if list.isEmpty, let o = observer { NotificationCenter.default.removeObserver(o); observer = nil }
+        else if !list.isEmpty, observer == nil {
+            observer = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { ScreenOff.shared.screensChanged(why: "display change") }
+            }
+        }
+    }
+
+    /// A screen macOS lists again is no longer off; with no active screen left everything comes back.
+    func screensChanged(why: String) {
+        guard !list.isEmpty else { return }
+        let s = seen()
+        // While the displays sleep no screen is "active": that is not evidence that one is gone or back, so nothing is cleared,
+        // restored or logged. The wake notification comes back here.
+        guard !DisplayOffFlow.allAsleep(s) else { return }
+        retryRecovery(why)
+        guard !list.isEmpty else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let settled = s.filter(\.active).map(\.uuid).filter { now - (since[$0] ?? -.infinity) > Self.grace }
+        for e in list.reconcile(online: settled) { since[e.key] = nil; Log.write("display off: \(e.name) is back by itself (\(why))") }
+        persist(); watch()
+        if DisplayOff.mustRestoreNow(active: s.filter(\.active).count, off: list.entries.count) { restoreAll("no other screen is left") }
+    }
+}

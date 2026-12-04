@@ -1,0 +1,37 @@
+{
+  "about": "Monitor volume over DDC (VolumeRule / Volume.cs, and the feature list InputRule.features reads from a capabilities string): when volume is offered, the percent to raw scale, and a key press. `listed` null means the monitor's list cannot be read (macOS).",
+  "cases": [
+    {"name": "a typical capabilities string lists the volume feature", "fn": "features", "in": {"text": "(prot(monitor)type(LCD)vcp(02 04 10 12 14(05 08) 60(11 0F) 62 8D D6(01 04 05))mccs_ver(2.2))"}, "out": [2, 4, 16, 18, 20, 96, 98, 141, 214]},
+    {"name": "a string without volume does not list it", "fn": "features", "in": {"text": "(vcp(10 12 60(11)))"}, "out": [16, 18, 96]},
+    {"name": "codes run together are read as pairs", "fn": "features", "in": {"text": "(vcp(10126280))"}, "out": [16, 18, 98, 128]},
+    {"name": "a volume feature with a group is still listed", "fn": "features", "in": {"text": "(vcp(62(00 64) 10))"}, "out": [16, 98]},
+    {"name": "values inside another feature are not features", "fn": "features", "in": {"text": "(vcp(14(62 05) 10))"}, "out": [16, 20]},
+    {"name": "an unreadable string has no feature list", "fn": "features", "in": {"text": "(vcp(10 12 62"}, "out": null},
+    {"name": "an empty string has no feature list", "fn": "features", "in": {"text": ""}, "out": null},
+    {"name": "a string with no vcp group lists nothing", "fn": "features", "in": {"text": "(prot(monitor))"}, "out": []},
+
+    {"name": "volume is offered when the monitor lists it and a read worked", "fn": "offered", "in": {"listed": [16, 98], "readable": true}, "out": true},
+    {"name": "volume is hidden when the monitor does not list it", "fn": "offered", "in": {"listed": [16, 18], "readable": true}, "out": false},
+    {"name": "volume is hidden when the read did not work", "fn": "offered", "in": {"listed": [98], "readable": false}, "out": false},
+    {"name": "without a feature list a working read is enough", "fn": "offered", "in": {"listed": null, "readable": true}, "out": true},
+    {"name": "without a feature list and no read nothing is offered", "fn": "offered", "in": {"listed": null, "readable": false}, "out": false},
+
+    {"name": "50 percent on a 0 to 100 scale", "fn": "raw", "in": {"percent": 50, "max": 100}, "out": 50},
+    {"name": "percent is scaled to the monitor's own maximum", "fn": "raw", "in": {"percent": 50, "max": 255}, "out": 128},
+    {"name": "a percent over 100 is clamped", "fn": "raw", "in": {"percent": 140, "max": 100}, "out": 100},
+    {"name": "a negative percent is clamped", "fn": "raw", "in": {"percent": -5, "max": 100}, "out": 0},
+    {"name": "a monitor that reports no maximum counts as 100", "fn": "raw", "in": {"percent": 30, "max": 0}, "out": 30},
+    {"name": "a nonsense maximum counts as 100", "fn": "raw", "in": {"percent": 30, "max": 99999}, "out": 30},
+
+    {"name": "a raw reading becomes a percent", "fn": "percent", "in": {"raw": 255, "max": 255}, "out": 100},
+    {"name": "a raw reading on a 0 to 100 scale is itself", "fn": "percent", "in": {"raw": 37, "max": 100}, "out": 37},
+    {"name": "a reading above the maximum is garbled and gives nothing", "fn": "percent", "in": {"raw": 48750, "max": 100}, "out": null},
+    {"name": "a negative reading gives nothing", "fn": "percent", "in": {"raw": -1, "max": 100}, "out": null},
+    {"name": "without a maximum the scale is 100", "fn": "percent", "in": {"raw": 40, "max": 0}, "out": 40},
+
+    {"name": "the volume key goes up by 5", "fn": "pressed", "in": {"current": 40, "up": true}, "out": 45},
+    {"name": "the volume key goes down by 5", "fn": "pressed", "in": {"current": 40, "up": false}, "out": 35},
+    {"name": "the volume key stops at 100", "fn": "pressed", "in": {"current": 98, "up": true}, "out": 100},
+    {"name": "the volume key stops at 0", "fn": "pressed", "in": {"current": 3, "up": false}, "out": 0}
+  ]
+}

@@ -28,9 +28,11 @@ static class Program {
         app.ThemeMode = ThemeMode.System;   // Windows 11 Fluent controls, following the system light/dark setting
 #pragma warning restore WPF0001
         app.DispatcherUnhandledException += (_, e) => { Log.Write("error: " + e.Exception); e.Handled = true; };
-        AppDomain.CurrentDomain.UnhandledException += (_, e) => { Log.Write("fatal: " + e.ExceptionObject); Gamma.RestoreAll(); };
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => Gamma.RestoreAll();   // Windows keeps a gamma ramp after its process ends
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => { Log.Write("fatal: " + e.ExceptionObject); Gamma.RestoreAll(); ScreenOff.RestoreAll("crash"); };
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => { Gamma.RestoreAll(); ScreenOff.RestoreAll("exit"); };   // Windows keeps a gamma ramp after its process ends, and a screen out of the desktop
+        app.SessionEnding += (_, _) => ScreenOff.RestoreAll("signing out");
         Gamma.RecoverAfterCrash();
+        ScreenOff.RecoverAfterCrash();   // screens a Daylit that did not exit cleanly left off
         TaskScheduler.UnobservedTaskException += (_, e) => { Log.Write("task: " + e.Exception); e.SetObserved(); };
         var v = typeof(Controller).Assembly.GetName().Version?.ToString(3);
         Log.Write($"start: Daylit {(v is null or "0.0.0" ? "dev" : v)}");
@@ -123,8 +125,8 @@ sealed partial class Controller {
             token.Visible = Source == Source.HomeAssistant;
             foreach (var old in inputItems) menu.Items.Remove(old);
             inputItems.Clear();
-            int at = 2;   // after Open Daylit and Settings…; the separator that was there follows the inputs
-            var actions = InputActions();
+            int at = 2;   // after Open Daylit and Settings…; the separator that was there follows the monitor items
+            var actions = MonitorActions();
             if (actions.Count > 0) { var sep = new WF.ToolStripSeparator(); inputItems.Add(sep); menu.Items.Insert(at++, sep); }
             foreach (var (text, run) in actions) {
                 var item = new WF.ToolStripMenuItem(text, null, (_, _) => run());
@@ -134,10 +136,12 @@ sealed partial class Controller {
         tray = new WF.NotifyIcon { Icon = Theme.SunIcon(), Text = "Daylit", Visible = true, ContextMenuStrip = menu };
         tray.MouseClick += (_, e) => { if (e.Button == WF.MouseButtons.Left) TogglePanel(); };
 
-        keys = new HotkeyWindow(Hotkey, ToggleDark, InputHotkey);
+        keys = new HotkeyWindow(Hotkey, ToggleDark, InputHotkey, VolumeHotkey, PictureHotkey);
         RegisterShortcuts();
 
         timer.Tick += (_, _) => _ = Tick("timer");
+        offWatch.Tick += (_, _) => CheckScreensOff();
+        WatchScreensOff(extend: true);   // screens a crashed run left off that are not back yet
         idleWatch.Tick += (_, _) => {
             bool idle = Win.IdleSeconds() >= Cfg.Tuned.IdleSeconds;
             if (wasIdle && !idle) _ = Tick("back from idle");
@@ -186,8 +190,8 @@ sealed partial class Controller {
             // The old helpers' row must not stand in for the new ones during an outage.
             if (HaCacheRule.Stale(was?.Url, now?.Url, LevelsKey(before), LevelsKey(after))) m.HaLevels = null;
         }
-        foreach (var m in Mons) WantInputs(m);
-        UpdateInputKey(force: true);
+        foreach (var m in Mons) WantCaps(m);
+        UpdateFixedKeys(force: true);
         Log.Write($"config: source {Source}" + (ConfigError != null ? $" — {ConfigError}" : ""));
     }
 
@@ -239,7 +243,7 @@ sealed partial class Controller {
     }
 
     public void Quit() {
-        timer.Stop(); idleWatch.Stop();
+        timer.Stop(); idleWatch.Stop(); offWatch.Stop();
         if (push is { } p) { p.HealthChanged -= StartTimers; p.Update(null); push = null; }   // closing must not restart the timers or reopen
         WatchNetwork(false);
         SystemEvents.PowerModeChanged -= OnPower;
@@ -247,6 +251,7 @@ sealed partial class Controller {
         SystemEvents.UserPreferenceChanged -= OnPrefs;
         keys.Dispose();
         Gamma.RestoreAll();
+        ScreenOff.RestoreAll("quit");   // on the UI thread: the display change it broadcasts reaches our own windows directly
         tray.Visible = false; tray.Dispose();
         app.Shutdown();
     }
@@ -316,10 +321,10 @@ sealed partial class Controller {
             else if (panel.IsVisible) panel.Sync();
         }
     });
-    void OnDisplays(object? s, EventArgs e) => ui.BeginInvoke(() => _ = Later(1500, "displays changed", ForgetContrast));
+    void OnDisplays(object? s, EventArgs e) => ui.BeginInvoke(() => { WatchScreensOff(extend: true); _ = Later(1500, "displays changed", ForgetContrast); });
     /// The configured contrast is written again on the next tick. Called when the delayed tick after a
     /// display change or wake runs, so a tick in between can't use up the write before DDC is ready.
-    void ForgetContrast() { foreach (var m in Mons) { m.ContrastSet = null; m.FailedProfile = m.FailedPreset = null; m.RestoreFailed = false; } _ = ReapplyGamma(); }
+    void ForgetContrast() { foreach (var m in Mons) { m.ContrastSet = null; m.FailedProfile = m.FailedPreset = null; m.RestoreFailed = false; m.ResetCaps(); } _ = ReapplyGamma(); }
     /// A wake or display change may have reset the gamma ramps, or moved the DISPLAYn names: enumerate first (which also
     /// says what is in HDR), then put the dimming back on the same device paths only.
     async Task ReapplyGamma() {
@@ -368,8 +373,11 @@ sealed partial class Controller {
         osd.Flash(m.Label, v, m.D.Gdi);
     }
 
-    /// Asks the monitor for the inputs it lists when its config wants input switching (see Mon.EnsureInputs).
-    void WantInputs(Mon m) => m.EnsureInputs(() => UpdateInputKey(), () => Mons.Contains(m));
+    /// Asks the monitor for its capabilities string (inputs, volume; see Mon.EnsureCaps).
+    void WantCaps(Mon m) => m.EnsureCaps(() => { UpdateFixedKeys(); if (panel?.IsVisible == true) panel.Sync(); }, () => Mons.Contains(m));
+
+    /// The monitor items of the tray and gear menus: input switching, then turning pictures off and on.
+    public List<(string Text, Action Run)> MonitorActions() => [.. InputActions(), .. PictureActions()];
 
     /// "Switch to HDMI 1" for each monitor with inputs to offer; with several monitors the monitor's name goes first
     /// (and a place number when two have the same name).
@@ -400,26 +408,133 @@ sealed partial class Controller {
         if (m != null && Target(m) is int v) SwitchInput(m, v);
     }
 
-    enum InputKeyState { Off, On, Taken }
-    InputKeyState inputKey;
+    // MARK: volume
+
+    /// The speaker slider (and the volume keys): sent in the background, newest value first, a few per second at most
+    /// (Mon.WriteVolumeSoon). A write the monitor refuses leaves the slider at the volume it last confirmed.
+    public void UserVolume(Mon m, int v) {
+        if (m.Volume == null) return;
+        m.WriteVolumeSoon(Math.Clamp(v, 0, 100), _ => { if (panel.IsVisible) panel.Sync(); });
+    }
+
+    /// Ctrl+Alt+→ / ←: the volume of the monitor with the active window (else the first with a volume), one step.
+    void VolumeHotkey(bool up) {
+        var gdi = Win.ForegroundScreen();
+        var m = Mons.FirstOrDefault(x => x.D.Gdi == gdi && x.Volume != null) ?? Mons.FirstOrDefault(x => x.Volume != null);
+        if (m?.Volume is not int confirmed) return;
+        UserVolume(m, VolumeRule.Pressed(m.VolumeAsked ?? confirmed, up));
+        if (panel.IsVisible) panel.Sync();
+    }
+
+    // MARK: turning a picture off (USB kept on)
+
+    /// The last enumeration of the displays (internal ones too): what the menus offer. Every action checks again.
+    List<Display> lastFound = [];
+    bool pictureBusy;
+
+    /// "Turn off picture (keep USB)" for each external monitor that may be turned off (DisplayOff.Problem), with its
+    /// name first when there are several, and "Turn on <name>" for each screen on Daylit's list that does not show.
+    public List<(string Text, Action Run)> PictureActions() {
+        var off = ScreenOff.Off;
+        var offKeys = off.Select(e => e.Key).ToList();
+        var active = ScreenOff.Active(lastFound);
+        var can = Mons.Where(m => DisplayOff.Problem(m.Key, m.D.Internal, m.D.Primary, active, offKeys) == null).ToList();
+        var labels = InputRule.MenuLabels(can.Select(m => m.Label).ToList());
+        var list = can.Select((m, n) => ((Mons.Count > 1 ? $"{labels[n]}: " : "") + "Turn off picture (keep USB)", (Action)(() => TurnOffPicture(m.Key, m.Label)))).ToList();
+        list.AddRange(off.Select(e => ($"Turn on {e.Name}", (Action)(() => TurnOnPicture(e.Key)))));
+        return list;
+    }
+
+    /// Ctrl+Alt+O: brings back every screen Daylit turned off; with none off, turns off the one with the active window.
+    void PictureHotkey() {
+        if (ScreenOff.AnyOff) { RunPicture("turn on", () => ScreenOff.RestoreAll("shortcut")); return; }
+        var gdi = Win.ForegroundScreen();
+        var here = lastFound.Where(x => x.Gdi == gdi).ToList();
+        if (here.Count != 1) { Log.Write("display off: the active window's screen is not a single display; nothing turned off"); return; }
+        var d = here[0];
+        TurnOffPicture(d.Key, Mons.FirstOrDefault(x => x.Key == d.Key)?.Label ?? (d.Friendly != "" ? d.Friendly : d.Gdi));
+    }
+
+    public void TurnOffPicture(string key, string name) => RunPicture("turn off", () => ScreenOff.TurnOff(key, name));
+    public void TurnOnPicture(string key) => RunPicture("turn on", () => ScreenOff.TurnOn(key));
+
+    /// One display change at a time, off the UI thread (it is slow and broadcasts to every window); then the monitor
+    /// list is read again. A request while one runs is dropped, not queued: the keys must not stack up changes.
+    async void RunPicture(string what, Func<object?> op) {
+        if (pictureBusy) { Log.Write($"display off: a change is under way; {what} ignored"); return; }
+        pictureBusy = true;
+        try { await Task.Run(op); } catch (Exception e) { Log.Write($"display off: {what}: {e.Message}"); }
+        finally { pictureBusy = false; }
+        UpdateFixedKeys();
+        WatchScreensOff(extend: true);
+        _ = Tick("display off");
+    }
+
+    /// After every enumeration (`seenAt`: when it was taken): ScreenOff notes which screens on its list show and clears
+    /// the ones that settled as active; when nothing shows a desktop any more everything comes back at once; screens
+    /// Daylit wants back that do not show yet are attached again (a dock that shows up after start, a detach that
+    /// completed after a Turn on). The monitor list shrinking because a screen was turned off is not an unplug for
+    /// ScreenOff: only this decides what is still off.
+    async Task AfterDisplays(List<Display> found, DateTime seenAt) {
+        if (ScreenOff.IsEmpty || pictureBusy) { WatchScreensOff(); return; }
+        ScreenOff.Observe(found.Select(d => d.Key).ToList(), seenAt);
+        bool all = DisplayOff.MustRestoreNow(ScreenOff.Active(found).Count, ScreenOff.Off.Count);
+        if (all || ScreenOff.AnyWanted) {
+            if (all) Log.Write("display off: no screen shows a desktop; bringing back every screen Daylit turned off");
+            pictureBusy = true;
+            try { await Task.Run(() => { if (all) ScreenOff.RestoreAll("no other screen"); else ScreenOff.RetryWanted(); }); } finally { pictureBusy = false; }
+        }
+        UpdateFixedKeys();
+        WatchScreensOff();
+    }
+
+    /// While something on the off list is not settled (a screen wanted back, a change of ours less than 30 s old, a
+    /// screen seen back once), the displays are read again every 10 s, for 2 minutes after a display change, a start
+    /// or a change of ours; after that, display changes and ticks.
+    readonly DispatcherTimer offWatch = new() { Interval = TimeSpan.FromSeconds(10) };
+    DateTime offWatchUntil;
+    void WatchScreensOff(bool extend = false) {
+        if (extend) offWatchUntil = DateTime.UtcNow.AddMinutes(2);
+        if (ScreenOff.NeedsWatching && DateTime.UtcNow < offWatchUntil) offWatch.Start(); else offWatch.Stop();
+    }
+    async void CheckScreensOff() {
+        if (pictureBusy || busy) return;   // a change, or a tick that reads them itself
+        try {
+            var seenAt = DateTime.UtcNow;
+            var found = await Task.Run(Native.ActiveDisplays);
+            await AfterDisplays(found, seenAt);
+        } catch (Exception e) { Log.Write("display off: " + e.Message); }
+    }
+
+    // MARK: fixed hotkeys
+
+    enum KeyState { Off, On, Taken }
+    readonly KeyState[] fixedKeys = new KeyState[10];   // by HotkeyWindow id
     bool editingShortcuts;
-    /// Registers the input hotkey while some monitor has a `switchTo` it may be sent to, and releases it otherwise,
-    /// so it never takes the combination from another app for nothing. A combination another app owns is logged
-    /// once and tried again only on `force` (start, config reload, a display change, the shortcuts dialog closing).
-    /// Not while the shortcuts dialog is open: every hotkey is released then so pressing one records it.
-    void UpdateInputKey(bool force = false) {
+    /// The fixed hotkeys (not in the shortcuts dialog), each registered only while it has something to act on and
+    /// released otherwise, so none takes a combination from another app for nothing: switch input (id 6) while some
+    /// monitor has a `switchTo` it may be sent to, volume up and down (7, 8) while some monitor has a volume, the
+    /// picture key (9) while a screen is off or could be. A combination another app owns is logged once and tried
+    /// again only on `force` (start, config reload, a display change, the shortcuts dialog closing). Not while the
+    /// shortcuts dialog is open: every hotkey is released then so pressing one records it.
+    void UpdateFixedKeys(bool force = false) {
         if (editingShortcuts || keys is null) return;
-        bool want = Mons.Any(x => InputRule.Target(x.Spec?.SwitchToNumber, x.Inputs) != null);
-        if (want == (inputKey != InputKeyState.Off) && !force) return;
-        var before = inputKey;
-        keys.UnregisterInput(); inputKey = InputKeyState.Off;
+        bool volume = Mons.Any(x => x.Volume != null);
+        Fixed(6, Shortcut.InputKey, "switch input", Mons.Any(x => InputRule.Target(x.Spec?.SwitchToNumber, x.Inputs) != null), force);
+        Fixed(7, Shortcut.VolumeUpKey, "volume up", volume, force, repeat: true);
+        Fixed(8, Shortcut.VolumeDownKey, "volume down", volume, force, repeat: true);
+        Fixed(9, Shortcut.PictureKey, "turn a picture off or on", ScreenOff.AnyOff || ScreenOff.Active(lastFound).Count >= 2, force);
+    }
+    void Fixed(int id, Shortcut s, string what, bool want, bool force, bool repeat = false) {
+        if (want == (fixedKeys[id] != KeyState.Off) && !force) return;
+        var before = fixedKeys[id];
+        keys.UnregisterFixed(id); fixedKeys[id] = KeyState.Off;
         if (!want) return;
-        if (keys.RegisterInput(Shortcut.InputKey)) inputKey = InputKeyState.On;
+        if (keys.RegisterFixed(id, s, repeat)) fixedKeys[id] = KeyState.On;
         else {
-            inputKey = InputKeyState.Taken;
-            var mine = Shortcut.InputKey == Settings.Up || Shortcut.InputKey == Settings.Down ? "your brightness shortcut"
-                     : Shortcut.InputKey == Settings.ThemeKey ? "your light/dark shortcut" : null;
-            if (before != InputKeyState.Taken) Log.Write($"hotkeys: {Shortcut.InputKey} (switch input) is " + (mine != null ? $"used by {mine}" : "taken by another app"));
+            fixedKeys[id] = KeyState.Taken;
+            var mine = s == Settings.Up || s == Settings.Down ? "your brightness shortcut" : s == Settings.ThemeKey ? "your light/dark shortcut" : null;
+            if (before != KeyState.Taken) Log.Write($"hotkeys: {s} ({what}) is " + (mine != null ? $"used by {mine}" : "taken by another app"));
         }
     }
 
@@ -429,7 +544,7 @@ sealed partial class Controller {
         ThemeKeyOk = keys.RegisterTheme(Settings.ThemeKey);
         Log.Write($"hotkeys: {Shortcut.Pair(Settings.Up, Settings.Down)}" + (HotkeysOk ? "" : " are taken by another app"));
         if (!ThemeKeyOk) Log.Write($"hotkeys: {Settings.ThemeKey} (light/dark) is taken by another app");
-        UpdateInputKey(force: true);
+        UpdateFixedKeys(force: true);
     }
 
     /// The dialog tries each choice live; Cancel (or a failed try) puts the saved keys back.
@@ -539,7 +654,7 @@ sealed partial class Controller {
             Log.Write($"tick ({why}): {e}");
         } finally {
             busy = false;
-            UpdateInputKey();   // a monitor that turned silent no longer takes input commands
+            UpdateFixedKeys();   // a monitor that turned silent no longer takes input or volume commands
             SyncPush();   // Automatic (also from Home Assistant) and the monitors may have changed
             var on = Mons.Where(m => m.On).Select(m => $"{m.Label} {m.Cur}%");
             var tip = "Daylit · " + (on.Any() ? string.Join(" · ", on) : "no external monitor");
@@ -577,8 +692,9 @@ sealed partial class Controller {
         foreach (var gone in Mons.Where(m => !next.Contains(m))) Gamma.Detach(gone.D.Key, ext);   // an unplugged monitor's ramp must not stay for the next one on that name
         if (changed || moved) Gamma.Reapply(ext);
         Mons = next;
-        foreach (var m in next) WantInputs(m);
-        UpdateInputKey(force: changed);
+        lastFound = found;
+        foreach (var m in next) WantCaps(m);
+        UpdateFixedKeys(force: changed);
         foreach (var k in recorder.Pending.Keys.Where(k => !next.Any(m => m.Key == k)).ToList()) recorder.Drop(k);   // an unplugged monitor's change did not hold
         if (changed) {
             Log.Write("monitors: " + (ext.Count == 0 ? "none" : string.Join(", ", ext.Select(d => $"{d.Friendly} [{d.Gdi}{(d.Hdr ? ", HDR" : "")}]"))));
@@ -808,7 +924,10 @@ sealed partial class Controller {
     async Task TickOnce() {
         lastTick = DateTime.UtcNow;
         int gen = generation;
-        RefreshDisplays(await Task.Run(Native.ActiveDisplays));
+        var seenAt = DateTime.UtcNow;
+        var found = await Task.Run(Native.ActiveDisplays);
+        RefreshDisplays(found);
+        await AfterDisplays(found, seenAt);
         var mons = Mons.ToArray();
         await ApplyContrast(mons);
         await ApplyColor(mons);

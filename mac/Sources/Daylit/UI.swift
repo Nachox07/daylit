@@ -281,6 +281,18 @@ struct Panel: View {
                 Image(systemName: "sun.max.fill").font(.system(size: 13)).foregroundStyle(.secondary).accessibilityHidden(true)
             }
             .disabled(!usable)
+            // Only for a monitor that answered a volume read (MonitorVolume.swift).
+            if mon.volume != nil {
+                HStack(spacing: 8) {
+                    Image(systemName: "speaker.fill").font(.system(size: 11)).foregroundStyle(.secondary).accessibilityHidden(true)
+                    Slider(value: Binding(get: { Double(m.mons.indices.contains(i) ? m.mons[i].volume ?? 0 : 0) },
+                                          set: { m.setVolume(mon.id, to: Int($0.rounded())) }), in: 0...100)
+                        .controlSize(.small)
+                        .help("Speaker volume of this monitor. Keys: \(HotKeys.shared.fixed[0].combo.text) / \(HotKeys.shared.fixed[1].combo.char)")
+                        .accessibilityLabel("\(mon.label) volume")
+                    Image(systemName: "speaker.wave.3.fill").font(.system(size: 13)).foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+            }
             if let note = note(mon, usable: usable, unknown: unknown) {
                 Text(note).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -454,8 +466,8 @@ struct ShortcutsView: View {
                 Button("Cancel") { stop(); done() }.keyboardShortcut(.cancelAction)
                 Button("Save") {
                     stop()
-                    if let c = ShortcutRule.clash([up, down, theme, HotKeys.inputCombo].map { ($0.key, $0.mods) }) {
-                        let names = ["Brighter", "Dimmer", "Light / dark mode", "Switch input (\(HotKeys.inputCombo.text), fixed)"]
+                    if let c = ShortcutRule.clash(([up, down, theme, HotKeys.inputCombo] + HotKeys.shared.fixed.map(\.combo)).map { ($0.key, $0.mods) }) {
+                        let names = ["Brighter", "Dimmer", "Light / dark mode", "Switch input (\(HotKeys.inputCombo.text), fixed)"] + HotKeys.shared.fixed.map { "Monitor \($0.what) (\($0.combo.text), fixed)" }
                         error = "\(names[c.first]) and \(names[c.second]) need different combinations."
                         return
                     }

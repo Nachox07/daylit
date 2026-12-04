@@ -259,6 +259,9 @@ The Settings window's *Home Assistant* pane has the field and shows what the sen
 - macOS's default is the key in the D position of a US keyboard, so on other layouts it may print another letter.
   On Windows, `Ctrl+Alt+D` is the same as AltGr+D on some layouts: change it if AltGr+D types a character you use.
 - Both: gear menu → *Keyboard shortcuts…* to change them.
+- Fixed shortcuts (not in that window, registered only while they can do something): `⌃⌥⌘I` / `Ctrl+Alt+I` switch input,
+  `⌃⌥⌘→` / `⌃⌥⌘←` (Windows `Ctrl+Alt+Right/Left`) monitor volume up and down, `⌃⌥⌘O` / `Ctrl+Alt+O` turn a screen's
+  picture off or back on. Details under [volume](#monitor-volume) and [turning a screen off](#turning-a-monitors-picture-off-and-keeping-its-usb-on).
 
 ## Sync monitors
 
@@ -396,6 +399,78 @@ It is opt-in per monitor: a monitor gets this only when its entry in the config 
   active, in which case switching *back* from the computer that lost the screen does not work from that computer.
   LG monitors that address the input differently (m1ddc's `input-alt`) are not supported yet.
 - The log shows `input: <monitor> switched to <name> (<value>)` or why it did not.
+## Monitor volume
+
+For monitors with speakers that report a volume over DDC/CI (VCP code `0x62`). Nothing to set up and nothing is
+offered for a monitor that does not report it.
+
+- The monitor's card in the panel gets a speaker slider under the brightness slider. `⌃⌥⌘→` / `⌃⌥⌘←` (Windows
+  `Ctrl+Alt+Right/Left`) change the volume by 5 on the monitor holding the focused window, else the first with a volume;
+  macOS shows the same indicator as for brightness. The keys are registered only while some monitor has a volume.
+- **Offered only when a read works.** macOS asks `m1ddc get volume` after a monitor is detected (up to three tries per
+  launch; a display change or wake tries again, so a monitor without speakers is not asked over and over). Windows needs
+  the monitor to list `0x62` in its capabilities string (the same read as for [input switching](#switching-the-monitors-input),
+  now done for every monitor, in the background, once per session once it worked) **and** to answer a volume read.
+- The slider shows the new value at once and the write goes out on the DDC queue, one at a time, always the newest value.
+  A refused write puts the slider back to what the monitor last had, and the log says `volume: <monitor> did not take N%`.
+- The percent is scaled to the monitor's own maximum (`max volume`), usually 100.
+- **Mute (`0x8D`) is not offered**: the slider at 0 does the job, and a second control would need its own state.
+- **Standby and wake over DDC (`0xD6`) are not offered** either. The usual value, 5, is the power button: it switches the
+  monitor's USB hub off too, which is exactly what [turning a picture off](#turning-a-monitors-picture-off-and-keeping-its-usb-on)
+  avoids. Value 4 (off) behaves differently from monitor to monitor, and a monitor that is off ignores DDC, so Daylit could
+  not wake it again. Two "off" controls that act differently would only confuse.
+
+## Turning a monitor's picture off and keeping its USB on
+
+The monitor's own power button also switches off its USB hub (webcam, microphone, Ethernet behind it); on a Dell S2725QC
+the manual says the ports work only while the monitor is on or in standby. Taking the screen out of the desktop instead
+leaves the monitor with no signal, so it goes to standby, with the hub (and laptop charging over USB-C) still on.
+
+Use: gear menu → `Turn Off <monitor> (Keep USB)` and, while a screen is off, `Turn On <monitor>`; the same in Settings →
+Layouts; the hotkey `⌃⌥⌘O` (Windows `Ctrl+Alt+O`: with any screen held off it turns them all back on, otherwise it turns
+off the screen holding the focused window); and on macOS `Daylit --display list | off <screen> | on <screen>`
+(a part of the name or the UUID from `list`; Daylit must be running). Windows has the menu and the hotkey, no command.
+
+- **Refused** for the built-in screen, the main screen (macOS: make another screen main first), a screen already off, a
+  screen mirrored, and always for the **last active screen**, so a picture is left somewhere. Also refused while TV mode is
+  on, a layout or resolution change waits for *Keep*, or a screen is mirrored by Daylit.
+- Also refused on macOS for a screen that is part of a mirror set made in System Settings (either end), and when another copy of
+  Daylit holds the per-user lock (`daylit.lock` next to the state file): only one process may write the recovery file or answer
+  `--display`; a second copy of Daylit hands over to the running one and exits. The recovery record must be written before the screen is turned off, or nothing is turned off.
+- **macOS** uses the private SkyLight call `SLSConfigureDisplayEnabled` (`CGSConfigureDisplayEnabled` in CoreGraphics when
+  that is missing), looked up at run time inside one display configuration "for the session". It is a private API: if
+  the symbol is missing or the call fails Daylit says so (alert, log, or the command's error) and changes nothing.
+  The DDC power value 5 is never used.
+- **Windows** drops that monitor's display path with `SetDisplayConfig` for this session only (nothing is saved to Windows'
+  display database, so a restart brings it back) and re-applies the saved path and modes to turn it on, falling back to the
+  layout Windows keeps for that set of displays; it then checks the monitor really left or came back. Only the monitor with
+  that device path is touched, and a screen without a device path cannot be turned off. **Not tested on a real monitor yet**:
+  whether a detached display keeps the USB hub on depends on the monitor and the cable (DisplayPort / USB-C alt mode).
+- **It always comes back.** Daylit turns everything it turned off back on when it quits (menu, `kill`, logout all end in a
+  normal quit). The list is also written to `display-off.json` (macOS: `~/Library/Application Support/Daylit/`; Windows:
+  `%LOCALAPPDATA%\Daylit\`) *before* the call and removed when empty, and the next start of Daylit turns those screens back on.
+  A restart or logout brings every screen back by itself; the file carries no boot stamp, so a leftover entry is harmless: it is
+  cleared only when that same monitor is seen active, and one whose identity cannot be confirmed is simply kept (the menu then
+  offers *Turn On* for it until the monitor shows up or you turn it on).
+  When no other screen is left active (the others were unplugged) everything comes back at once. A screen the system lists
+  again by itself (cable replugged, woken) is dropped from the list after 10 seconds.
+- A screen is dropped from the list only once macOS shows that very monitor active again (not just because the call returned
+  success, and never because another monitor now uses its old display number). All saved screens are loaded before the first
+  one is restored, and ones macOS did not take yet (for example a dock that appears late) are retried after 5, 15 and 45 seconds and at every screen change, for as long as they are on the list. A screen is identified by its UUID: if it is visible but disabled under a new display number that number is used, and if the saved number now belongs to another monitor nothing is sent.
+- **Display sleep (macOS):** while every display sleeps macOS lists no screen as active and refuses every change, so Daylit
+  refuses to turn a screen off or on then and says why, writes no record, clears nothing and sends nothing; a turn-off whose
+  last step fails because the displays fell asleep leaves no stale entry. Everything is looked at again 2 and 8 seconds after
+  the displays wake. Windows keeps a monitor's display path active while it sleeps, so it needs no such rule (untested).
+- **If Daylit is killed hard and not started again** (a crash with no restart, `kill -9`) the screen stays off until you
+  start Daylit again (it restores it at launch), restart or log out of the Mac, or unplug and replug the monitor. On Windows,
+  Win+P → *Extend*, or Settings → System → Display, brings it back. Nothing needs the monitor's power button.
+- While a screen is off Daylit does not treat it as unplugged: its brightness is not polled, and resolution changes, layouts
+  and TV mode wait until it is back.
+- **Mirror vs. Turn Off (Keep USB):** in Layouts the old *Turn Off* is now called *Mirror*; it mirrors the screen into the
+  main one (public API, the monitor stays lit). *Turn Off (Keep USB)* sits next to it for the case where you want the
+  monitor dark. A screen is either mirrored or off, never both.
+- Log lines start with `display off:`.
+
 ## Dim below minimum
 
 Some monitors are still too bright at night with their own brightness at 0. `"dimBelow": 60` in a monitor's
@@ -640,14 +715,15 @@ stays right when cables move. It is kept on this Mac in `~/Library/Application S
   *Go Back*, and with no answer in 15 seconds the screens go back to how they were. *Keep* closes the trial before saving, so it cannot revert mid-save; after applying, Daylit reads the screens back, and if macOS moved any, *Keep* saves what it did. If the screens change again during the countdown (a move in System Settings, a plug), *Keep* is refused and everything goes back. A screen whose original resolution is not listed is never unmirrored or put back at the wrong one: it stays turned off, or the rollback stays pending, and Daylit tries again. If a monitor is plugged or unplugged during the trial, the screens still connected are put back and the pane says the rest stays until Daylit quits. macOS also undoes it
   if Daylit quits or crashes before you keep it. *Keep* saves it for good. Layouts and resolution changes
   wait for each other, and a layout is not applied while TV mode is on.
-- *Turn Off* (per screen, in the same pane) mirrors that screen into the main one. This is public
+- *Mirror* (per screen, in the same pane; it used to be called *Turn Off*) mirrors that screen into the main one. This is public
   macOS API and fully reversible, but it is not a power-off: the monitor stays lit and shows a copy of the
   main screen, while windows and the pointer leave it and it stops being a desktop (and a monitor Daylit
   dims). It is for Daylit only, so every turned-off screen comes back when Daylit quits or crashes, with
   *Turn On* (which restores its own and the main screen's resolution and its place; if the main screen changed meanwhile it goes at the right of the rightmost screen), or when it is unplugged. Daylit watches screen changes for as long as a screen is turned off, with or without the pane open. Resolution changes and TV mode wait while a screen is turned off or a layout waits for *Keep*, and the other way round. The main screen and the last active screen cannot be turned off, nor
   a screen another one mirrors, nor the built-in screen from here. While a screen is turned off, saving or
   applying a layout is refused, so a layout never keeps a screen Daylit turned off.
-- A real disconnect needs a private macOS call (`CGSConfigureDisplayEnabled`), which Daylit does not use.
+- *Turn Off (Keep USB)* sits next to *Mirror* in the same pane: it takes the screen out of the desktop with a private macOS
+  call so the monitor goes to standby with its USB hub on ([details](#turning-a-monitors-picture-off-and-keeping-its-usb-on)).
 
 ## TV mode for streaming (macOS)
 

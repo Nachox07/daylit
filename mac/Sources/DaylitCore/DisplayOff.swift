@@ -1,0 +1,108 @@
+// Turning a monitor's picture off while keeping its USB hub on: which screen may be turned off, what Daylit remembers
+// so everything it turned off comes back, and the small state file that survives a crash.
+// windows/DisplayOff.cs is the twin; tests/parity/display-off.json holds the shared cases.
+//
+// Why this exists: the monitor's own power button also switches its USB hub (webcam, microphone, Ethernet) off. Taking
+// the display out of the desktop instead leaves the monitor with no signal, so it goes to standby with the hub still on.
+// On macOS that is a private SkyLight call, on Windows a detach of the display; both are in the app files, never here.
+// The DDC power code (0xD6) is deliberately not used: its value 5 is the power button.
+import Foundation
+
+public enum DisplayOffProblem: Error, Equatable, Sendable {
+    case unknown, alreadyOff, builtIn, isMain, onlyScreen
+
+    public var text: String {
+        switch self {
+        case .unknown: return "That screen is not connected."
+        case .alreadyOff: return "That screen is already turned off."
+        case .builtIn: return "The built-in screen cannot be turned off here."
+        case .isMain: return "The main screen cannot be turned off. Make another screen the main one first."
+        case .onlyScreen: return "The last active screen cannot be turned off."
+        }
+    }
+}
+
+public enum DisplayOff {
+    /// What the state file keeps at most: a person has a handful of screens.
+    public static let maxEntries = 16
+
+    /// Why `target` may not be turned off, or nil when it may. `active` are the screens that show a desktop right now
+    /// (online, not mirrored, not a virtual screen, not already off); `off` those Daylit turned off. The last active
+    /// screen is never turned off, so a picture always stays somewhere.
+    public static func problem(target: String, builtIn: Bool, isMain: Bool, active: [String], off: [String]) -> DisplayOffProblem? {
+        if off.contains(target) { return .alreadyOff }
+        guard active.contains(target) else { return .unknown }
+        if builtIn { return .builtIn }
+        if isMain { return .isMain }
+        return active.count >= 2 ? nil : .onlyScreen
+    }
+
+    /// True when nothing shows a desktop any more while Daylit still holds screens off (the others were unplugged or
+    /// went to sleep for good): everything comes back at once so the user is never left with a dark Mac.
+    public static func mustRestoreNow(active: Int, off: Int) -> Bool { off > 0 && active == 0 }
+
+    /// One screen Daylit turned off. `restore` is a platform payload, opaque here: on macOS the display ID macOS needs to
+    /// bring it back, on Windows its saved place and mode.
+    public struct Entry: Codable, Equatable, Sendable {
+        public var key: String
+        public var name: String
+        public var restore: String
+        public init(key: String, name: String, restore: String) { self.key = key; self.name = name; self.restore = restore }
+    }
+
+    /// The screens Daylit holds off, in the order they were turned off.
+    public struct List: Equatable, Sendable {
+        public private(set) var entries: [Entry] = []
+        public init(_ entries: [Entry] = []) { self.entries = entries }
+        public var isEmpty: Bool { entries.isEmpty }
+        public var keys: [String] { entries.map(\.key) }
+        public func contains(_ key: String) -> Bool { entries.contains { $0.key == key } }
+        public func entry(_ key: String) -> Entry? { entries.first { $0.key == key } }
+
+        /// Call once the system accepted the change. A screen turned off twice is kept once (the latest record).
+        public mutating func turnedOff(_ e: Entry) {
+            entries.removeAll { $0.key == e.key }
+            entries.append(e)
+        }
+        public mutating func turnedOn(_ key: String) { entries.removeAll { $0.key == key } }
+
+        /// A screen that is online again was brought back by the system (unplugged and plugged, or woken): it is no
+        /// longer held off. Returns those, for the log.
+        @discardableResult public mutating func reconcile(online: [String]) -> [Entry] {
+            let back = entries.filter { online.contains($0.key) }
+            entries.removeAll { online.contains($0.key) }
+            return back
+        }
+    }
+
+    /// Which screen a typed name means: an exact name (any case) wins, else a part of a name; one hit or nothing/many.
+    public enum Pick: Equatable, Sendable { case one(Int), none, many }
+    public static func pick(match: String, names: [String]) -> Pick {
+        let m = match.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !m.isEmpty else { return .none }
+        let exact = names.indices.filter { names[$0].lowercased() == m }
+        if exact.count == 1 { return .one(exact[0]) }
+        if exact.count > 1 { return .many }
+        let part = names.indices.filter { names[$0].lowercased().contains(m) }
+        return part.count == 1 ? .one(part[0]) : part.isEmpty ? .none : .many
+    }
+
+    // MARK: the state file
+
+    private struct File: Codable { var off: [Entry] }
+
+    /// The file for these entries. There is no boot or session stamp on purpose: after a restart or logout the system brings the
+    /// screens back itself, and an entry is cleared only when that same monitor (by UUID) is seen active, so a stale entry is
+    /// harmless and one whose identity cannot be resolved is simply kept.
+    public static func encode(_ list: List) -> Data? {
+        let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try? e.encode(File(off: list.entries))
+    }
+
+    /// The screens recorded; nil when the file cannot be read. A bad or repeated entry is dropped and the list is cut to `maxEntries`.
+    public static func decode(_ data: Data) -> [Entry]? {
+        guard let f = try? JSONDecoder().decode(File.self, from: data) else { return nil }
+        var seen = Set<String>()
+        return Array(f.off.filter { !$0.key.isEmpty && !$0.restore.isEmpty && seen.insert($0.key).inserted }.prefix(maxEntries))
+    }
+}
