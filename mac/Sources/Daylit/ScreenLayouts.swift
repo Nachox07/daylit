@@ -24,6 +24,7 @@ import DaylitCore
         let mirrors: Bool
         let off: Bool    // turned off by Daylit (mirrored by us)
         let turnOffProblem: TurnOffProblem?
+        var pictureOff = false   // turned off by ScreenOff (picture off, USB kept): not an online display
     }
 
     @Published private(set) var layouts: [DisplayLayout] = []
@@ -52,10 +53,10 @@ import DaylitCore
     /// Nothing else may change the screens while a layout waits for its answer or its rollback.
     var busy: Bool { trial.needsTimer }
     /// A layout trial or rollback is open, or a screen is turned off: resolution changes and TV mode wait.
-    var holdsScreens: Bool { trial.needsTimer || !turnedOff.isEmpty }
+    var holdsScreens: Bool { trial.needsTimer || !turnedOff.isEmpty || !ScreenOff.shared.list.isEmpty }
     /// Applying, saving and turning off need a quiet desktop: no trial (layout or resolution), no TV mode
     /// (also while it starts).
-    var canAct: Bool { !trial.needsTimer && !ScreenModes.shared.trials.needsTimer && !TVMode.shared.busy }
+    var canAct: Bool { !trial.needsTimer && !ScreenModes.shared.trials.needsTimer && !TVMode.shared.busy && (preview || ScreenOff.shared.list.isEmpty) }
 
     // MARK: the saved list
 
@@ -144,6 +145,8 @@ import DaylitCore
         } else {
             screens = []
         }
+        // Screens whose picture Daylit turned off are no longer online, so they are listed from ScreenOff's own record.
+        screens += ScreenOff.shared.list.entries.map { Screen(id: $0.key, name: $0.name, builtIn: false, main: false, mirrors: false, off: false, turnOffProblem: nil, pictureOff: true) }
         rollBack()
         updateTimer()
     }
@@ -267,6 +270,17 @@ import DaylitCore
         refresh()
         // macOS may report the mirror late: look again once the grace is over, so a failed one does not linger.
         DispatchQueue.main.asyncAfter(deadline: .now() + TurnedOff.grace + 0.2) { MainActor.assumeIsolated { [weak self] in self?.refresh() } }
+    }
+
+    /// Turns the picture off with the USB kept on (ScreenOff.swift). The pane shows why it was refused.
+    func turnOffPicture(_ uuid: String) {
+        message = ScreenOff.shared.turnOff(uuid)
+        refresh()
+    }
+
+    func turnOnPicture(_ uuid: String) {
+        message = ScreenOff.shared.turnOn(uuid)
+        refresh()
     }
 
     /// Back on, with its own mode and place (and the main screen's mode) as before.
@@ -420,17 +434,22 @@ struct LayoutsPane: View {
                         Label(s.name, systemImage: s.builtIn ? "laptopcomputer" : "display")
                         Text(status(s)).font(.callout).foregroundStyle(.secondary)
                         Spacer()
-                        if s.off {
+                        if s.pictureOff {
+                            Button("Turn On") { c.turnOnPicture(s.id) }
+                        } else if s.off {
                             Button("Turn On") { c.turnOn(s.id) }.disabled(c.busy)
                         } else if !s.builtIn {
-                            Button("Turn Off") { c.turnOff(s.id) }
+                            Button("Mirror") { c.turnOff(s.id) }
                                 .disabled(s.turnOffProblem != nil || !c.canAct)
-                                .help(s.turnOffProblem?.text ?? "Mirror this screen into the main one")
+                                .help(s.turnOffProblem?.text ?? "Mirror this screen into the main one. The monitor stays on and keeps its picture.")
+                            Button("Turn Off (Keep USB)") { c.turnOffPicture(s.id) }
+                                .disabled(s.turnOffProblem == .isMain || s.turnOffProblem == .onlyScreen || s.mirrors || !c.canAct)
+                                .help("Take this screen out of the desktop so the monitor goes to standby with its USB hub still on")
                         }
                     }
                 }
             } header: { Text("Screens") } footer: {
-                Text("Turn Off stops using a screen as a desktop: it mirrors the main screen, so windows and the pointer leave it. The monitor itself stays on. It comes back with Turn On, when you apply a layout, or when Daylit quits. The main screen and the last active screen cannot be turned off.")
+                Text("Mirror stops using a screen as a desktop by mirroring the main screen into it; the monitor stays on and shows that picture. Turn Off (Keep USB) removes the screen from the desktop altogether: the monitor gets no signal and goes to standby, and its USB hub, webcam and Ethernet keep working (the monitor's own power button would switch them off). Either one comes back with Turn On or when Daylit quits; Turn Off (Keep USB) uses a private macOS call. The main screen and the last active screen cannot be turned off.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
@@ -462,7 +481,7 @@ struct LayoutsPane: View {
     }
 
     private func status(_ s: ScreenLayouts.Screen) -> String {
-        s.off ? "Turned off" : s.mirrors ? "Mirroring" : s.main ? "Main" : ""
+        s.pictureOff ? "Picture off, USB on" : s.off ? "Mirrored by Daylit" : s.mirrors ? "Mirroring" : s.main ? "Main" : ""
     }
 
     private func save() {

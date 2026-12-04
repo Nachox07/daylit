@@ -30,6 +30,15 @@ enum GearEntry {
                 }
             }
         }
+        // Turn a screen's picture off while its USB stays on (ScreenOff.swift): only the screens that may be turned off now,
+        // and "Turn On" for each one Daylit holds off. Daylit turns them all back on when it quits.
+        let power = ScreenOff.shared
+        let canOff = m.mons.filter { power.problem($0.uuid) == nil }
+        if !canOff.isEmpty || !power.list.isEmpty {
+            e.append(.divider)
+            for mon in canOff { e.append(.button("Turn Off \(mon.label) (Keep USB)") { ScreenOff.report(power.turnOff(mon.uuid)) }) }
+            for off in power.list.entries { e.append(.button("Turn On \(off.name)") { ScreenOff.report(power.turnOn(off.key)) }) }
+        }
         e.append(.divider)
         e.append(.button(m.dark ? "Switch to Light Mode" : "Switch to Dark Mode", opensPanel: true) { m.toggleDark() })
         e.append(.toggle("Light or Dark Mode from Daylight", isOn: m.lookOn, enabled: m.source != .off) { m.setLook($0) })

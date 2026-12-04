@@ -123,7 +123,8 @@ import DaylitCore
         reload()
         if ProcessInfo.processInfo.environment["DAYLIT_NO_KEYS"] != "1" { Keys.shared.start(self) }   // tests: no Accessibility prompt
         HotKeys.shared.start({ [weak self] up, fine in self?.hotkey(up: up, fine: fine) }, theme: { [weak self] in self?.toggleDark() },
-                            input: { [weak self] in self?.inputHotkey() })
+                            input: { [weak self] in self?.inputHotkey() },
+                            fixed: { [weak self] id in if id == 9 { ScreenOff.shared.hotkey() } else { self?.volumeHotkey(up: id == 7) } })
         // A cheap check every 5 s; the real work runs every 30 s (120 s on battery) or on an event.
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in Task { @MainActor in self.check() } }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
@@ -263,6 +264,7 @@ import DaylitCore
                 if HACacheRule.stale(oldURL: o.haURL, newURL: m.haURL, oldEntity: levelsKey(o.ha), newEntity: levelsKey(m.ha)) {
                     lastHALevels[s.uuid] = nil   // the old helpers' row must not stand in for the new ones during an outage
                 }
+                m.volume = o.volume; m.volumeMax = o.volumeMax   // the speakers do not depend on the brightness control
                 // The scale means something else with another control or another dimBelow: what was held on it is gone.
                 if o.control == control && o.dimBelow == m.dimBelow {
                     m.lastSet = o.lastSet; m.lastTarget = o.lastTarget; m.offset = o.offset; m.offsetSun = o.offsetSun; m.offsetAt = o.offsetAt
@@ -299,6 +301,9 @@ import DaylitCore
         builtIn = config.builtIn == false ? nil : builtInScreen()
         HotKeys.shared.inputWanted = mons.contains { InputRule.target(switchTo: $0.switchTo, in: inputChoices($0)) != nil }
         HotKeys.shared.registerInput()
+        probeVolume()
+        syncVolumeHotkeys()
+        syncPowerHotkey()
         // Dim again what was dimmed. A refused write leaves the picture undimmed, and the level says so.
         for i in mons.indices where mons[i].softFactor < 1 {
             let f = mons[i].softFactor

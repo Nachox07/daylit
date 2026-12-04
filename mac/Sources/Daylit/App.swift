@@ -199,6 +199,9 @@ struct VisualEffect: View {
         model = m
         StatusController.shared = StatusController(model: m)
         TVMode.shared.model = m
+        ScreenOff.shared.model = m
+        ScreenOff.shared.recover()   // a screen an earlier Daylit left off comes back
+        ScreenOff.shared.listenForRequests()
         TVMode.shared.listen()
         VirtualScreens.shared.listen()
         // A second copy started from the binary (not through Launch Services) asks this one to show itself.

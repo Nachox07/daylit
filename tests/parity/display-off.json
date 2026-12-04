@@ -1,13 +1,14 @@
 {
-  "about": "Turning a monitor's picture off with its USB hub kept on (DisplayOff / DisplayOff.cs): which screen may be turned off, the list of screens held off, picking a screen by name and reading the state file. `problem` is unknown, alreadyOff, builtIn, onlyScreen or null.",
+  "about": "Turning a monitor's picture off with its USB hub kept on (DisplayOff / DisplayOff.cs): which screen may be turned off, the list of screens held off, picking a screen by name and reading the state file. `problem` is unknown, alreadyOff, builtIn, isMain, onlyScreen or null.",
   "cases": [
-    {"name": "an external screen may be turned off while another one is active", "fn": "problem", "in": {"target": "b", "builtIn": false, "active": ["a", "b"], "off": []}, "out": null},
-    {"name": "the last active screen is refused", "fn": "problem", "in": {"target": "a", "builtIn": false, "active": ["a"], "off": ["b"]}, "out": "onlyScreen"},
-    {"name": "a screen that is not active is unknown", "fn": "problem", "in": {"target": "z", "builtIn": false, "active": ["a", "b"], "off": []}, "out": "unknown"},
-    {"name": "a screen already off is reported as off", "fn": "problem", "in": {"target": "b", "builtIn": false, "active": ["a"], "off": ["b"]}, "out": "alreadyOff"},
-    {"name": "the built-in screen is refused", "fn": "problem", "in": {"target": "a", "builtIn": true, "active": ["a", "b"], "off": []}, "out": "builtIn"},
-    {"name": "a third screen may be turned off while one is already off", "fn": "problem", "in": {"target": "c", "builtIn": false, "active": ["a", "c"], "off": ["b"]}, "out": null},
-    {"name": "with nothing active every screen is unknown", "fn": "problem", "in": {"target": "a", "builtIn": false, "active": [], "off": []}, "out": "unknown"},
+    {"name": "an external screen may be turned off while another one is active", "fn": "problem", "in": {"target": "b", "builtIn": false, "isMain": false, "active": ["a", "b"], "off": []}, "out": null},
+    {"name": "the last active screen is refused", "fn": "problem", "in": {"target": "a", "builtIn": false, "isMain": false, "active": ["a"], "off": ["b"]}, "out": "onlyScreen"},
+    {"name": "a screen that is not active is unknown", "fn": "problem", "in": {"target": "z", "builtIn": false, "isMain": false, "active": ["a", "b"], "off": []}, "out": "unknown"},
+    {"name": "a screen already off is reported as off", "fn": "problem", "in": {"target": "b", "builtIn": false, "isMain": false, "active": ["a"], "off": ["b"]}, "out": "alreadyOff"},
+    {"name": "the built-in screen is refused", "fn": "problem", "in": {"target": "a", "builtIn": true, "isMain": false, "active": ["a", "b"], "off": []}, "out": "builtIn"},
+    {"name": "the main screen is refused", "fn": "problem", "in": {"target": "a", "builtIn": false, "isMain": true, "active": ["a", "b"], "off": []}, "out": "isMain"},
+    {"name": "a third screen may be turned off while one is already off", "fn": "problem", "in": {"target": "c", "builtIn": false, "isMain": false, "active": ["a", "c"], "off": ["b"]}, "out": null},
+    {"name": "with nothing active every screen is unknown", "fn": "problem", "in": {"target": "a", "builtIn": false, "isMain": false, "active": [], "off": []}, "out": "unknown"},
 
     {"name": "everything comes back when no screen shows a desktop", "fn": "mustRestoreNow", "in": {"active": 0, "off": 1}, "out": true},
     {"name": "nothing to restore when none is held off", "fn": "mustRestoreNow", "in": {"active": 0, "off": 0}, "out": false},

@@ -9,13 +9,14 @@
 import Foundation
 
 public enum DisplayOffProblem: Error, Equatable, Sendable {
-    case unknown, alreadyOff, builtIn, onlyScreen
+    case unknown, alreadyOff, builtIn, isMain, onlyScreen
 
     public var text: String {
         switch self {
         case .unknown: return "That screen is not connected."
         case .alreadyOff: return "That screen is already turned off."
         case .builtIn: return "The built-in screen cannot be turned off here."
+        case .isMain: return "The main screen cannot be turned off. Make another screen the main one first."
         case .onlyScreen: return "The last active screen cannot be turned off."
         }
     }
@@ -28,10 +29,11 @@ public enum DisplayOff {
     /// Why `target` may not be turned off, or nil when it may. `active` are the screens that show a desktop right now
     /// (online, not mirrored, not a virtual screen, not already off); `off` those Daylit turned off. The last active
     /// screen is never turned off, so a picture always stays somewhere.
-    public static func problem(target: String, builtIn: Bool, active: [String], off: [String]) -> DisplayOffProblem? {
+    public static func problem(target: String, builtIn: Bool, isMain: Bool, active: [String], off: [String]) -> DisplayOffProblem? {
         if off.contains(target) { return .alreadyOff }
         guard active.contains(target) else { return .unknown }
         if builtIn { return .builtIn }
+        if isMain { return .isMain }
         return active.count >= 2 ? nil : .onlyScreen
     }
 
