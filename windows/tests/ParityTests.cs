@@ -17,6 +17,7 @@ public class ParityTests {
         ["ha-cache.json"] = HaCache,
         ["read-state.json"] = ReadStateCases,
         ["write-commit.json"] = WriteCommitCases,
+        ["color.json"] = ColorCases,
         ["inputs.json"] = Inputs,
         ["volume.json"] = VolumeCases,
         ["display-off.json"] = DisplayOffCases,
@@ -261,11 +262,53 @@ public class ParityTests {
             case "apply":
                 var e = i["edit"]!.AsObject();
                 var monitors = (e["monitors"]?.AsArray() ?? new JsonArray()).Select(x => x!.AsObject()).Select(m =>
-                    new SettingsEdit.Monitor(Str(m["name"]), Str(m["suggestedMatch"]), Str(m["label"]), Int(m["day"]), Int(m["blindDown"]), Int(m["night"]))).ToList();
+                    new SettingsEdit.Monitor(Str(m["name"]), Str(m["suggestedMatch"]), Str(m["label"]), Int(m["day"]), Int(m["blindDown"]), Int(m["night"])) {
+                        ColorEditable = Bool(m["colorEditable"]), ColorProfile = OptStr(m["colorProfile"]), ColorProfileDark = OptStr(m["colorProfileDark"]),
+                        ColorPreset = OptInt(m["colorPreset"]), ColorPresetDark = OptInt(m["colorPresetDark"]), ColorByAppearance = Bool(m["colorByAppearance"]),
+                    }).ToList();
                 var edit = new SettingsEdit(Str(e["source"]), OptNum(e["latitude"]), OptNum(e["longitude"]), monitors, OptStr(e["haURL"]) ?? "",
                                             OptStr(e["autoSwitch"]) ?? "", OptStr(e["sun"]) ?? "", OptStr(e["cover"]) ?? "", OptStr(e["lights"]) ?? "");
                 return Saved(() => ConfigPatch.Apply(edit, original));
             case "hasComments": return ConfigPatch.HasComments(Str(i["text"]));
+            default: throw new UnknownFunction(fn);
+        }
+    }
+
+    static JsonNode? ColorCases(string fn, JsonObject i) {
+        switch (fn) {
+            case "choice":
+                var c = ColorRule.ChoiceFor(OptStr(i["profile"]), OptInt(i["preset"]), OptStr(i["darkProfile"]), OptInt(i["darkPreset"]), Bool(i["byAppearance"]), Bool(i["dark"]));
+                return new JsonObject { ["profile"] = c.Profile, ["preset"] = c.Preset };
+            case "decide":
+                bool? sp = IsNull(i["seenPeriod"]) ? null : Bool(i["seenPeriod"]);
+                return ColorRule.Decide(OptStr(i["target"]), OptStr(i["current"]), new ColorRule.Seen(sp, OptStr(i["seenTarget"])), Bool(i["period"])).ToString().ToLowerInvariant();
+            case "timeline":
+                // One display over several passes: a pass is an appearance switch, a wake, a reload or a display change.
+                string? display = OptStr(i["display"]);
+                var seen = new ColorRule.Seen();
+                var shown = new JsonArray();
+                foreach (var step in (i["steps"]?.AsArray() ?? new JsonArray()).Select(x => x!.AsObject())) {
+                    if (OptStr(step["hand"]) is string hand) display = hand;
+                    bool dark = Bool(step["dark"]), by = Bool(i["byAppearance"]);
+                    var target = ColorRule.ChoiceFor(OptStr(i["profile"]), null, OptStr(i["darkProfile"]), null, by, dark).Profile;
+                    bool period = ColorRule.Period(by, dark);
+                    seen = ColorRule.SettledAfterEmpty(target, seen, period);
+                    if (Bool(step["idle"])) { seen = ColorRule.EnteredStretch(seen, period); shown.Add(display); continue; }
+                    switch (ColorRule.Decide(target, display, seen, period)) {
+                        case ColorRule.Action.Record: seen = new ColorRule.Seen(period, target); break;
+                        case ColorRule.Action.Write when !Bool(step["refuse"]): display = target; seen = new ColorRule.Seen(period, target); break;
+                    }
+                    shown.Add(display);
+                }
+                return shown;
+            case "shouldRestore": return ColorRule.ShouldRestore(OptStr(i["lastWritten"]), OptStr(i["current"]));
+            case "profileCleared": return ColorRule.ProfileCleared(OptStr(i["profile"]), OptStr(i["darkProfile"]), Bool(i["byAppearance"]));
+            case "presets": return ColorRule.PresetsFromCapabilities(Str(i["caps"])) is { } list ? new JsonArray(list.Select(n => (JsonNode)n).ToArray()) : null;
+            case "presetToSend":
+                int[]? listed = IsNull(i["listed"]) ? null : Nums(i["listed"]).Select(n => (int)n).ToArray();
+                return ColorRule.PresetToSend(OptInt(i["value"]), listed);
+            case "presetName": return ColorRule.PresetName(Int(i["v"]));
+            case "isDisplayProfile": return ColorRule.IsDisplayProfile(Convert.FromHexString(Str(i["header"])));
             default: throw new UnknownFunction(fn);
         }
     }

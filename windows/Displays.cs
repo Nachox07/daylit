@@ -3,6 +3,7 @@
 //  - HDR off: DDC/CI brightness (VCP 0x10).
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Daylit;
 
@@ -11,6 +12,9 @@ sealed class Display {
     public string Friendly = "", Gdi = "", DevicePath = "";
     public bool Hdr, Internal;
     public bool Primary;   // the main display (Windows refuses to take it out of the desktop)
+    /// Another active display (a laptop panel too) has the same screen name: Duplicate mode, or a mirror. Color changes
+    /// are not offered then, as for input switching: the name no longer says which monitor is meant.
+    public bool SharedGdi;
     internal Native.LUID Adapter;
     internal uint TargetId;
     /// Stable across reboots: the monitor's device path (adapter LUIDs change at every boot), so saved
@@ -66,6 +70,7 @@ static class Native {
         }
         var main = ScreenOff.PrimaryGdi();
         foreach (var d in list) d.Primary = d.Gdi == main;
+        foreach (var d in list) d.SharedGdi = list.Count(x => x.Gdi == d.Gdi) > 1;
         return list;
     }
 
@@ -137,7 +142,7 @@ static class Ddc {
         uint m = GetVCPFeatureAndVCPFeatureReply(h, code, IntPtr.Zero, out _, out uint max) && max > 0 ? max : 100;
         return SetVCPFeature(h, code, (uint)Math.Round(v * m / 100.0));
     }, false);
-    public const byte Brightness = 0x10, Contrast = 0x12, Input = 0x60, Volume = VolumeRule.Code;
+    public const byte Brightness = 0x10, Contrast = 0x12, Input = 0x60, ColorPreset = 0x14, Volume = VolumeRule.Code;
 
     /// The monitor's MCCS capabilities string (the raw buffer; InputRule.Capabilities cuts it at the first NUL), or
     /// null when it does not answer or the monitor is not exactly the one with this device path. The reply takes
@@ -163,6 +168,14 @@ static class Ddc {
     public static bool SetVolume(string key, int percent) => WithIdentity(key, h =>
         GetVCPFeatureAndVCPFeatureReply(h, Volume, IntPtr.Zero, out _, out uint max)
         && SetVCPFeature(h, Volume, (uint)VolumeRule.Raw(percent, (int)Math.Min(max, int.MaxValue))), false);
+
+    /// The monitor's raw value for a code (no scaling), e.g. its color preset; null when it does not answer or is not
+    /// exactly the monitor with this device path.
+    public static int? GetRaw(string key, byte code) => WithIdentity<int?>(key, h =>
+        GetVCPFeatureAndVCPFeatureReply(h, code, IntPtr.Zero, out uint c, out _) ? (int)c : null, null);
+    /// True when the monitor acknowledged the write of a raw value (not scaled to 0–100). Callers send only values
+    /// they checked (ColorRule.PresetToSend); the identity is checked again here, inside the lock.
+    public static bool SetRaw(string key, byte code, int v) => v is >= 0 and <= 255 && WithIdentity(key, h => SetVCPFeature(h, code, (uint)v), false);
 }
 
 /// Software dimming (Rules.cs DimBelow and SoftDim): the display's gamma ramp multiplied by a factor. The ramp in force
@@ -382,6 +395,14 @@ sealed class Mon {
     public bool WriteFailing;                  // the last automatic write was refused (logged once, retried each tick)
     public int? Applied;                       // DDC: the level the monitor last took (ReadRules.AppliedAfter)
     public int? ContrastSet;                    // contrast written since the last display change, wake or reload (ContrastRule)
+    /// What was last settled for the color profile / preset, kept by device path for the whole run: a change by hand in
+    /// the same stretch is held, also across an unplug and plug back in.
+    public ColorMemory Color {
+        get { lock (colorMemory) { if (!colorMemory.TryGetValue(Key, out var c)) colorMemory[Key] = c = new ColorMemory(); return c; } }
+    }
+    static readonly Dictionary<string, ColorMemory> colorMemory = new();
+    public bool RestoreFailed;                                        // putting the profile back failed: not tried again until the next display change, wake or reload
+    public ColorRule.Seen? FailedProfile, FailedPreset;               // the settlement a refused write was for: not retried until the next display change, wake or reload
     public volatile bool CapChanged;            // software dimming was refused and Dim got smaller: the hand-set bookkeeping on the old scale is void
     double learned = -1, learnedFor;            // the dimBelow Windows took, when it refused the configured one (learnedFor: configured then)
     /// A DDC monitor that has not reported its level yet can still be tried with the slider.
@@ -905,4 +926,8 @@ static class ScreenOff {
         } catch (Exception e) { Log.Write("display off: could not save the state file: " + e.Message); }
     }
     static void Delete() { try { File.Delete(File_); } catch { } }
+}
+
+sealed class ColorMemory {
+    public ColorRule.Seen Profile = new(), Preset = new();
 }

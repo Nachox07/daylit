@@ -47,6 +47,8 @@ static class Snapshots {
             }
             File.WriteAllText(tmp, SettingsJson);
             SettingsWindow.FixedTokenStored = true;
+            ColorProfiles.FixedNames = ["sRGB Color Space Profile.icm", "WideGamutRGB.icc", "AdobeRGB1998.icc"];   // not what this PC has installed
+            ColorPresets.Fixed = [1, 5, 8, 11];
             SettingsWindow.FixedNow = DateTimeOffset.FromUnixTimeSeconds(1_781_870_400);   // 2026-06-19 12:00 UTC
             foreach (var pane in new[] { "displays", "automatic", "homeAssistant", "appearance", "app" }) {
                 var settings = new SettingsWindow(new Controller(Config.Load(tmp).cfg, [Fake("LG 27UP850", 72, hdr: true), Fake("Dell U2723QE", 48)], ""), tmp, pane);
@@ -67,7 +69,8 @@ static class Snapshots {
         { "source": "homeAssistant", "location": { "latitude": 51.48, "longitude": 0.00 },
           "homeAssistant": { "url": "http://homeassistant.local:8123", "cover": "cover.office_blind", "lights": "light.office" },
           "monitors": [ { "match": "27UP850", "day": 75, "blindDown": 45, "night": 25 },
-                        { "match": "U2723QE", "contrast": 60, "homeAssistant": { "day": "input_number.dell_day" } } ],
+                        { "match": "U2723QE", "contrast": 60, "colorProfile": "sRGB Color Space Profile.icm", "colorProfileDark": "WideGamutRGB.icc", "colorByAppearance": true,
+                          "colorPreset": 5, "colorPresetDark": 8, "homeAssistant": { "day": "input_number.dell_day" } } ],
           "tuning": { "brightness": { "sunDay": 15 }, "theme": { "lightSunAbove": 6 } } }
         """;
 

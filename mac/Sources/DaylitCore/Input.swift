@@ -45,13 +45,13 @@ public enum InputRule {
     /// with brackets inside it. An empty list when it reads fine but the monitor has no input control, so
     /// nothing may be sent. Inside `vcp(...)` codes are two hex digits each, with or without spaces between
     /// them (some monitors run them together: `16181A5260(...)`), and a group may follow after a space.
-    public static func capabilities(_ text: String) -> [Int]? { parse(text)?.inputs }
+    public static func capabilities(_ text: String, feature: Int = 0x60) -> [Int]? { parse(text, feature: feature)?.inputs }
 
     /// The feature codes a monitor lists in its capabilities string (`vcp(10 12 62 ...)`), whatever they are; nil when
     /// the string cannot be read (the same cases as `capabilities`). Volume (0x62) is looked up here.
-    public static func features(_ text: String) -> Set<Int>? { parse(text)?.codes }
+    public static func features(_ text: String) -> Set<Int>? { parse(text, feature: 0x60)?.codes }
 
-    private static func parse(_ text: String) -> (inputs: [Int], codes: Set<Int>)? {
+    private static func parse(_ text: String, feature: Int) -> (inputs: [Int], codes: Set<Int>)? {
         // The string ends at the first NUL (the real terminator); whatever the buffer holds after it is not part of it.
         let t = (text.split(separator: "\0", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -59,7 +59,7 @@ public enum InputRule {
               let parts = groups(body) else { return nil }
         var out: [Int] = [], codes = Set<Int>()
         for p in parts where p.name.lowercased() == "vcp" {
-            guard let b = p.body, let v = inputs(inVCP: b, codes: &codes) else { return nil }
+            guard let b = p.body, let v = inputs(inVCP: b, feature: feature, codes: &codes) else { return nil }
             for x in v where !out.contains(x) { out.append(x) }
         }
         return (out, codes)
@@ -93,7 +93,7 @@ public enum InputRule {
     }
 
     /// The values of every feature 0x60 in a `vcp(...)` body; nil when the body cannot be read.
-    private static func inputs(inVCP b: [UInt8], codes: inout Set<Int>) -> [Int]? {
+    private static func inputs(inVCP b: [UInt8], feature: Int, codes: inout Set<Int>) -> [Int]? {
         var out: [Int] = []
         var i = 0
         while i < b.count {
@@ -105,7 +105,7 @@ public enum InputRule {
             while j < b.count, isSpace(b[j]) { j += 1 }
             guard j < b.count, b[j] == 0x28 else { continue }
             guard let k = close(b, j) else { return nil }
-            if code == 0x60 {
+            if code == feature {
                 guard let v = values(Array(b[(j + 1)..<k])) else { return nil }
                 for x in v where !out.contains(x) { out.append(x) }
             }

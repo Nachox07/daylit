@@ -236,6 +236,7 @@ import DaylitCore
             m.softwareDimWanted = cfg?.softwareDim == true
             m.ddcGaveUp = gaveUp && control == .software
             m.contrast = cfg?.contrast
+            m.colorProfile = cfg?.colorProfile; m.colorProfileDark = cfg?.colorProfileDark; m.colorByAppearance = cfg?.colorByAppearance ?? false
             m.inputs = cfg?.inputs ?? []
             m.switchTo = cfg?.switchTo?.value
             m.nightLights = cfg?.nightLights
@@ -313,7 +314,72 @@ import DaylitCore
             mons[i].level = mons[i].control == .software ? 100 : Double(DimBelow.scale(hardware: 0, factor: 1, dimBelow: mons[i].dimBelow))
         }
         applyContrast()
+        applyColor()
+        // Profiles installed since the last scan are found: the scan runs in the background and applies again when done.
+        ColorProfiles.refresh { [weak self] in Task { @MainActor in self?.applyColor() } }
         refresh()
+    }
+
+    /// The color profile each display should have now (ColorRule): written when its choice is new for this stretch of
+    /// light or dark mode, never over a change made by hand in the same stretch. Local to this Mac, so it does not wait
+    /// for the user to be back, and it runs with no source and on battery too. What was settled is kept by display (its
+    /// UUID) for the whole run, so a monitor that is unplugged and plugged back in the same stretch is not written over.
+    func applyColor() {
+        // A config that did not parse has no monitors: that is not the user clearing their choices, so nothing is touched
+        // (no restore, no bookkeeping) until a file parses again.
+        if Config.isUnreadable(configProblem) { return }
+        let dark = Appearance.isDark
+        for i in mons.indices {
+            let m = mons[i]
+            // The whole profile choice is cleared (a dark one counts only with the switch on): put back what Daylit changed.
+            if !m.colorRestoreFailed, ColorRule.profileCleared(profile: m.colorProfile, darkProfile: m.colorProfileDark, byAppearance: m.colorByAppearance),
+               ColorProfiles.hasUndo(uuid: m.uuid) {
+                switch ColorProfiles.restore(uuid: m.uuid) {
+                case .done: Log.write("color: \(m.label) profile put back")
+                case .retryLater: break   // ColorSync did not answer: the record stays and the next check asks again
+                case .failed(let why):
+                    mons[i].colorRestoreFailed = true
+                    Log.write("color: \(m.label) could not put its profile back: \(why)")
+                }
+            }
+            let target = ColorRule.choice(profile: m.colorProfile, preset: nil, darkProfile: m.colorProfileDark, darkPreset: nil,
+                                          byAppearance: m.colorByAppearance, dark: dark).profile
+            let period = ColorRule.period(byAppearance: m.colorByAppearance, dark: dark)
+            var seen = colorSeen[m.uuid] ?? ColorRule.Seen()
+            seen = ColorRule.settledAfterEmpty(target: target, seen: seen, period: period)
+            colorSeen[m.uuid] = seen
+            guard let target, ColorRule.isFresh(target: target, seen: seen, period: period) else { continue }
+            let settled = ColorRule.Seen(period: period, target: target)
+            if m.colorFailed == settled { continue }
+            switch ColorRule.decide(target: target, current: ColorProfiles.current(m.id), seen: seen, period: period) {
+            case .skip: break
+            case .record: colorSeen[m.uuid] = settled
+            case .write:
+                // The installed profiles come from a cache refreshed in the background, never a scan on the main thread.
+                guard let list = ColorProfiles.cached() else {
+                    ColorProfiles.refresh { [weak self] in Task { @MainActor in self?.applyColor() } }
+                    continue
+                }
+                switch ColorProfiles.set(target, uuid: m.uuid, installed: list) {
+                case .done:
+                    colorSeen[m.uuid] = settled
+                    Log.write("color: \(m.label) set to \"\(target)\"" + (m.colorByAppearance ? " (\(dark ? "dark" : "light") mode)" : ""))
+                case .missing:
+                    // Right after login ColorSync may still be filling its list: look again at the next checks (every 5 s)
+                    // before giving up, and give up for this display until the next display change, wake or reload.
+                    ColorProfiles.refresh()
+                    mons[i].colorMissing += 1
+                    if mons[i].colorMissing >= 6 {
+                        mons[i].colorFailed = settled
+                        Log.write("color: \(m.label) did not take \"\(target)\": profile is not installed")
+                    }
+                case .refused(let why):
+                    // Not recorded as settled, and not tried again until the next display change, wake or reload.
+                    Log.write("color: \(m.label) did not take \"\(target)\": \(why)")
+                    mons[i].colorFailed = settled
+                }
+            }
+        }
     }
 
     /// A DDC monitor that never answers, with `softwareDim` on: the picture is all that can be dimmed. Stays until a config reload.
@@ -382,6 +448,7 @@ import DaylitCore
         let probe = externalScreens().map { "\($0.uuid)=\(Native.usable($0.id)),\(Gamma.isHDR($0.id))" }.joined(separator: ",")
         if probe != lastProbe { let first = lastProbe == nil; lastProbe = probe; if !first { redetect(); return } }
         applyContrast()   // one left pending while idle, also with no source or paused on battery
+        applyColor()      // a switch of light / dark mode, from the system or from Daylit
         let battery = Power.onBattery
         if battery != onBattery {
             onBattery = battery
@@ -831,6 +898,7 @@ import DaylitCore
     /// The last levels and blind position Home Assistant gave. With Home Assistant down, the sun drives
     /// the target but these stay, so a network blip does not swap them for the defaults and move the screens.
     var lastHALevels: [String: [Double]] = [:]
+    var colorSeen: [String: ColorRule.Seen] = [:]   // by display UUID, for the whole run (applyColor)
     var lastHAPos: Double?
     /// The room lights Home Assistant last gave: a monitor with a nightLights level keeps them while it is down.
     var lastHALights: Bool?

@@ -182,7 +182,8 @@ import DaylitCore
         { "source": "homeAssistant", "location": { "latitude": 51.48, "longitude": 0.00 },
           "homeAssistant": { "url": "http://homeassistant.local:8123", "cover": "cover.office_blind", "lights": "light.office" },
           "monitors": [ { "match": "27UP850", "day": 75, "blindDown": 45, "night": 25 },
-                        { "match": "U2723QE", "contrast": 60, "homeAssistant": { "day": "input_number.dell_day" } } ],
+                        { "match": "U2723QE", "contrast": 60, "colorProfile": "sRGB IEC61966-2.1", "colorProfileDark": "Display P3", "colorByAppearance": true,
+                          "homeAssistant": { "day": "input_number.dell_day" } } ],
           "tuning": { "brightness": { "sunDay": 15 }, "theme": { "lightSunAbove": 6 } } }
         """.utf8).write(to: u)
         return u
@@ -191,6 +192,7 @@ import DaylitCore
     static func render(to dir: URL) -> Int32 {
         PanelBackground.plain = true
         SettingsView.fixedTokenStored = true
+        ColorProfiles.fixedNames = ["Adobe RGB (1998)", "Display P3", "sRGB IEC61966-2.1"]   // not what this Mac has installed
         SettingsView.fixedNow = Date(timeIntervalSince1970: 1_781_870_400)   // 2026-06-19 12:00 UTC
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         for (name, view) in scenes() {

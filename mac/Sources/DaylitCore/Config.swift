@@ -41,6 +41,11 @@ public struct MonitorConfig: Decodable {
     public var night: Double?           // night level (default 20)
     public var nightLights: Double?     // optional: after sunset with the room lights on (none: night + the lights boost)
     public var contrast: Double?        // fixed contrast 0–100 over DDC (VCP 0x12), set at start and after a display change
+    public var colorProfile: String?    // color profile to use (macOS: its name in ColorSync; Windows: its file name); missing = leave it alone
+    public var colorProfileDark: String?   // the same in dark mode, with colorByAppearance
+    public var colorPreset: Int?        // DDC color preset (VCP 0x14) value; Windows only, ignored on macOS (m1ddc cannot write it)
+    public var colorPresetDark: Int?    // the same in dark mode, with colorByAppearance
+    public var colorByAppearance: Bool? // true: colorProfile / colorPreset are for light mode and the *Dark ones for dark mode
     public var inputs: [InputConfig?]?  // VCP 0x60 values and names (InputRule): on macOS the only inputs offered
     public var switchTo: WholeNumber?  // the input the input hotkey sends this monitor to
     public var dimBelow: Double?        // 0–90: how far software dimming may go below hardware 0 (DimBelow); missing or 0 = off
@@ -84,6 +89,10 @@ public struct Config: Decodable {
         let p = path.path
         return p.hasPrefix(home + "/") ? "~" + p.dropFirst(home.count) : p
     }
+
+    /// True when the problem text says the file could not be read as a config at all (not JSON for a config): everything in it is
+    /// then missing, which is not the user clearing their choices.
+    public static func isUnreadable(_ problem: String?) -> Bool { problem?.hasPrefix("config.json is not valid") == true }
 
     /// A missing file is fine (all defaults). A broken one is reported, and the app still runs with defaults.
     /// A file that parses but fails validation keeps only the safe parts (monitors and local settings) and
@@ -148,6 +157,9 @@ public struct Config: Decodable {
             }
             if let v = m.nightLights, !(v.isFinite && (0...100).contains(v)) {
                 return "config.json: monitor \"\(m.match)\" nightLights is 0 to 100"
+            }
+            for (key, v) in [("colorPreset", m.colorPreset), ("colorPresetDark", m.colorPresetDark)] {
+                if let v, !ColorRule.validPreset(v) { return "config.json: monitor \"\(m.match)\" \(key) is a whole number 0 to 255" }
             }
             if let v = m.dimBelow, !(v.isFinite && (0...DimBelow.maxDim).contains(v)) {
                 return "config.json: monitor \"\(m.match)\" dimBelow is 0 to \(Int(DimBelow.maxDim))"

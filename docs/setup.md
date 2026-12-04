@@ -127,7 +127,7 @@ in the same menu. On macOS Daylit also notices the change within a few seconds.
 |---|---|
 | `source` | `off`, `sun` or `homeAssistant`. Default: `homeAssistant` when a `homeAssistant.url` is set, else `sun` when a `location` is set, else `off`. |
 | `location` | `latitude` and `longitude` (city level is enough). Needed for `sun`; with Home Assistant it is the fallback. |
-| `monitors` | Per-monitor overrides, matched by `match` (any case-insensitive part of the monitor's name). `label`, the levels `day`, `blindDown`, `night` (0–100, defaults 70/40/20; a value outside that range is a config problem, and a Home Assistant value above 100 counts as 100), an optional `nightLights` (0–100, [Lights on level](#lights-on-level)), an optional fixed `contrast` (0–100, [details](#contrast)), optional `inputs` and `switchTo` ([input switching](#switching-the-monitors-input)), an optional `dimBelow` (0–90, [details](#dim-below-minimum)), an optional `softwareDim` (`true`: [software brightness](#software-brightness) for a monitor with no brightness control) and, on macOS, `control` (`native` or `ddc`). |
+| `monitors` | Per-monitor overrides, matched by `match` (any case-insensitive part of the monitor's name). `label`, the levels `day`, `blindDown`, `night` (0–100, defaults 70/40/20; a value outside that range is a config problem, and a Home Assistant value above 100 counts as 100), an optional `nightLights` (0–100, [Lights on level](#lights-on-level)), an optional fixed `contrast` (0–100, [details](#contrast)), optional `inputs` and `switchTo` ([input switching](#switching-the-monitors-input)), an optional `dimBelow` (0–90, [details](#dim-below-minimum)), the color keys `colorProfile`, `colorProfileDark`, `colorPreset`, `colorPresetDark` and `colorByAppearance` ([details](#color-profile-and-color-preset)), an optional `softwareDim` (`true`: [software brightness](#software-brightness) for a monitor with no brightness control) and, on macOS, `control` (`native` or `ddc`). |
 | `homeAssistant` | `url`, `tokenName` (default `daylit-home-assistant`) and the entities `autoSwitch`, `sun`, `cover`, `lights` and `light` (a daylight sensor, see [Clouds](#clouds-a-daylight-sensor)), each optional. |
 | `checkUpdates` | `false` stops the daily check for a newer version and its line in the panel (default `true`; also Settings → App, [details](#updates)). |
 | `pauseOnBattery` | Starting value of *Pause on battery* in the gear menu (default `true`); the menu remembers your choice. |
@@ -297,6 +297,63 @@ over DDC/CI; leaving it empty removes the key.
   last contrast it was given; set it in the monitor's menu or type the value you want.
 - An idle computer leaves it for when you are back, like brightness, in case the monitor is showing
   another computer. A monitor that refuses it is noted in the log (`display: … did not take contrast`).
+
+## Color profile and color preset
+
+Optional and per monitor, under Settings → Displays. Daylit sets them when *you* choose them; it never picks a
+profile for you, and "Don't change" (an empty key) leaves the monitor as it is.
+
+| Key | What it is |
+|---|---|
+| `colorProfile` | The ICC profile to use. macOS: its name in ColorSync (`"Display P3"`; the picker lists the display profiles installed on the Mac plus the display's own). Windows: the file name in the Windows color folder (`"sRGB Color Space Profile.icm"`). |
+| `colorPreset` | Windows only: the monitor's DDC color preset (VCP `0x14`), a number 0–255 (1 sRGB, 2 native, 5 6500 K, 8 9300 K, 11 User 1, …). The picker offers only the presets the monitor lists in its capabilities, and nothing at all when it lists none or has HDR on. |
+| `colorByAppearance` | `true`: `colorProfile` and `colorPreset` are for light mode and `colorProfileDark` and `colorPresetDark` for dark mode, and Daylit switches when the appearance does (the system's, the gear menu or shortcut switch, or *Light or dark mode from daylight*). Default `false`: one choice, always. |
+
+When it writes, and when it holds back (the same on both apps, `tests/parity/color.json`):
+
+- A choice is written **once per stretch**: the whole run for a single choice, or one stretch of light or dark
+  mode with `colorByAppearance`. It is written at start, after saving Settings, and at each switch of the appearance.
+- Inside a stretch, a profile or preset that differs from your choice was changed by you (System Settings, Windows
+  display settings or the monitor's own menu). Daylit leaves it alone: a wake, a display change or a config
+  reload does not write it again. The next switch of light and dark mode writes the choice for the new mode.
+- Choosing something else in Settings, or editing the file, is a new choice and is written once.
+- A missing dark value means "don't change" in dark mode; it does not fall back to the light one.
+- A write the display refuses is logged (`color: … did not take …`) and tried again after the next display change, wake or reload.
+- Daylit applies your saved choice once each time it starts. A profile you changed by hand while it was not running is set back then.
+- The preset goes over DDC, so an idle computer leaves it for when you are back, like contrast. Daylit sends only a
+  value the monitor lists in its capabilities: when the list cannot be read, or the value is not on it (a typo such as
+  256), nothing is sent and the log says so.
+- What Daylit has settled is remembered per monitor for as long as it runs, so a monitor you unplug and plug back in during
+  the same stretch is not written over a change you made by hand.
+- Two monitors of the same model share one entry in `config.json` (the entry is found by name), so Settings shows the color
+  pickers for the first one only and says so; both get that entry's choice. Give them different `match` text in the file to
+  set them apart.
+- Windows: a monitor whose screen name another display shares (Duplicate mode, or a laptop panel) gets no color pickers and is
+  not changed, because the name no longer says which monitor is meant. The profile is set for your user (per-user color
+  profiles are turned on for that monitor if they were off). If Windows refuses a step, what Daylit had already changed is put back.
+- **Putting a profile back.** Choosing "Don't change" again (and, with the light and dark switch on, for both modes; the dark
+  choice is not kept while the switch is off) puts back what was there before Daylit's first write, on both apps:
+  - macOS: the custom profile you had set before (none: the display's own profile comes back).
+  - Windows: the default profile you had before, the per-user setting, and removes only the associations Daylit added. When
+    per-user profiles were off before, nothing is written into your user scope: Daylit turns them off again, which brings the
+    system default back.
+  - Ownership is checked by file on macOS (the display's custom profile must still be the file Daylit set, not just one with the
+    same description) and by file name on Windows.
+  - A config file that does not parse is not "cleared": until it parses again Daylit changes and restores nothing, and keeps
+    its record. The same goes for a profile it cannot read right now: the record stays and it asks again later.
+  - It happens only while the display still has the profile Daylit set. If you picked another one by hand since, that one stays
+    (Daylit then only drops what it remembers, and on Windows keeps an association you made your default).
+  - What Daylit remembers is kept on disk (macOS: in the app's preferences, by display; Windows:
+    `%LOCALAPPDATA%\Daylit\color-undo.json`, by monitor), so a quit, a crash or a restart does not lose it.
+- Windows: while a display is in HDR it gets no color profile or preset (no pickers, nothing written, nothing restored).
+  A color preset left for later by an idle computer is written when you are back, and a switch of light and dark mode while
+  idle still counts as a new stretch.
+- Reading the monitor's capabilities for presets takes a few seconds, is done once per monitor and run, and is not repeated for
+  5 minutes after a failure.
+
+On macOS only the profile is supported: `m1ddc`, which Daylit uses for DDC, can neither read a monitor's capabilities nor
+write the color preset code. `colorPreset` keys in the file are kept and ignored there.
+
 
 ## Switching the monitor's input
 

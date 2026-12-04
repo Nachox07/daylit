@@ -44,6 +44,11 @@ sealed class MonitorConfig {
     public double? Night { get; set; }
     public double? NightLights { get; set; }  // optional: after sunset with the room lights on (none: night + the lights boost)
     public double? Contrast { get; set; }     // fixed contrast 0–100 over DDC/CI (VCP 0x12), set at start and after a display change
+    public string? ColorProfile { get; set; }      // color profile to use (Windows: its file name; macOS: its name in ColorSync); missing = leave it alone
+    public string? ColorProfileDark { get; set; }  // the same in dark mode, with ColorByAppearance
+    public int? ColorPreset { get; set; }          // DDC color preset (VCP 0x14) value, one of those the monitor lists
+    public int? ColorPresetDark { get; set; }      // the same in dark mode, with ColorByAppearance
+    public bool? ColorByAppearance { get; set; }   // true: colorProfile / colorPreset are for light mode and the *Dark ones for dark mode
     [JsonIgnore] public int? SwitchToNumber => InputRule.Whole(SwitchTo);
     public InputConfig?[]? Inputs { get; set; }  // VCP 0x60 values and names (InputRule): names for the inputs the monitor lists; the only ones offered when it lists none
     public double? SwitchTo { get; set; }     // the input the input hotkey sends this monitor to
@@ -76,6 +81,10 @@ sealed class Config {
 
     static readonly JsonSerializerOptions Json = new() {
         PropertyNameCaseInsensitive = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
+
+    /// True when the error text says the file could not be read as a config at all (not JSON for a config): everything in it is
+    /// then missing, which is not the user clearing their choices.
+    public static bool IsUnreadable(string? error) => error?.StartsWith("config.json is not valid", StringComparison.Ordinal) == true;
 
     /// Never fails: a broken file gives the defaults plus an error to show in the panel.
     public static (Config cfg, string? error) Load() => Load(PathName);
@@ -154,6 +163,9 @@ sealed class Config {
             if (m?.NightLights is double nlv && !(double.IsFinite(nlv) && nlv >= 0 && nlv <= 100))
                 return $"config.json: monitor \"{m.Match}\" nightLights is 0 to 100";
         foreach (var m in c.Monitors ?? [])
+            foreach (var (key, pv) in new[] { ("colorPreset", m?.ColorPreset), ("colorPresetDark", m?.ColorPresetDark) })
+                if (pv is int pr && !ColorRule.ValidPreset(pr)) return $"config.json: monitor \"{m!.Match}\" {key} is a whole number 0 to 255";
+        foreach (var m in c.Monitors ?? [])
             if (m != null && InputRule.Validate(m.Inputs, m.SwitchTo, m.Match) is { } inputProblem) return inputProblem;
         foreach (var m in c.Monitors ?? [])
             if (m?.DimBelow is double dbv && !(double.IsFinite(dbv) && dbv >= 0 && dbv <= Daylit.DimBelow.MaxDim))
@@ -215,7 +227,16 @@ sealed record SettingsEdit(string Source, double? Latitude, double? Longitude, I
                                  int? Contrast = null, bool ContrastEditable = false,
                                  int? NightLights = null, bool NightLightsEditable = false,
                                  int? DimBelow = null, bool DimBelowEditable = false,
-                                 bool SoftwareDim = false, bool SoftwareDimEditable = false);
+                                 bool SoftwareDim = false, bool SoftwareDimEditable = false) {
+        /// `ColorEditable`: the window shows the color pickers for it; otherwise the `color*` keys in the file are kept.
+        /// A null choice is not set: the key is removed. `ColorByAppearance` false removes its key (off is the default).
+        public bool ColorEditable { get; init; }
+        public string? ColorProfile { get; init; }
+        public string? ColorProfileDark { get; init; }
+        public int? ColorPreset { get; init; }
+        public int? ColorPresetDark { get; init; }
+        public bool ColorByAppearance { get; init; }
+    }
     /// homeAssistant.light: the daylight sensor.
     public string Light { get; init; } = "";
     /// `PushEditable`: the window shows the Instant updates switch; otherwise homeAssistant.push in the file is kept.
@@ -304,6 +325,13 @@ static class ConfigPatch {
             if (m.NightLightsEditable) {
                 if (m.NightLights is int lit) entry["nightLights"] = Math.Clamp(lit, 0, 100); else entry.Remove("nightLights");
             }
+            if (m.ColorEditable) {
+                SetOrRemove(entry, "colorProfile", m.ColorProfile);
+                SetOrRemove(entry, "colorProfileDark", m.ColorByAppearance ? m.ColorProfileDark : null);   // the dark choice only exists with the switch on
+                SetOrRemove(entry, "colorPreset", m.ColorPreset is int cp ? (int?)Math.Clamp(cp, 0, 255) : null);
+                SetOrRemove(entry, "colorPresetDark", m.ColorByAppearance && m.ColorPresetDark is int cd ? (int?)Math.Clamp(cd, 0, 255) : null);
+                if (m.ColorByAppearance) entry["colorByAppearance"] = true; else entry.Remove("colorByAppearance");
+            }
             if (m.SoftwareDimEditable) { if (m.SoftwareDim) entry["softwareDim"] = true; else entry.Remove("softwareDim"); }
             if (m.DimBelowEditable) {
                 if (m.DimBelow is int db) entry["dimBelow"] = Math.Clamp(db, 0, (int)Daylit.DimBelow.MaxDim); else entry.Remove("dimBelow");
@@ -331,6 +359,10 @@ static class ConfigPatch {
         var text = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
         Check(text);
         return text;
+    }
+
+    static void SetOrRemove(JsonObject entry, string key, JsonNode? value) {
+        if (value == null) entry.Remove(key); else entry[key] = value;
     }
 
     /// The entry of `monitors` for a connected monitor's name (see MonitorMatch).
