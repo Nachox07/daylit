@@ -32,16 +32,8 @@ enum SkyLight {
         return nil
     }()
 
-    enum Outcome: Equatable {
-        case done
-        /// Nothing was changed (the call was missing or refused before anything was applied).
-        case refused(String)
-        /// The final step failed after the change was handed over: it may or may not have been applied.
-        case uncertain(String)
-    }
-
     /// Enables or disables one display, for the login session.
-    static func set(_ id: CGDirectDisplayID, enabled: Bool) -> Outcome {
+    static func set(_ id: CGDirectDisplayID, enabled: Bool) -> DisplayCall {
         guard let f = found else { return .refused("this macOS has no SLSConfigureDisplayEnabled or CGSConfigureDisplayEnabled") }
         var cfg: CGDisplayConfigRef?
         guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { return .refused("CGBeginDisplayConfiguration failed") }
@@ -62,6 +54,9 @@ enum SkyLight {
     private static let grace: Double = 10
     private var observer: NSObjectProtocol?
     private var restoring = false
+    /// Screens an earlier Daylit left off that are not confirmed back yet. Kept apart from screens held off on purpose: they are
+    /// retried at every display change (a dock may appear long after launch) until each is seen active.
+    private var awaitingRecovery: Set<String> = []
     /// This process holds the per-user lock (InstanceLock): only then may it turn screens off, answer `--display` or recover
     /// from the state file. Two processes (an unbundled copy next to the app) must never write the same recovery file.
     private(set) var ownsLock = false
@@ -93,7 +88,7 @@ enum SkyLight {
 
     // MARK: reading the screens
 
-    struct Seen { let id: CGDirectDisplayID; let uuid: String; let name: String; let builtIn: Bool; let main: Bool; let active: Bool; let inMirrorSet: Bool }
+    typealias Seen = ScreenState
 
     /// Every online screen that is not one of Daylit's virtual screens.
     func seen() -> [Seen] {
@@ -110,16 +105,12 @@ enum SkyLight {
     }
 
     /// Why this screen may not be turned off, or nil. Also when nothing may change the screens right now.
-    func problem(_ uuid: String) -> String? { problem(uuid, in: seen()) }
+    func problem(_ uuid: String) -> String? { blocked() ?? DisplayOffFlow.check(uuid, in: seen(), off: list.keys) }
 
-    /// The same, on screens already read, so a caller can check and act on one reading.
-    func problem(_ uuid: String, in s: [Seen]) -> String? {
+    /// Why nothing may change right now: another process owns the screens, or something else is changing them.
+    private func blocked() -> String? {
         if !ownsLock { return "Another Daylit is running and owns the screens. Use that one." }
-        if let busy = busyReason() { return busy }
-        guard let t = s.first(where: { $0.uuid == uuid }) else { return DisplayOffProblem.unknown.text }
-        // Both ends of a mirror pair set in System Settings: the screen being mirrored is not a free-standing screen either.
-        if t.inMirrorSet { return "That screen is part of a mirror set (System Settings → Displays). Stop mirroring first." }
-        return DisplayOff.problem(target: uuid, builtIn: t.builtIn, isMain: t.main, active: s.filter(\.active).map(\.uuid), off: list.keys)?.text
+        return busyReason()
     }
 
     /// Nothing else may be changing the screens: a layout trial, a resolution trial, TV mode, or a screen mirrored by Daylit.
@@ -142,62 +133,52 @@ enum SkyLight {
         a.runModal()
     }
 
-    /// Turns the picture of the screen off. Nil when done, else the reason it was not (also logged).
+    /// Turns the picture of the screen off. Nil when done, else the reason it was not (also logged). The order of the steps
+    /// (record, last check against the list from before, call with the last reading's display number) is DisplayOffFlow.turnOff.
     @discardableResult func turnOff(_ uuid: String) -> String? {
-        var s = seen()
-        if let why = problem(uuid, in: s) { Log.write("display off: refused: \(why)"); return why }
-        guard let t = s.first(where: { $0.uuid == uuid }) else { return DisplayOffProblem.unknown.text }
-        Log.write("display off: turning off \(t.name) (id \(t.id), \(uuid)) with \(SkyLight.found?.name ?? "?")")
-        // The record goes to disk first, and the call is made only when that worked: if Daylit dies right after the call, the
-        // next launch still knows what to bring back.
-        let entry = DisplayOff.Entry(key: uuid, name: t.name, restore: String(t.id))
-        let before = list
-        list.turnedOff(entry)
-        guard persist() else {
-            list = before
-            Log.write("display off: \(t.name) not turned off: the record of it could not be written")
-            return "Daylit could not write its recovery record, so it did not turn the screen off (nothing was changed)."
-        }
-        // The screens may have moved since the check (a plug, a change in System Settings): check the final topology once more.
-        s = seen()
-        if let why = problem(uuid, in: s) {
-            list = before; persist()
-            Log.write("display off: refused at the last check: \(why)")
+        let result = DisplayOffFlow.turnOff(uuid, list: &list, blocked: blocked(), read: { self.seen() }, persist: { _ in self.persist() },
+                                            disable: { id in
+            Log.write("display off: calling \(SkyLight.found?.name ?? "?") to disable display \(id)")
+            return SkyLight.set(id, enabled: false)
+        })
+        switch result {
+        case .refused(let why):
+            Log.write("display off: not turned off: \(why)")
             return why
-        }
-        switch SkyLight.set(t.id, enabled: false) {
-        case .done: break
-        case .refused(let err):
-            list = before; persist()
-            Log.write("display off: \(t.name) not turned off: \(err)")
-            return "macOS refused: \(err). Nothing was changed."
-        case .uncertain(let err):
+        case .uncertain(let name, let err):
             // It may have been applied: the record stays until the screen is seen active again (screensChanged) or turned on.
             since[uuid] = ProcessInfo.processInfo.systemUptime
-            Log.write("display off: \(t.name): outcome unclear (\(err)); keeping it on the list until it is seen active again")
+            Log.write("display off: \(name): outcome unclear (\(err)); keeping it on the list until it is seen active again")
             watch()
             return "macOS gave an unclear answer (\(err)). If the screen went dark, Turn On brings it back; Daylit keeps track of it."
+        case .done(let name):
+            since[uuid] = ProcessInfo.processInfo.systemUptime
+            Log.write("display off: \(name) turned off; its USB stays on. Daylit turns it back on when it quits")
+            watch()
+            return nil
         }
-        since[uuid] = ProcessInfo.processInfo.systemUptime
-        Log.write("display off: \(t.name) turned off; its USB stays on. Daylit turns it back on when it quits")
-        watch()
-        return nil
+    }
+
+    /// Who owns a display number right now, when macOS says.
+    private static func uuidOf(_ id: UInt32) -> String? {
+        guard let u = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() else { return nil }
+        let s = CFUUIDCreateString(nil, u) as String
+        return s.isEmpty ? nil : s
     }
 
     /// Turns a screen back on. Nil when done, else why not.
     @discardableResult func turnOn(_ uuid: String) -> String? {
-        guard ownsLock || ScreenOff.restoringAtQuit, let e = list.entry(uuid), let id = UInt32(e.restore) else { return DisplayOffProblem.unknown.text }
-        // Already active again (macOS brought it back): nothing to send, the record just goes.
-        if seen().contains(where: { $0.uuid == uuid && $0.active }) {
+        guard ownsLock || ScreenOff.restoringAtQuit, let e = list.entry(uuid) else { return DisplayOffProblem.unknown.text }
+        let id: UInt32
+        switch DisplayOffFlow.restoreStep(e, screens: seen(), uuidOf: Self.uuidOf) {
+        case .alreadyActive:
             list.turnedOn(uuid); since[uuid] = nil; persist(); watch()
             Log.write("display off: \(e.name) is already back on")
             return nil
-        }
-        // The saved number may belong to another monitor now (a dock reshuffle): a display that is online under that number
-        // and is not this one is left alone.
-        if let other = seen().first(where: { $0.id == id }), other.uuid != uuid {
-            Log.write("display off: display number \(id) now belongs to \(other.name), not \(e.name); not touching it, \(e.name) stays on the list")
-            return "\(e.name) could not be found under its old number. Unplugging it and plugging it in again, or logging out, brings it back."
+        case .unclear(let why):
+            Log.write("display off: \(e.name): not touching anything, \(why); it stays on the list")
+            return "\(e.name) could not be identified right now (\(why)). Daylit tries again at the next screen change; unplugging it and plugging it in again, or logging out, also brings it back."
+        case .enable(let n): id = n
         }
         Log.write("display off: turning \(e.name) back on (id \(id))")
         switch SkyLight.set(id, enabled: true) {
@@ -265,11 +246,26 @@ enum SkyLight {
         // delete the record of one that has not been tried yet. The observer is on from the start.
         list = DisplayOff.List(entries)
         for e in entries { since[e.key] = -.infinity }
+        awaitingRecovery = Set(entries.map(\.key))
         watch()
         Log.write("display off: an earlier Daylit left \(entries.count) screen(s) off; bringing them back")
-        restoreAll("an earlier Daylit left them off")
-        // What macOS did not take yet is tried again once the screens have settled.
-        if !list.isEmpty { DispatchQueue.main.asyncAfter(deadline: .now() + 5) { MainActor.assumeIsolated { ScreenOff.shared.restoreAll("retry after launch") } } }
+        retryRecovery("launch")
+        // Timed retries as well as the one at every display change.
+        for t in [5.0, 15, 45] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { ScreenOff.shared.retryRecovery("retry after \(Int(t)) s") } }
+        }
+    }
+
+    /// Tries again every screen still awaiting recovery; one that is back (or gone from the list) stops waiting.
+    func retryRecovery(_ why: String) {
+        awaitingRecovery = awaitingRecovery.filter { list.contains($0) }
+        guard ownsLock, !awaitingRecovery.isEmpty, !restoring else { return }
+        restoring = true; defer { restoring = false }
+        for key in awaitingRecovery.sorted() {
+            if turnOn(key) == nil { awaitingRecovery.remove(key) }
+        }
+        if !awaitingRecovery.isEmpty { Log.write("display off: \(awaitingRecovery.count) screen(s) still to bring back (\(why)); trying again at the next screen change") }
+        model?.syncPowerHotkey()
     }
 
     private func listenForQuit() {
@@ -294,6 +290,8 @@ enum SkyLight {
 
     /// A screen macOS lists again is no longer off; with no active screen left everything comes back.
     func screensChanged(why: String) {
+        guard !list.isEmpty else { return }
+        retryRecovery(why)
         guard !list.isEmpty else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let s = seen()

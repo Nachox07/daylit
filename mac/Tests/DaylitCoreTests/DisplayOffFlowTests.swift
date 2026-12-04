@@ -1,0 +1,125 @@
+import XCTest
+@testable import DaylitCore
+
+final class DisplayOffFlowTests: XCTestCase {
+    let main = ScreenState(id: 1, uuid: "A", name: "Main", main: true)
+    let dell = ScreenState(id: 2, uuid: "B", name: "Dell")
+
+    /// A fake system: the screens it reads, the files it "writes" and the calls it receives.
+    final class Fake {
+        var reads: [[ScreenState]]
+        var calls: [UInt32] = []
+        var saved: [DisplayOff.List] = []
+        var writeOK = true
+        var callResult: DisplayCall = .done
+        init(_ reads: [[ScreenState]]) { self.reads = reads }
+        func read() -> [ScreenState] { reads.count > 1 ? reads.removeFirst() : reads[0] }
+        func persist(_ l: DisplayOff.List) -> Bool { if writeOK { saved.append(l) }; return writeOK }
+        func disable(_ id: UInt32) -> DisplayCall { calls.append(id); return callResult }
+    }
+
+    func run(_ f: Fake, list: inout DisplayOff.List, blocked: String? = nil) -> TurnOffResult {
+        DisplayOffFlow.turnOff("B", list: &list, blocked: blocked, read: f.read, persist: f.persist, disable: f.disable)
+    }
+
+    func testAnEligibleSecondaryReachesTheCallExactlyOnceAfterTheRecordIsWritten() {
+        let f = Fake([[main, dell]]); var list = DisplayOff.List()
+        XCTAssertEqual(run(f, list: &list), .done(name: "Dell"))
+        XCTAssertEqual(f.calls, [2])
+        XCTAssertEqual(list.keys, ["B"])
+        XCTAssertEqual(f.saved.last?.keys, ["B"], "the record was on disk when the call was made")
+    }
+
+    func testTheCheckIsMadeAgainstTheListFromBeforeTheOperation() {
+        // The bug this guards: the target was added to the list first and then judged "already off".
+        let f = Fake([[main, dell], [main, dell]]); var list = DisplayOff.List()
+        _ = run(f, list: &list)
+        XCTAssertEqual(f.calls.count, 1)
+    }
+
+    func testAScreenAlreadyOffIsNotCalledAgain() {
+        let f = Fake([[main]]); var list = DisplayOff.List([DisplayOff.Entry(key: "B", name: "Dell", restore: "2")])
+        XCTAssertEqual(run(f, list: &list), .refused(DisplayOffProblem.alreadyOff.text))
+        XCTAssertTrue(f.calls.isEmpty)
+    }
+
+    func testNoCallWhenTheRecordCannotBeWritten() {
+        let f = Fake([[main, dell]]); f.writeOK = false; var list = DisplayOff.List()
+        guard case .refused = run(f, list: &list) else { return XCTFail("expected a refusal") }
+        XCTAssertTrue(f.calls.isEmpty)
+        XCTAssertTrue(list.isEmpty)
+    }
+
+    func testNoCallWhenTheLastScreenWouldGo() {
+        let f = Fake([[dell]]); var list = DisplayOff.List()
+        XCTAssertEqual(run(f, list: &list), .refused(DisplayOffProblem.onlyScreen.text))
+        XCTAssertTrue(f.calls.isEmpty)
+    }
+
+    func testNoCallWhenTheScreensChangedBeforeTheLastCheck() {
+        let f = Fake([[main, dell], [dell]]); var list = DisplayOff.List()   // the main screen went away in between
+        XCTAssertEqual(run(f, list: &list), .refused(DisplayOffProblem.onlyScreen.text))
+        XCTAssertTrue(f.calls.isEmpty)
+        XCTAssertTrue(list.isEmpty)
+        XCTAssertTrue(f.saved.last?.isEmpty ?? false, "the record was taken back")
+    }
+
+    func testTheCallGetsTheDisplayNumberFromTheLastReading() {
+        var moved = dell; moved.id = 7
+        let f = Fake([[main, dell], [main, moved]]); var list = DisplayOff.List()
+        XCTAssertEqual(run(f, list: &list), .done(name: "Dell"))
+        XCTAssertEqual(f.calls, [7])
+        XCTAssertEqual(list.entry("B")?.restore, "7")
+        XCTAssertEqual(f.saved.last?.entry("B")?.restore, "7")
+    }
+
+    func testARefusedCallPutsTheListBack() {
+        let f = Fake([[main, dell]]); f.callResult = .refused("nope"); var list = DisplayOff.List()
+        XCTAssertEqual(run(f, list: &list), .refused("macOS refused: nope. Nothing was changed."))
+        XCTAssertTrue(list.isEmpty)
+    }
+
+    func testAnUnclearCallKeepsTheRecord() {
+        let f = Fake([[main, dell]]); f.callResult = .uncertain("late"); var list = DisplayOff.List()
+        XCTAssertEqual(run(f, list: &list), .uncertain(name: "Dell", "late"))
+        XCTAssertEqual(list.keys, ["B"])
+    }
+
+    func testMirrorSetsAndBlockedStatesMakeNoCall() {
+        var mirrored = dell; mirrored.inMirrorSet = true
+        var f = Fake([[main, mirrored]]); var list = DisplayOff.List()
+        guard case .refused = run(f, list: &list) else { return XCTFail("mirror set") }
+        XCTAssertTrue(f.calls.isEmpty)
+        f = Fake([[main, dell]])
+        XCTAssertEqual(run(f, list: &list, blocked: "busy"), .refused("busy"))
+        XCTAssertTrue(f.calls.isEmpty)
+    }
+
+    // MARK: bringing a screen back
+
+    let entry = DisplayOff.Entry(key: "B", name: "Dell", restore: "2")
+
+    func testAnActiveScreenNeedsNothing() {
+        XCTAssertEqual(DisplayOffFlow.restoreStep(entry, screens: [main, dell], uuidOf: { _ in nil }), .alreadyActive)
+    }
+
+    func testAVisibleInactiveScreenIsEnabledUnderItsCurrentNumber() {
+        var back = dell; back.id = 9; back.active = false
+        XCTAssertEqual(DisplayOffFlow.restoreStep(entry, screens: [main, back], uuidOf: { _ in nil }), .enable(9))
+    }
+
+    func testAnAbsentScreenIsEnabledUnderItsSavedNumber() {
+        XCTAssertEqual(DisplayOffFlow.restoreStep(entry, screens: [main], uuidOf: { _ in nil }), .enable(2))
+    }
+
+    func testASavedNumberThatBelongsToAnotherMonitorIsLeftAlone() {
+        let other = ScreenState(id: 2, uuid: "C", name: "LG")
+        guard case .unclear = DisplayOffFlow.restoreStep(entry, screens: [main, other], uuidOf: { _ in nil }) else { return XCTFail("visible owner") }
+        guard case .unclear = DisplayOffFlow.restoreStep(entry, screens: [main], uuidOf: { _ in "C" }) else { return XCTFail("reverse mapping") }
+        XCTAssertEqual(DisplayOffFlow.restoreStep(entry, screens: [main], uuidOf: { _ in "B" }), .enable(2))
+    }
+
+    func testNothingReadMeansUnclear() {
+        guard case .unclear = DisplayOffFlow.restoreStep(entry, screens: [], uuidOf: { _ in nil }) else { return XCTFail("empty reading") }
+    }
+}

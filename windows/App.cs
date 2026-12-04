@@ -140,6 +140,8 @@ sealed partial class Controller {
         RegisterShortcuts();
 
         timer.Tick += (_, _) => _ = Tick("timer");
+        offWatch.Tick += (_, _) => CheckScreensOff();
+        WatchScreensOff(extend: true);   // screens a crashed run left off that are not back yet
         idleWatch.Tick += (_, _) => {
             bool idle = Win.IdleSeconds() >= Cfg.Tuned.IdleSeconds;
             if (wasIdle && !idle) _ = Tick("back from idle");
@@ -241,7 +243,7 @@ sealed partial class Controller {
     }
 
     public void Quit() {
-        timer.Stop(); idleWatch.Stop();
+        timer.Stop(); idleWatch.Stop(); offWatch.Stop();
         if (push is { } p) { p.HealthChanged -= StartTimers; p.Update(null); push = null; }   // closing must not restart the timers or reopen
         WatchNetwork(false);
         SystemEvents.PowerModeChanged -= OnPower;
@@ -319,7 +321,7 @@ sealed partial class Controller {
             else if (panel.IsVisible) panel.Sync();
         }
     });
-    void OnDisplays(object? s, EventArgs e) => ui.BeginInvoke(() => _ = Later(1500, "displays changed", ForgetContrast));
+    void OnDisplays(object? s, EventArgs e) => ui.BeginInvoke(() => { WatchScreensOff(extend: true); _ = Later(1500, "displays changed", ForgetContrast); });
     /// The configured contrast is written again on the next tick. Called when the delayed tick after a
     /// display change or wake runs, so a tick in between can't use up the write before DDC is ready.
     void ForgetContrast() { foreach (var m in Mons) { m.ContrastSet = null; m.FailedProfile = m.FailedPreset = null; m.RestoreFailed = false; m.ResetCaps(); } _ = ReapplyGamma(); }
@@ -464,6 +466,7 @@ sealed partial class Controller {
         try { await Task.Run(op); } catch (Exception e) { Log.Write($"display off: {what}: {e.Message}"); }
         finally { pictureBusy = false; }
         UpdateFixedKeys();
+        WatchScreensOff(extend: true);
         _ = Tick("display off");
     }
 
@@ -471,14 +474,37 @@ sealed partial class Controller {
     /// nothing shows a desktop any more everything comes back at once. `offSeen`: ScreenOff.Version before the
     /// enumeration, so a change made meanwhile is not undone by a list from before it. The monitor list shrinking
     /// because a screen was turned off is not an unplug for ScreenOff: only this decides what is still off.
+    /// Screens a crashed run left off are tried again here, every time, until each is back (a dock can show up well
+    /// after Daylit starts).
     async Task AfterDisplays(List<Display> found, int offSeen) {
-        if (ScreenOff.IsEmpty || pictureBusy) return;
+        if (ScreenOff.IsEmpty || pictureBusy) { WatchScreensOff(); return; }
         ScreenOff.Reconcile(found.Select(d => d.Key).ToList(), offSeen);
-        if (!DisplayOff.MustRestoreNow(ScreenOff.Active(found).Count, ScreenOff.Entries.Count)) return;
-        Log.Write("display off: no screen shows a desktop; bringing back every screen Daylit turned off");
-        pictureBusy = true;
-        try { await Task.Run(() => ScreenOff.RestoreAll("no other screen")); } finally { pictureBusy = false; }
+        bool all = DisplayOff.MustRestoreNow(ScreenOff.Active(found).Count, ScreenOff.Entries.Count);
+        if (all || ScreenOff.HasRecovering) {
+            if (all) Log.Write("display off: no screen shows a desktop; bringing back every screen Daylit turned off");
+            pictureBusy = true;
+            try { await Task.Run(() => { if (all) ScreenOff.RestoreAll("no other screen"); else ScreenOff.RetryRecovery(); }); } finally { pictureBusy = false; }
+        }
         UpdateFixedKeys();
+        WatchScreensOff();
+    }
+
+    /// While something on the off list is not settled (a crashed run's screens, a detach that has not shown yet, a
+    /// screen seen back once), the displays are read again every 10 s, for 2 minutes after a display change, a start
+    /// or a change of ours (longer than a pending detach takes to settle); after that, display changes and ticks.
+    readonly DispatcherTimer offWatch = new() { Interval = TimeSpan.FromSeconds(10) };
+    DateTime offWatchUntil;
+    void WatchScreensOff(bool extend = false) {
+        if (extend) offWatchUntil = DateTime.UtcNow.AddMinutes(2);
+        if (ScreenOff.NeedsWatching && DateTime.UtcNow < offWatchUntil) offWatch.Start(); else offWatch.Stop();
+    }
+    async void CheckScreensOff() {
+        if (pictureBusy || busy) return;   // a change, or a tick that reads them itself
+        try {
+            int seen = ScreenOff.Version;
+            var found = await Task.Run(Native.ActiveDisplays);
+            await AfterDisplays(found, seen);
+        } catch (Exception e) { Log.Write("display off: " + e.Message); }
     }
 
     // MARK: fixed hotkeys

@@ -200,8 +200,15 @@ static class Native {
             r = SetDisplayConfig((uint)ps.Length, ps, (uint)(m.Length / ModeSize), m, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
         }
         if (r != 0) {
-            // The saved modes no longer fit (another display moved, a mode went away): Windows lays the displays out
-            // as it keeps them for this set, which Daylit never wrote to.
+            // The saved modes no longer fit (another display moved, a mode went away): the other displays keep their
+            // paths and modes, and Windows picks the returning display's mode and place.
+            PathInfo[] ps = [.. active, path];
+            ps[^1].Src.ModeIdx = MODE_IDX_INVALID; ps[^1].Tgt.ModeIdx = MODE_IDX_INVALID;
+            r = SetDisplayConfig((uint)ps.Length, ps, (uint)(modes.Length / ModeSize), modes, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+        }
+        if (r != 0) {
+            // Last: Windows lays the displays out as it keeps them for this set, which Daylit never wrote to (this fails
+            // when that set of displays was never saved).
             var topo = active.Append(path).Select(x => { x.Src.ModeIdx = MODE_IDX_INVALID; x.Tgt.ModeIdx = MODE_IDX_INVALID; return x; }).ToArray();
             r = SetDisplayConfig((uint)topo.Length, topo, 0, null, SDC_APPLY | SDC_TOPOLOGY_SUPPLIED | SDC_ALLOW_PATH_ORDER_CHANGES);
         }
@@ -564,8 +571,12 @@ sealed class Mon {
     /// refused DDC or whose list is not known yet.
     public List<InputChoice> Inputs =>
         WantsInputs && Reads != ReadState.Silent && caps.TryGetValue(Key, out var e) && e.Listed != null ? InputRule.Choices(e.Listed, Spec!.Inputs) : [];
-    /// A display change or wake: a monitor that never answered gets another three tries (the next EnsureCaps).
-    public void ResetCaps() { if (!capsBusy) capsFails = 0; }
+    /// A display change or wake: a monitor that never answered gets another three tries (the next EnsureCaps), and so
+    /// does a volume read that did not answer (its budget and its 30 s wait start over).
+    public void ResetCaps() {
+        if (!capsBusy) capsFails = 0;
+        if (!volumeBusy) { volumeTries = 0; volumeTriedAt = default; }
+    }
     /// Reads the capabilities when they are not known, then checks for a volume, and calls `done` on the UI thread
     /// when either may have changed what is offered. A failed read is tried again by its own timer while `alive` says
     /// the monitor is still here, so it does not depend on the tick or on Automatic; after three it waits for ResetCaps.
@@ -841,6 +852,18 @@ static class ScreenOff {
     static readonly DisplayOffList list = new();
     static readonly string File_ = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Daylit", "display-off.json");
     static int version;
+    // Not every entry is a screen known to be off. `recovering`: left by a run that did not exit cleanly, tried again
+    // on every display change and on a short timer until each is back. `pendingDetach`: Windows took the change but
+    // the display had not gone yet; it stays off on the list until it is seen gone or settles as active. `sightings`:
+    // per entry, when it was recorded and how many enumerations in a row saw it active (Reconcile).
+    static readonly HashSet<string> recovering = [], pendingDetach = [];
+    static readonly Dictionary<string, (DateTime At, int Online)> sightings = [];
+    static readonly TimeSpan Settle = TimeSpan.FromSeconds(10), DetachSettle = TimeSpan.FromSeconds(30);
+    /// Something on the list is not settled yet: worth enumerating again soon (the controller's short timer).
+    public static bool NeedsWatching { get { lock (gate) return recovering.Count > 0 || pendingDetach.Count > 0 || sightings.Values.Any(x => x.Online > 0); } }
+    public static bool HasRecovering { get { lock (gate) return recovering.Count > 0; } }
+    /// The entry is gone from the list: nothing else about it is kept. The caller holds `gate`.
+    static void Forget(string key) { list.TurnedOn(key); recovering.Remove(key); pendingDetach.Remove(key); sightings.Remove(key); version++; }
 
     /// The screens Daylit holds off now, in the order they were turned off.
     public static List<DisplayOffEntry> Entries { get { lock (gate) return list.Entries.ToList(); } }
@@ -907,10 +930,10 @@ static class ScreenOff {
             return "Windows did not turn that screen off.";
         }
         // Windows took it. Recorded even if the display still shows for a moment: an uncertain outcome is never
-        // forgotten; a later enumeration that sees it online clears it (Reconcile).
-        lock (gate) { list.TurnedOff(entry!); version++; Persist(list); }
-        Log.Write(Gone(key, true) ? $"display off: {name} is off, its USB stays on"
-                                  : $"display off: Windows took {name} out but it still shows; kept as off until a display change says otherwise");
+        // forgotten. It stays a pending detach until an enumeration sees it gone, or it settles as active (Reconcile).
+        lock (gate) { list.TurnedOff(entry!); recovering.Remove(key); pendingDetach.Add(key); sightings[key] = (DateTime.UtcNow, 0); version++; Persist(list); }
+        if (Gone(key, true)) { lock (gate) pendingDetach.Remove(key); Log.Write($"display off: {name} is off, its USB stays on"); }
+        else Log.Write($"display off: Windows took {name} out but it still shows; kept as off until it is seen gone or stays on for {DetachSettle.TotalSeconds:0} s");
         return null;
     }
 
@@ -939,7 +962,7 @@ static class ScreenOff {
     /// Each screen goes back on its own monitor (Native.Attach finds it by device path). An entry is cleared only once
     /// that monitor is seen active again; one that cannot be found, that Windows refuses, or that has not shown up yet
     /// stays on the list (and in the file) for the next try or the next display change.
-    static int Restore(List<string> keys, string why) {
+    static int Restore(List<string> keys, string why, bool quietMissing = false) {
         lock (gate) changing = true;
         try {
             foreach (var key in keys) {
@@ -950,10 +973,13 @@ static class ScreenOff {
                     continue;
                 }
                 var r = Native.Attach(key, saved);
-                if (r == null) { Log.Write($"display off: {e.Name} is not connected (or its saved state is not for it); it stays on the list"); continue; }
+                if (r == null) {
+                    if (!quietMissing) Log.Write($"display off: {e.Name} is not connected (or its saved state is not for it); it stays on the list");
+                    continue;
+                }
                 if (r != 0) { Log.Write($"display off: Windows did not bring {e.Name} back ({r}); it stays on the list"); continue; }
                 if (Gone(key, false)) {
-                    lock (gate) { list.TurnedOn(key); version++; }
+                    lock (gate) Forget(key);
                     var now = Native.PlaceOf(key);
                     Log.Write($"display off: {e.Name} is on again ({why})" + (now is { } n ? $", {n.W}x{n.H} at {n.X},{n.Y}" : "")
                               + (now != null && saved.Place() is { } was && was != now ? $" (it was {was.W}x{was.H} at {was.X},{was.Y}; Windows placed it differently)" : ""));
@@ -967,14 +993,34 @@ static class ScreenOff {
     /// Screens that are online again were brought back by Windows (plugged again, a new sign-in) or came up late after
     /// a restore: no longer held off. Only with an enumeration taken at `seen` (Version): one from before a change
     /// says nothing about it.
+    /// One sighting never clears an entry: it must be active in two enumerations in a row, recorded at least 10 s
+    /// earlier (30 s for a pending detach, which may still complete). A pending detach seen gone is off for sure.
     public static List<DisplayOffEntry> Reconcile(IReadOnlyCollection<string> online, int seen) {
         lock (gate) {
             if (seen != version || changing || list.IsEmpty) return [];
-            var back = list.Reconcile(online);
-            if (back.Count > 0) { version++; Persist(list); }
-            foreach (var e in back) Log.Write($"display off: {e.Name} is on again");
+            var now = DateTime.UtcNow;
+            var settled = new List<string>();
+            foreach (var e in list.Entries) {
+                var (at, count) = sightings.GetValueOrDefault(e.Key, (now, 0));
+                bool on = online.Contains(e.Key);
+                count = on ? count + 1 : 0;
+                if (!on && pendingDetach.Remove(e.Key)) Log.Write($"display off: {e.Name} is off now, its USB stays on");
+                sightings[e.Key] = (at, count);
+                if (count >= 2 && now - at >= (pendingDetach.Contains(e.Key) ? DetachSettle : Settle)) settled.Add(e.Key);
+            }
+            var back = list.Entries.Where(e => settled.Contains(e.Key)).ToList();
+            foreach (var e in back) { Forget(e.Key); Log.Write($"display off: {e.Name} is on again"); }
+            if (back.Count > 0) Persist(list);
             return back;
         }
+    }
+
+    /// Entries a crashed run left: tried again (on every display change and by the controller's timer) until each is
+    /// back. One whose monitor is not connected yet is tried again quietly.
+    public static void RetryRecovery() {
+        List<string> keys; lock (gate) keys = recovering.Where(list.Contains).ToList();
+        if (keys.Count == 0) return;
+        lock (op) Restore(keys, "after an unclean exit", quietMissing: true);
     }
 
     /// At start: the screens a Daylit that did not exit cleanly left off come back. The file is only good for this
@@ -983,24 +1029,37 @@ static class ScreenOff {
         string text;
         try { if (!File.Exists(File_)) return; text = File.ReadAllText(File_); } catch (Exception e) { Log.Write("display off: " + e.Message); return; }
         long boot = Boot();
-        // Boot is the time now minus the time since start, to the second: the same start can come out a second apart.
-        try {
+        // Only the fallback (time now minus the time since start) can come out a second apart for the same start.
+        if (!bootExact) try {
             long saved = System.Text.Json.JsonDocument.Parse(text).RootElement.GetProperty("boot").GetInt64();
             if (Math.Abs(saved - boot) <= 5) boot = saved;
         } catch { }
         var entries = DisplayOff.Decode(text, boot);
         if (entries == null) { Log.Write("display off: the state file cannot be read; removed"); Delete(); return; }
         if (entries.Count == 0) { Delete(); return; }
-        List<string> online;
-        try { online = Native.ActiveDisplays().Select(d => d.Key).ToList(); } catch { online = []; }
-        lock (gate) { foreach (var e in entries) list.TurnedOff(e); version++; }
-        Reconcile(online, Version);
-        int left = RestoreAll("after an unclean exit");
-        Log.Write($"display off: {entries.Count} screen(s) were left off by the last run; {left} still off");
+        lock (gate) {
+            foreach (var e in entries) { list.TurnedOff(e); recovering.Add(e.Key); sightings[e.Key] = (DateTime.UtcNow, 0); }
+            version++;
+        }
+        int left = RestoreAll("after an unclean exit");   // one already back is found active and cleared here
+        Log.Write($"display off: {entries.Count} screen(s) were left off by the last run; {left} still off"
+                  + (left > 0 ? ", tried again on every display change until each is back" : ""));
     }
 
-    /// The computer's start time in Unix seconds (GetTickCount64 counts sleep too, so it stays put across a sleep).
-    static long Boot() => DateTimeOffset.UtcNow.ToUnixTimeSeconds() - Environment.TickCount64 / 1000;
+    /// Which start of the computer this is, in Unix seconds: the creation time of the System process (PID 4), which
+    /// Windows records once at boot and does not move when the clock is changed later, so every launch in the same
+    /// boot gets the same number (DisplayOff.Decode compares it exactly). If that cannot be read: the time now minus
+    /// the time since start (GetTickCount64 counts sleep too), which a clock change can move.
+    static long Boot() {
+        if (bootId is long b) return b;
+        try {
+            bootId = new DateTimeOffset(System.Diagnostics.Process.GetProcessById(4).StartTime.ToUniversalTime()).ToUnixTimeSeconds();
+            bootExact = true;
+            return bootId.Value;
+        } catch { return DateTimeOffset.UtcNow.ToUnixTimeSeconds() - Environment.TickCount64 / 1000; }
+    }
+    static long? bootId;
+    static bool bootExact;
 
     /// Written whole to a new file and moved over the old one, so a crash never leaves half a file; none when empty.
     /// False when it could not be written (or removed).
