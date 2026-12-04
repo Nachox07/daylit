@@ -84,6 +84,44 @@ final class VirtualScreenTests: XCTestCase {
         XCTAssertEqual(VirtualScreen.freeSerial(preferred: 1, used: [1]), 2)
     }
 
+    private func display(builtIn: Bool = false, vendor: UInt32 = 0x10ac, daylit: Bool = false) -> VirtualScreen.DisplayInfo {
+        VirtualScreen.DisplayInfo(isBuiltIn: builtIn, vendor: vendor, isDaylitScreen: daylit)
+    }
+
+    func testAMonitorWithAVendorCountsAsPhysical() {
+        XCTAssertTrue(VirtualScreen.hasPhysicalDisplay([display()]))
+        XCTAssertTrue(VirtualScreen.hasPhysicalDisplay([display(daylit: true), display(vendor: 0x10ac)]))
+    }
+
+    func testTheBuiltInPanelCountsAsPhysicalWhateverItsVendor() {
+        XCTAssertTrue(VirtualScreen.hasPhysicalDisplay([display(builtIn: true, vendor: 0)]))
+    }
+
+    func testOnlyDaylitScreensMeansNoMonitor() {
+        XCTAssertFalse(VirtualScreen.hasPhysicalDisplay([display(vendor: 0x4459, daylit: true), display(vendor: 0x4459, daylit: true)]))
+        XCTAssertFalse(VirtualScreen.hasPhysicalDisplay([display(builtIn: true, daylit: true)]))
+    }
+
+    func testDisplaysWithNoVendorAreNotPhysical() {
+        XCTAssertFalse(VirtualScreen.hasPhysicalDisplay([display(vendor: 0)]))
+        XCTAssertFalse(VirtualScreen.hasPhysicalDisplay([display(vendor: 0xFFFF_FFFF)]))
+        XCTAssertFalse(VirtualScreen.hasPhysicalDisplay([]))
+    }
+
+    func testForceIsParsedAndTravelsInTheRequest() {
+        XCTAssertEqual(try? VirtualScreen.parse(["add", "1920x1080", "--force"]).get(), .add(spec(1920, 1080), force: true))
+        XCTAssertEqual(try? VirtualScreen.parse(["add", "1920x1080"]).get(), .add(spec(1920, 1080), force: false))
+        let r = VirtualScreen.Request(id: "abc", action: .add(spec(1920, 1080), force: true))
+        XCTAssertEqual(VirtualScreen.Request(r.userInfo), r)
+        let plain = VirtualScreen.Request(id: "abc", action: .add(spec(1920, 1080)))
+        XCTAssertEqual(VirtualScreen.Request(plain.userInfo), plain)
+    }
+
+    func testTheNoMonitorWarningSaysWhatMayHappen() {
+        XCTAssertTrue(VirtualScreen.noMonitorWarning.contains("No monitor is plugged in"))
+        XCTAssertTrue(VirtualScreen.noMonitorWarning.contains("restart"))
+    }
+
     func testPhysicalSizeFollowsThePointSize() {
         let a = VirtualScreen.millimeters(width: 1920, height: 1080), b = VirtualScreen.millimeters(width: 3840, height: 2160)
         XCTAssertEqual(b.width, a.width * 2, accuracy: 0.001)

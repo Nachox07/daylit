@@ -29,14 +29,23 @@ import VirtualDisplay
     private var observer: NSObjectProtocol?
     private var signalSources: [DispatchSourceSignal] = []
 
+    /// Is a real monitor (or the built-in panel) online? Decided in DaylitCore from what each online display reports.
+    var hasPhysicalDisplay: Bool {
+        VirtualScreen.hasPhysicalDisplay(onlineDisplays().map {
+            VirtualScreen.DisplayInfo(isBuiltIn: CGDisplayIsBuiltin($0) != 0, vendor: CGDisplayVendorNumber($0), isDaylitScreen: DLVirtualScreen.isDaylitScreen($0))
+        })
+    }
+
     /// Is this display one of ours (so it gets no brightness slider, like TV mode's screen)?
     func owns(_ id: CGDirectDisplayID) -> Bool { entries.contains { $0.displayID == id } }
 
     // MARK: making and removing
 
     /// The new screen, or why not (with nothing left behind).
-    func add(_ spec: VirtualScreen.Spec, request: String? = nil) async -> Result<Entry, VirtualScreensError> {
+    /// `force`: the caller already warned about a missing monitor (the window asked, or `--force` was given).
+    func add(_ spec: VirtualScreen.Spec, request: String? = nil, force: Bool = false) async -> Result<Entry, VirtualScreensError> {
         if TVMode.shared.isBusy { return .failure(.init(VirtualScreen.refusedDuringTV)) }
+        if !force && !hasPhysicalDisplay { return .failure(.init(VirtualScreen.noMonitorWarning, noMonitor: true)) }
         if let p = VirtualScreen.problem(spec) { return .failure(.init(p)) }
         guard DLVirtualScreen.available() else { return .failure(.init("This macOS has no virtual screen support.")) }
         guard entries.count < VirtualScreen.maxScreens else { return .failure(.init("There can be at most \(VirtualScreen.maxScreens) virtual screens. Remove one first.")) }
@@ -61,7 +70,7 @@ import VirtualDisplay
             return .failure(.init("The virtual screen did not switch to \(spec.width)x\(spec.height)."))
         }
         // With nothing but Daylit's own screens online (a Mac with no monitor), macOS may keep this screen after it is released.
-        if !onlineDisplays().contains(where: { !DLVirtualScreen.isDaylitScreen($0) }) {
+        if !hasPhysicalDisplay {
             Log.write("screen: no physical display is online; macOS may keep this screen online after Daylit releases it")
         }
         let entry = Entry(id: number, spec: spec, screen: s)
@@ -202,10 +211,10 @@ import VirtualDisplay
             case .success: a = TV.Answer(id: r.id, ok: true, message: "removed \(n)")
             case .failure(let err): a = TV.Answer(id: r.id, ok: false, message: err.message)
             }
-        case .add(let spec):
-            switch await add(spec, request: r.id) {
+        case .add(let spec, let force):
+            switch await add(spec, request: r.id, force: force) {
             case .success(let e): a = TV.Answer(id: r.id, ok: true, message: "\(e.id)\t\(e.name)\t\(e.spec.summary)\tdisplay \(e.displayID)")
-            case .failure(let err): a = TV.Answer(id: r.id, ok: false, message: err.message)
+            case .failure(let err): a = TV.Answer(id: r.id, ok: false, message: err.noMonitor ? err.message + " Use --force to add it anyway." : err.message)
             }
         }
         if answered.count > 32 { answered.removeAll() }
@@ -218,7 +227,12 @@ import VirtualDisplay
     }
 }
 
-struct VirtualScreensError: Error { let message: String; init(_ m: String) { message = m } }
+struct VirtualScreensError: Error {
+    let message: String
+    /// The refusal is the no-monitor warning: the window asks "Add Anyway?", the command line says `--force`.
+    let noMonitor: Bool
+    init(_ m: String, noMonitor: Bool = false) { message = m; self.noMonitor = noMonitor }
+}
 
 // MARK: the command-line side
 

@@ -557,10 +557,16 @@ Virtual screens get no brightness slider.
 The command line asks the running app (starting it for `add`), like `--tv`:
 
 ```sh
-~/Applications/Daylit.app/Contents/MacOS/Daylit --screen add 1920x1080 --hidpi --refresh 60
+~/Applications/Daylit.app/Contents/MacOS/Daylit --screen add 1920x1080 --hidpi --refresh 60 [--force]
 ~/Applications/Daylit.app/Contents/MacOS/Daylit --screen list      # number, name, size, display id; or "No virtual screens."
 ~/Applications/Daylit.app/Contents/MacOS/Daylit --screen remove 1
 ```
+
+With no monitor plugged in (every online display is a virtual one), `add` refuses with "No monitor is plugged in. macOS may keep
+this screen until you restart, even after you remove it or quit Daylit." and exit 1 unless you pass `--force`; the Screens window
+asks the same with *Add Anyway* / *Cancel*. With a monitor attached nothing changes. Daylit tells a real monitor from a virtual one
+by the vendor it reports (none or "unknown" means virtual, and so does a Daylit screen), so a monitor without EDID data can trigger the
+warning too; `--force` or *Add Anyway* gets past it.
 
 `add` prints the new screen's line and exits 1 with the reason if macOS refuses (size out of range, no virtual
 screen support, the screen did not come up). Starting Daylit has its own wait; after that it waits up to 15 seconds for the

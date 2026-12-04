@@ -13,7 +13,7 @@ import VirtualDisplay
           Daylit --check-config   validate \(Config.path.path)
           Daylit --version        the installed version
           Daylit --tv on|off|status   TV mode for streaming: a 16:9 main screen, monitors mirrored and dimmed
-          Daylit --screen add <width>x<height> [--hidpi] [--refresh <Hz>] | list | remove <number>   extra virtual screens
+          Daylit --screen add <width>x<height> [--hidpi] [--refresh <Hz>] [--force] | list | remove <number>   extra virtual screens (--force: even with no monitor plugged in)
           Daylit --render-snapshots <dir>               UI snapshots for the visual tests
           Daylit --compare-snapshots <baseline> <dir>   compare them; exit 1 on a change
           Daylit --render-chart-frames <dir> [dark]     frames of the brightness chart animation (docs)

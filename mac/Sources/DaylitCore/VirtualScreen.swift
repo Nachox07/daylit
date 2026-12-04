@@ -102,6 +102,29 @@ public enum VirtualScreen {
         return s
     }
 
+    // MARK: a Mac with no monitor
+
+    /// What the app reads about one online display, so "is it a real monitor?" can be decided (and tested) here.
+    public struct DisplayInfo: Equatable, Sendable {
+        public let isBuiltIn: Bool, vendor: UInt32, isDaylitScreen: Bool
+        public init(isBuiltIn: Bool, vendor: UInt32, isDaylitScreen: Bool) { self.isBuiltIn = isBuiltIn; self.vendor = vendor; self.isDaylitScreen = isDaylitScreen }
+    }
+
+    /// A real monitor or the built-in panel. Not Daylit's own screens, and not a display with no vendor (0 or
+    /// "unknown", 0xFFFFFFFF): that is how a virtual screen or a headless Mac's placeholder reports itself, while
+    /// a real monitor reports the vendor from its EDID. A monitor with no EDID counts as not physical, which only
+    /// costs a warning.
+    public static func isPhysical(_ d: DisplayInfo) -> Bool {
+        if d.isDaylitScreen { return false }
+        return d.isBuiltIn || (d.vendor != 0 && d.vendor != 0xFFFF_FFFF)
+    }
+
+    /// Is any online display physical? With none, macOS may keep a new virtual screen until the Mac restarts.
+    public static func hasPhysicalDisplay(_ displays: [DisplayInfo]) -> Bool { displays.contains(where: isPhysical) }
+
+    /// Said before a virtual screen is added when no monitor is plugged in (the window asks first; the command line refuses without `--force`).
+    public static let noMonitorWarning = "No monitor is plugged in. macOS may keep this screen until you restart, even after you remove it or quit Daylit."
+
     /// Presets for the window's menu.
     public static let presets: [(label: String, size: Size)] = [
         ("1280x720", Size(width: 1280, height: 720)), ("1920x1080", Size(width: 1920, height: 1080)),
@@ -122,10 +145,11 @@ public enum VirtualScreen {
 
     // MARK: command line: `Daylit --screen add 1920x1080 [--hidpi] [--refresh 60] | list | remove <number>`
 
-    public static let usage = "usage: Daylit --screen add <width>x<height> [--hidpi] [--refresh <Hz>] | list | remove <number>"
+    public static let usage = "usage: Daylit --screen add <width>x<height> [--hidpi] [--refresh <Hz>] [--force] | list | remove <number>"
 
     public enum Action: Equatable, Sendable {
-        case add(Spec), list, remove(Int)
+        /// `force`: add even with no monitor plugged in (`--force`).
+        case add(Spec, force: Bool = false), list, remove(Int)
         public var isAdd: Bool { if case .add = self { return true } else { return false } }
     }
 
@@ -140,11 +164,12 @@ public enum VirtualScreen {
             return .success(.remove(n))
         case "add":
             guard let sizeText = rest.first, let size = parseSize(sizeText) else { return .failure(ParseError("the size must look like 1920x1080\n" + usage)) }
-            var hiDPI = false, refresh = defaultSpec.refresh
+            var hiDPI = false, force = false, refresh = defaultSpec.refresh
             var i = 1
             while i < rest.count {
                 switch rest[i].lowercased() {
                 case "--hidpi": hiDPI = true
+                case "--force": force = true
                 case "--refresh":
                     guard i + 1 < rest.count, let r = Double(rest[i + 1]) else { return .failure(ParseError("--refresh needs a number of Hz\n" + usage)) }
                     refresh = r; i += 1
@@ -154,7 +179,7 @@ public enum VirtualScreen {
             }
             let spec = Spec(width: size.width, height: size.height, refresh: refresh, hiDPI: hiDPI)
             if let p = problem(spec) { return .failure(ParseError(p)) }
-            return .success(.add(spec))
+            return .success(.add(spec, force: force))
         default: return .failure(ParseError(usage))
         }
     }
@@ -180,9 +205,9 @@ public enum VirtualScreen {
             switch action {
             case .list: d["action"] = "list"
             case .remove(let n): d["action"] = "remove"; d["number"] = String(n)
-            case .add(let s):
+            case .add(let s, let force):
                 d["action"] = "add"; d["width"] = String(s.width); d["height"] = String(s.height)
-                d["refresh"] = String(s.refresh); d["hidpi"] = s.hiDPI ? "1" : "0"
+                d["refresh"] = String(s.refresh); d["hidpi"] = s.hiDPI ? "1" : "0"; d["force"] = force ? "1" : "0"
             }
             return d
         }
@@ -199,7 +224,7 @@ public enum VirtualScreen {
             case "add":
                 guard let w = (info["width"] as? String).flatMap(Int.init), let h = (info["height"] as? String).flatMap(Int.init),
                       let r = (info["refresh"] as? String).flatMap(Double.init), let hi = info["hidpi"] as? String else { return nil }
-                action = .add(Spec(width: w, height: h, refresh: r, hiDPI: hi == "1"))
+                action = .add(Spec(width: w, height: h, refresh: r, hiDPI: hi == "1"), force: info["force"] as? String == "1")
             default: return nil
             }
         }

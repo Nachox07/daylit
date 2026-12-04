@@ -307,7 +307,19 @@ struct ScreensView: View {
         if let p = VirtualScreen.problem(spec) { error = p; return }
         error = nil; making = true
         Task { @MainActor in
-            if case .failure(let e) = await screens.add(spec) { error = e.message }
+            // No monitor plugged in: say so first (Nacho's call), and add only when the user chooses Add Anyway.
+            var force = false
+            if !screens.hasPhysicalDisplay {
+                NSApp.activate(ignoringOtherApps: true)
+                let a = NSAlert()
+                a.messageText = "No monitor is plugged in"
+                a.informativeText = VirtualScreen.noMonitorWarning
+                a.addButton(withTitle: "Add Anyway")
+                a.addButton(withTitle: "Cancel")
+                guard a.runModal() == .alertFirstButtonReturn else { making = false; return }
+                force = true
+            }
+            if case .failure(let e) = await screens.add(spec, force: force) { error = e.message }
             making = false
         }
     }
