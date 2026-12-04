@@ -26,6 +26,12 @@ are configurable), puts every window on it and dims your monitor; `--tv off`, qu
 seconds with no viewer puts everything back.
 Hook it into Sunshine as a prep command and it just happens: [setup](docs/setup.md#tv-mode-for-streaming-macos).
 
+**Extra screens and a screen in a window (macOS).** *Screens…* in the gear menu makes virtual screens of any
+size (width, height, sharp HiDPI text, refresh rate) for screen sharing, recordings or a Mac with no monitor, and
+shows any screen live in a resizable window that stays on top (picture in picture). Virtual screens disappear
+when Daylit quits. Nothing runs while there is no virtual screen and no window open
+([details](docs/setup.md#extra-screens-and-picture-in-picture-macos)).
+
 ## Three ways to use it
 
 | | You set up | Brightness follows |
@@ -134,7 +140,7 @@ and when night starts, and shows each step with the numbers right now
 - **Sync monitors.** With two or more monitors, the link button at the top of the panel makes them all move together: each keeps
   how much brighter or darker it was when you switched it on ([details](docs/setup.md#sync-monitors)).
 - **A short panel.** It holds what you touch every day: a slider per monitor and *Automatic*.
-  Everything set once is in the gear menu: **Settings…** (source, location, levels per monitor, Home
+  Everything set once is in the gear menu (on macOS, right-click or control-click the menu-bar icon for the same menu): **Settings…** (source, location, levels per monitor, Home
   Assistant), light/dark from daylight, pause on battery, open at login and shortcuts (including one that switches light and dark mode). Levels you set by hand survive a restart.
 - **The built-in screen is left to the system**, whose light sensor does a better job than any
   schedule. On a Mac with the lid open, the panel still shows its slider for quick manual changes
@@ -151,9 +157,19 @@ and when night starts, and shows each step with the numbers right now
   config) extends the one scale downwards. The slider and the automatic levels then run from a darkened picture
   (the display's gamma, with the monitor's own brightness held at 0) up through the monitor's own range, and
   nothing changes without the key. It is off while a display is in HDR ([details](docs/setup.md#dim-below-minimum)).
+- **Software brightness for a monitor with no brightness control**, optional: `"softwareDim": true` on a monitor
+  (Settings → Displays shows the box only for such a monitor) lets the slider, the keys and automatic mode dim the
+  picture itself: 100 is the full picture, 0 keeps 10 % of its light. It never turns the picture black, is off
+  while the display is in HDR, and does nothing without the key ([details](docs/setup.md#software-brightness)).
 - **TV mode (macOS)** for streaming the Mac to a 16:9 TV: `Daylit --tv on` adds a 16:9 virtual screen,
   makes it the main screen, mirrors and dims the monitors and pauses automatic brightness; `--tv off`
   (or the program that asked quitting, or 90 s with no streaming client) puts everything back ([details](docs/setup.md#tv-mode-for-streaming-macos)).
+- **Extra virtual screens and picture in picture (macOS)**: gear menu → *Screens…*, or `Daylit --screen add 1920x1080 [--hidpi]`,
+  `--screen list`, `--screen remove <number>`. They use the same virtual screen code as TV mode, vanish when Daylit quits and
+  cost nothing while none exists. A screen can be shown in a floating, resizable window (ScreenCaptureKit); macOS
+  asks for the Screen Recording permission only when the first window is opened, and the capture stops when it is closed
+  ([details](docs/setup.md#extra-screens-and-picture-in-picture-macos)).
+- **Resolution, sharp text and refresh rate (macOS)** per monitor in Settings → Resolution. A change goes back by itself after 15 seconds unless you press *Keep* ([details](docs/setup.md#resolution-sharp-text-and-refresh-rate-macos)).
 
 ## Settings on more than one Mac
 

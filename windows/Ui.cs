@@ -365,7 +365,7 @@ sealed class Flyout : Window {
                 card.Opacity = m.Usable ? 1 : 0.55;
                 note.Cursor = m.Manual ? WI.Cursors.Hand : null;
                 note.ToolTip = m.Manual ? "Set by hand: follows the automatic level this far from it until the sun sets. Click to go back to automatic." : null;
-                note.Text = m.Untried ? "level not reported" : m.Reads == ReadState.Silent ? "refused (DDC/CI off?)"
+                note.Text = m.Soft ? (m.Manual ? "manual ✕" : "software dimming") : m.Untried ? "level not reported" : m.Reads == ReadState.Silent ? "refused (DDC/CI off?)"
                           : !m.On ? "no control: turn on HDR, or DDC/CI in its menu" : m.Manual ? "manual ✕" : m.D.Hdr ? "HDR"
                           : m.Reads == ReadState.WriteOnly ? "no readback" : "";
                 if (m.Cur is int c) {

@@ -12,6 +12,9 @@ enum Log {
     static let fmt: DateFormatter = {
         let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd HH:mm:ss"; return f
     }()
+    /// Waits until every line written so far is in the file: the app exits right after its last line when it quits.
+    static func flush() { q.sync {} }
+
     static func write(_ msg: String) {
         log(msg)
         let line = fmt.string(from: Date()) + " " + msg + "\n"

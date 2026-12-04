@@ -48,6 +48,7 @@ sealed class MonitorConfig {
     public InputConfig?[]? Inputs { get; set; }  // VCP 0x60 values and names (InputRule): names for the inputs the monitor lists; the only ones offered when it lists none
     public double? SwitchTo { get; set; }     // the input the input hotkey sends this monitor to
     public double? DimBelow { get; set; }     // 0–90: how far software dimming may go below hardware 0 (Rules.cs DimBelow); missing or 0 = off
+    public bool? SoftwareDim { get; set; }    // true: a monitor with no hardware control is dimmed in software (Rules.cs SoftDim); default off
     public MonitorHa? HomeAssistant { get; set; }
 }
 
@@ -209,10 +210,12 @@ sealed record SettingsEdit(string Source, double? Latitude, double? Longitude, I
     /// `Contrast` null = not set: the key is removed. `NightLightsEditable`: the window shows the Lights on box;
     /// otherwise `nightLights` in the file is kept. `NightLights` null = not set: the key is removed.
     /// `DimBelowEditable`: the window shows the Dim below minimum box; otherwise `dimBelow` in the file is kept.
+    /// `SoftwareDimEditable`: the window shows the Software brightness box; otherwise `softwareDim` in the file is kept. `SoftwareDim` false = the key is removed.
     public sealed record Monitor(string Name, string SuggestedMatch, string Label, int Day, int BlindDown, int Night,
                                  int? Contrast = null, bool ContrastEditable = false,
                                  int? NightLights = null, bool NightLightsEditable = false,
-                                 int? DimBelow = null, bool DimBelowEditable = false);
+                                 int? DimBelow = null, bool DimBelowEditable = false,
+                                 bool SoftwareDim = false, bool SoftwareDimEditable = false);
     /// homeAssistant.light: the daylight sensor.
     public string Light { get; init; } = "";
     /// `PushEditable`: the window shows the Instant updates switch; otherwise homeAssistant.push in the file is kept.
@@ -301,6 +304,7 @@ static class ConfigPatch {
             if (m.NightLightsEditable) {
                 if (m.NightLights is int lit) entry["nightLights"] = Math.Clamp(lit, 0, 100); else entry.Remove("nightLights");
             }
+            if (m.SoftwareDimEditable) { if (m.SoftwareDim) entry["softwareDim"] = true; else entry.Remove("softwareDim"); }
             if (m.DimBelowEditable) {
                 if (m.DimBelow is int db) entry["dimBelow"] = Math.Clamp(db, 0, (int)Daylit.DimBelow.MaxDim); else entry.Remove("dimBelow");
             }

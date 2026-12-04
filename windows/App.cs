@@ -179,7 +179,7 @@ sealed partial class Controller {
             var before = m.Spec?.HomeAssistant;
             m.Spec = Mon.Match(m.D, Cfg.Monitors); m.LastSet = m.LastTarget = m.Published = null; m.ContrastSet = null;
             // The scale means something else with another dimBelow; the old picture factor goes with it (the next write sets the right one).
-            Gamma.Restore(m.D.Gdi);
+            Gamma.Restore(m.D); Gamma.Resume(m.D); m.ResetSoft();
             var after = m.Spec?.HomeAssistant;
             // Another "set" helper, or another Home Assistant: its current value is not a command (HaCacheRule).
             if (HaCacheRule.Stale(was?.Url, now?.Url, before?.Set, after?.Set)) { m.RemoteSeen = null; m.RemoteValue = null; }
@@ -319,7 +319,13 @@ sealed partial class Controller {
     void OnDisplays(object? s, EventArgs e) => ui.BeginInvoke(() => _ = Later(1500, "displays changed", ForgetContrast));
     /// The configured contrast is written again on the next tick. Called when the delayed tick after a
     /// display change or wake runs, so a tick in between can't use up the write before DDC is ready.
-    void ForgetContrast() { foreach (var m in Mons) m.ContrastSet = null; Gamma.Reapply(); }   // a wake or display change may have reset the gamma ramps
+    void ForgetContrast() { foreach (var m in Mons) m.ContrastSet = null; _ = ReapplyGamma(); }
+    /// A wake or display change may have reset the gamma ramps, or moved the DISPLAYn names: enumerate first (which also
+    /// says what is in HDR), then put the dimming back on the same device paths only.
+    async Task ReapplyGamma() {
+        var found = await Task.Run(Native.ActiveDisplays);
+        Gamma.Reapply(found.Where(d => !d.Internal).ToList());
+    }
     void OnPrefs(object? s, UserPreferenceChangedEventArgs e) => ui.BeginInvoke(() => {
         if (e.Category is UserPreferenceCategory.General or UserPreferenceCategory.Color or UserPreferenceCategory.VisualStyle) {
             tray.Icon = Theme.SunIcon();
@@ -542,6 +548,7 @@ sealed partial class Controller {
 
     void RefreshDisplays(List<Display> found) {
         var ext = found.Where(d => !d.Internal).ToList();
+        bool moved = false;
         var next = ext.Select(d => {
             var m = Mons.FirstOrDefault(x => x.Key == d.Key);
             if (m == null) {
@@ -556,15 +563,17 @@ sealed partial class Controller {
                 m.ContrastSet = null;   // back on DDC: write the configured contrast again
                 m.Reads = ReadState.Unknown;   // a DDC refusal says nothing about the other control (as on macOS)
                 m.Applied = null;              // nor does the level the other control last took
-                Gamma.Restore(d.Gdi);          // gamma ramps do nothing in HDR, and the scale is the SDR level there
+                Gamma.Restore(d);              // gamma ramps do nothing in HDR, and the scale is the SDR level there
+                m.ResetSoft();
             }
-            // The same monitor under another device name (or a new dimBelow below): the ramp of the old one goes back.
-            if (m.D.Gdi != d.Gdi) { Gamma.Restore(m.D.Gdi); m.LastSet = null; }
+            // The same monitor under another device name: its ramp is on the old name; put it on the new one (by device path).
+            if (m.D.Gdi != d.Gdi) { moved = true; m.LastSet = null; }
             m.D = d; m.Spec = Mon.Match(d, Cfg.Monitors);
             return m;
         }).ToList();
         bool changed = next.Count != Mons.Count || next.Where((m, i) => !ReferenceEquals(m, Mons[i])).Any();
-        foreach (var gone in Mons.Where(m => !next.Contains(m))) Gamma.Restore(gone.D.Gdi);   // an unplugged monitor's ramp must not stay for the next one on that name
+        foreach (var gone in Mons.Where(m => !next.Contains(m))) Gamma.Detach(gone.D.Key, ext);   // an unplugged monitor's ramp must not stay for the next one on that name
+        if (changed || moved) Gamma.Reapply(ext);
         Mons = next;
         foreach (var m in next) WantInputs(m);
         UpdateInputKey(force: changed);
@@ -722,12 +731,16 @@ sealed partial class Controller {
         var cur = await Task.Run(() => mons.Select(m => { try { return m.Read(); } catch { return (int?)null; } }).ToArray());
         for (int i = 0; i < mons.Length; i++) {
             var r = cur[i];
-            if (!mons[i].D.Hdr) {
+            if (!mons[i].D.Hdr && !mons[i].Soft) {
                 mons[i].Reads = mons[i].Reads.AfterRead(r != null);
                 r = mons[i].Reads.Current(r, mons[i].Cur ?? 50);   // write-only: the slider is the record of its level
             }
             // A slider drag or key press during the read (or just before it, while the monitor may still show the old level) is newer than the reading.
             mons[i].Cur = Rules.LevelToDecideOn(r, beforeRead[i], mons[i].Cur, mons[i].Dragging || (DateTime.UtcNow - mons[i].UserTouched).TotalSeconds < 1.5);
+            if (mons[i].ControlChanged) {   // back on hardware control: nothing held on the software scale means anything
+                mons[i].ControlChanged = false;
+                mons[i].LastSet = mons[i].LastTarget = mons[i].Published = null; mons[i].Offset = null; mons[i].OffsetSun = null; mons[i].OffsetAt = null; mons[i].Applied = null;
+            }
             if (mons[i].CapChanged) { mons[i].CapChanged = false; mons[i].LastSet = null; }   // Windows took less dimming: what was held on the old scale is void
         }
         Error = ConfigError;

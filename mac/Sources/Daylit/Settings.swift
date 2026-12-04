@@ -53,23 +53,23 @@ struct Tile: View {
 }
 
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case displays, automatic, homeAssistant, appearance, app
+    case displays, resolution, automatic, homeAssistant, appearance, app
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .displays: "Displays"; case .automatic: "Automatic"; case .homeAssistant: "Home Assistant"
+        case .displays: "Displays"; case .resolution: "Resolution"; case .automatic: "Automatic"; case .homeAssistant: "Home Assistant"
         case .appearance: "Appearance"; case .app: "App"
         }
     }
     var color: Color {
         switch self {
-        case .displays: .blue; case .automatic: .orange; case .homeAssistant: HALogo.blue
+        case .displays: .blue; case .resolution: .teal; case .automatic: .orange; case .homeAssistant: HALogo.blue
         case .appearance: .indigo; case .app: .gray
         }
     }
     var icon: String {
         switch self {
-        case .displays: "display"; case .automatic: "sun.max"; case .homeAssistant: "ha"
+        case .displays: "display"; case .resolution: "rectangle.expand.vertical"; case .automatic: "sun.max"; case .homeAssistant: "ha"
         case .appearance: "circle.lefthalf.filled"; case .app: "gearshape"
         }
     }
@@ -138,6 +138,9 @@ struct MonitorDraft: Identifiable {
     let dimApplies: Bool           // the monitor has a brightness control: "Dim below minimum" is shown
     var dimBelow = ""              // empty = not set (off)
     var dimBelowLoaded = ""
+    let softwareApplies: Bool      // no hardware control and no HDR: "Software brightness" is shown
+    var softwareDim = false
+    var softwareDimLoaded = false
 }
 
 struct SettingsView: View {
@@ -172,6 +175,7 @@ struct SettingsView: View {
     @State private var locating = false
     let close: () -> Void
     var file: URL? = nil                     // snapshots pass a made-up file
+    var screens: ScreenModes? = nil          // snapshots pass made-up displays
     /// Read each time: turning iCloud Drive on or off moves the file while the window is open.
     var path: URL { file ?? Config.path }
     var height: CGFloat = 600
@@ -222,6 +226,7 @@ struct SettingsView: View {
     @ViewBuilder var detail: some View {
         switch current {
         case .displays: displaysPane
+        case .resolution: ResolutionPane(c: screens ?? .shared)
         case .automatic: automaticPane
         case .homeAssistant: homeAssistantPane
         case .appearance: appearancePane
@@ -234,8 +239,14 @@ struct SettingsView: View {
             if let error { Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.callout).lineLimit(2) }
             else if let note { Text(note).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
             Spacer()
-            Button("Cancel", action: close).keyboardShortcut(.cancelAction)
-            Button("Save", action: save).keyboardShortcut(.defaultAction)
+            if current == .resolution {
+                // Screen changes apply at once and have their own Keep / Go Back: nothing here to save.
+                Text("Changes apply right away.").font(.callout).foregroundStyle(.secondary)
+                Button("Close", action: close).keyboardShortcut(.cancelAction)
+            } else {
+                Button("Cancel", action: close).keyboardShortcut(.cancelAction)
+                Button("Save", action: save).keyboardShortcut(.defaultAction)
+            }
         }
         .padding(.horizontal, 20).padding(.vertical, 12)
         .background(.bar)
@@ -284,6 +295,10 @@ struct SettingsView: View {
                                 Text("%").foregroundStyle(.secondary).frame(width: 16, alignment: .leading)
                             }
                         } label: { Row("Dim below minimum", "light.min") }
+                    }
+                    if d.softwareApplies {
+                        Toggle(isOn: $d.softwareDim) { Row("Software brightness", "sun.min") }
+                            .help(Self.softwareDimHelp)
                     }
                     if let now = rightNow(d) {
                         LabeledContent("Right now") {
@@ -632,6 +647,8 @@ struct SettingsView: View {
 
     static let dimBelowHelp = "How far the picture may go darker than the monitor's own lowest level, 0 to 90. 60 lets it fall to 40% of that light. Empty is off."
 
+    static let softwareDimHelp = "This monitor has no brightness control Daylit can use. Dim the picture itself instead: 100 is the full picture, 0 keeps 10% of its light. Off while the display is in HDR."
+
     func caption(_ d: MonitorDraft) -> String {
         var s = coords == nil ? "Set a location to see the level right now."
             : previewLive == nil ? "Right now is a preview with the blind open; nothing changes until you save."
@@ -640,6 +657,7 @@ struct SettingsView: View {
         if d.haLevels { s += " Home Assistant helpers set these levels; these apply only when it cannot be reached." }
         if d.contrastApplies { s += " Contrast is set when the monitor is detected; empty leaves it to the monitor." }
         if d.dimApplies { s += " With Dim below minimum on, the levels above are positions on one scale that continues below the monitor's lowest level; it is off while the display is in HDR." }
+        if d.softwareApplies { s += " With Software brightness on, the levels above dim the picture (100 is the full picture, 0 keeps 10% of its light); it is off while the display is in HDR." }
         return s
     }
 
@@ -670,8 +688,10 @@ struct SettingsView: View {
                                 contrastLoaded: cfg?.contrast.map { Self.fmt($0) } ?? "",
                                 nightLights: cfg?.nightLights.map { Self.fmt($0) } ?? "",
                                 nightLightsLoaded: cfg?.nightLights.map { Self.fmt($0) } ?? "",
-                                dimApplies: mon.control != .none, dimBelow: cfg?.dimBelow.map { Self.fmt($0) } ?? "",
-                                dimBelowLoaded: cfg?.dimBelow.map { Self.fmt($0) } ?? "")
+                                dimApplies: mon.control == .native || mon.control == .ddc, dimBelow: cfg?.dimBelow.map { Self.fmt($0) } ?? "",
+                                dimBelowLoaded: cfg?.dimBelow.map { Self.fmt($0) } ?? "",
+                                softwareApplies: mon.softwareCapable || mon.control == .software,
+                                softwareDim: cfg?.softwareDim == true, softwareDimLoaded: cfg?.softwareDim == true)
         }
         error = opened.blockedReason   // an evicted or unreadable file shows defaults here; save() refuses until it reads
         note = opened.data.map(ConfigText.hasComments) == true ? "Saving removes the comments in config.json." : nil
@@ -704,6 +724,7 @@ struct SettingsView: View {
                 if !ok { error = "Dim below minimum for \(d.label) is 0 to \(Int(DimBelow.maxDim)), or empty for off."; return nil }
                 me.dimBelowEditable = !keep; me.dimBelow = v
             }
+            if d.softwareApplies { me.softwareDimEditable = d.softwareDim != d.softwareDimLoaded; me.softwareDim = d.softwareDim }
             if showsNightLights {
                 // The same rule as contrast: 0 to 100, or empty for none.
                 let (ok, v, keep) = ContrastRule.parseField(d.nightLights, unchangedFrom: d.nightLightsLoaded)

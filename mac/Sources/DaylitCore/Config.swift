@@ -44,6 +44,7 @@ public struct MonitorConfig: Decodable {
     public var inputs: [InputConfig?]?  // VCP 0x60 values and names (InputRule): on macOS the only inputs offered
     public var switchTo: WholeNumber?  // the input the input hotkey sends this monitor to
     public var dimBelow: Double?        // 0–90: how far software dimming may go below hardware 0 (DimBelow); missing or 0 = off
+    public var softwareDim: Bool?       // true: a monitor with no hardware control is dimmed in software (SoftDim); default off
     public var homeAssistant: MonitorHA?
 }
 
