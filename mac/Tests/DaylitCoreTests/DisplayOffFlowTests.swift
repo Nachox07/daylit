@@ -181,6 +181,21 @@ final class DisplayOffFlowTests: XCTestCase {
         guard case .unclear = DisplayOffFlow.restoreStep(entry, screens: [main], uuidOf: { _ in "C" }) else { return XCTFail("reverse mapping") }
     }
 
+    func testATurnedOffScreenIsConfirmedByItsHardwareIdentityWhenItsUUIDCannotBeRead() {
+        let e = DisplayOff.Entry(key: "B", name: "Dell", restore: DisplayOffFlow.restorePayload(2, "4268-41586-810176066"))
+        XCTAssertEqual(e.restore, "2 4268-41586-810176066")
+        XCTAssertEqual(DisplayOffFlow.restoreStep(e, screens: [main], uuidOf: { _ in nil }, identityOf: { _ in "4268-41586-810176066" }), .enable(2))
+        guard case .unclear = DisplayOffFlow.restoreStep(e, screens: [main], uuidOf: { _ in nil }, identityOf: { _ in "4268-41586-1" }) else { return XCTFail("another monitor") }
+        guard case .unclear = DisplayOffFlow.restoreStep(e, screens: [main], uuidOf: { _ in nil }, identityOf: { _ in nil }) else { return XCTFail("no identity now") }
+        guard case .unclear = DisplayOffFlow.restoreStep(e, screens: [main], uuidOf: { _ in "C" }, identityOf: { _ in "4268-41586-810176066" }) else { return XCTFail("the UUID wins") }
+        guard case .unclear = DisplayOffFlow.restoreStep(entry, screens: [main], uuidOf: { _ in nil }, identityOf: { _ in "x" }) else { return XCTFail("old entries carry no identity") }
+    }
+
+    func testTheRestorePayloadIsTheNumberAloneWithoutAnIdentity() {
+        XCTAssertEqual(DisplayOffFlow.restorePayload(3, nil), "3")
+        XCTAssertEqual(DisplayOffFlow.restorePayload(3, ""), "3")
+    }
+
     func testNothingReadMeansUnclear() {
         guard case .unclear = DisplayOffFlow.restoreStep(entry, screens: [], uuidOf: { _ in nil }) else { return XCTFail("empty reading") }
     }

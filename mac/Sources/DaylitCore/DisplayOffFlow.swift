@@ -66,14 +66,15 @@ public enum DisplayOffFlow {
     /// The list goes in and comes back as a value, and `persist` writes the list it is GIVEN: nothing reads the caller's own copy
     /// while the flow runs (a property read during an inout access still holds the old value and would persist it).
     public static func turnOff(_ uuid: String, list: DisplayOff.List, blocked: String?, read: () -> [ScreenState],
-                               persist: (DisplayOff.List) -> Bool, disable: (UInt32) -> DisplayCall) -> (result: TurnOffResult, list: DisplayOff.List) {
+                               persist: (DisplayOff.List) -> Bool, disable: (UInt32) -> DisplayCall,
+                               identity: (UInt32) -> String? = { _ in nil }) -> (result: TurnOffResult, list: DisplayOff.List) {
         if let b = blocked { return (.refused(b), list) }
         let first = read()
         if let why = check(uuid, in: first, off: list.keys) { return (.refused(why), list) }
         guard let t = first.first(where: { $0.uuid == uuid }) else { return (.refused(DisplayOffProblem.unknown.text), list) }
         let noRecord = "Daylit could not write its recovery record, so it did not turn the screen off (nothing was changed)."
         var now = list
-        now.turnedOff(DisplayOff.Entry(key: uuid, name: t.name, restore: String(t.id)))
+        now.turnedOff(DisplayOff.Entry(key: uuid, name: t.name, restore: restorePayload(t.id, identity(t.id))))
         guard persist(now) else { return (.refused(noRecord), list) }
         // The screens may have moved since the check (a plug, a change in System Settings): the final topology decides.
         let last = read()
@@ -83,7 +84,7 @@ public enum DisplayOffFlow {
         }
         guard let f = last.first(where: { $0.uuid == uuid }) else { _ = persist(list); return (.refused(DisplayOffProblem.unknown.text), list) }
         if f.id != t.id {
-            now.turnedOff(DisplayOff.Entry(key: uuid, name: f.name, restore: String(f.id)))
+            now.turnedOff(DisplayOff.Entry(key: uuid, name: f.name, restore: restorePayload(f.id, identity(f.id))))
             guard persist(now) else { _ = persist(list); return (.refused(noRecord), list) }
         }
         switch disable(f.id) {
@@ -108,15 +109,33 @@ public enum DisplayOffFlow {
     /// A screen that is not visible is enabled by its saved number only on a POSITIVE match (`uuidOf` returns this entry's UUID),
     /// or when `trusted`: the entry was made by this very process, which read the number from a live screen a moment ago.
     /// Anything else is "unclear" and the entry is kept.
-    public static func restoreStep(_ entry: DisplayOff.Entry, screens s: [ScreenState], trusted: Bool = false, uuidOf: (UInt32) -> String?) -> RestoreStep {
+    /// The macOS restore payload: the display number, then the monitor's hardware identity when it has one
+    /// ("3 4268-41586-810176066"). A disabled display has no UUID, but macOS still reports its vendor, model and serial.
+    public static func restorePayload(_ id: UInt32, _ identity: String?) -> String {
+        guard let i = identity, !i.isEmpty, !i.contains(" ") else { return String(id) }
+        return "\(id) \(i)"
+    }
+
+    /// `identityOf` reads a display number's hardware identity (vendor, model, serial) right now; it is the proof used when the
+    /// UUID cannot be read, which is always the case for a display that is turned off.
+    public static func restoreStep(_ entry: DisplayOff.Entry, screens s: [ScreenState], trusted: Bool = false, uuidOf: (UInt32) -> String?,
+                                   identityOf: (UInt32) -> String? = { _ in nil }) -> RestoreStep {
         if allAsleep(s) { return .unclear("the displays are asleep") }   // nothing can change, and nothing may be judged "active" now
         if let here = s.first(where: { $0.uuid == entry.key }) {
             return here.active ? .alreadyActive : .enable(here.id)   // seen but inactive: its CURRENT number, not the old one
         }
         guard !s.isEmpty else { return .unclear("no screen could be read yet") }
-        guard let saved = UInt32(entry.restore) else { return .unclear("its saved display number is not readable") }
+        let parts = entry.restore.split(separator: " ", maxSplits: 1).map(String.init)
+        guard let first = parts.first, let saved = UInt32(first) else { return .unclear("its saved display number is not readable") }
+        let savedIdentity = parts.count > 1 ? parts[1] : nil
         if let owner = s.first(where: { $0.id == saved }) { return .unclear("display number \(saved) now belongs to \(owner.name)") }
-        guard let who = uuidOf(saved) else { return trusted ? .enable(saved) : .unclear("its saved display number cannot be confirmed to be this monitor") }
+        guard let who = uuidOf(saved) else {
+            if trusted { return .enable(saved) }
+            if let want = savedIdentity, let now = identityOf(saved) {
+                return now == want ? .enable(saved) : .unclear("display number \(saved) now belongs to another monitor")
+            }
+            return .unclear("its saved display number cannot be confirmed to be this monitor")
+        }
         return who == entry.key ? .enable(saved) : .unclear("display number \(saved) now belongs to another monitor")
     }
 }

@@ -139,7 +139,7 @@ enum SkyLight {
                                          disable: { id in
             Log.write("display off: calling \(SkyLight.found?.name ?? "?") to disable display \(id)")
             return SkyLight.set(id, enabled: false)
-        })
+        }, identity: Self.identityOf)
         list = out.list
         switch out.result {
         case .refused(let why):
@@ -171,12 +171,20 @@ enum SkyLight {
         return s.isEmpty ? nil : s
     }
 
+    /// A display number's hardware identity, "vendor-model-serial", also while it is turned off (its UUID is not). Nil when the
+    /// monitor reports no serial number: vendor and model alone cannot tell two monitors of the same model apart.
+    private static func identityOf(_ id: UInt32) -> String? {
+        let v = CGDisplayVendorNumber(id), m = CGDisplayModelNumber(id), s = CGDisplaySerialNumber(id)
+        guard v != 0xFFFF_FFFF, m != 0xFFFF_FFFF, s != 0xFFFF_FFFF, s != 0 else { return nil }
+        return "\(v)-\(m)-\(s)"
+    }
+
     /// Turns a screen back on. Nil when done, else why not.
     @discardableResult func turnOn(_ uuid: String) -> String? {
         guard ownsLock || ScreenOff.restoringAtQuit, let e = list.entry(uuid) else { return DisplayOffProblem.unknown.text }
         if asleep() { return DisplayOffFlow.asleepText }   // nothing is sent and nothing is cleared while the displays sleep
         let id: UInt32
-        switch DisplayOffFlow.restoreStep(e, screens: seen(), trusted: ownTurnedOff.contains(uuid), uuidOf: Self.uuidOf) {
+        switch DisplayOffFlow.restoreStep(e, screens: seen(), trusted: ownTurnedOff.contains(uuid), uuidOf: Self.uuidOf, identityOf: Self.identityOf) {
         case .alreadyActive:
             list.turnedOn(uuid); ownTurnedOff.remove(uuid); since[uuid] = nil; persist(); watch()
             Log.write("display off: \(e.name) is already back on")
