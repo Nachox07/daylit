@@ -840,3 +840,28 @@ static class HaCacheRule {
         return parts.All(p => p == "") ? null : string.Join("|", parts);
     }
 }
+
+/// How a display's HDR state and its SDR white level are read and written (Windows only: the macOS twin is the system
+/// brightness API, which needs none of this). The SDR white level is what the Settings "SDR content brightness" slider
+/// sets: raw 1000 is 80 nits and 6000 is 480 nits, so the slider's 0-100 is 1000 + 50 per step.
+static class SdrWhite {
+    public const uint RawMin = 1000, RawMax = 6000, RawPerStep = 50;
+    /// Windows 11 24H2 and later can have wide color (Auto Color Management) on with HDR off, and then the older
+    /// "advanced color enabled" bit is set while there is no HDR at all.
+    public const int ModeSdr = 0, ModeWideColor = 1, ModeHdr = 2;
+
+    /// 0-100 to the raw level Windows takes.
+    public static uint ToRaw(int pct) => RawMin + (uint)Math.Clamp(pct, 0, 100) * RawPerStep;
+    /// The raw level to 0-100; null for a value Windows would not report for a working display. A level above the slider's
+    /// top (another program's boost) reads as 100.
+    public static int? ToPercent(uint raw) => raw < RawMin ? null : (int)Math.Min(100, Math.Round((raw - RawMin) / (double)RawPerStep, MidpointRounding.AwayFromZero));
+    /// Whether the level read back after a write is the one asked for. Windows may round to its own steps, so one step either way counts.
+    public static bool Took(int sent, int? readBack) => readBack is int r && Math.Abs(r - Math.Clamp(sent, 0, 100)) <= 1;
+
+    /// Writes in a row Windows did not keep before DDC/CI is tried instead: one miss can be a display change in progress.
+    public static bool GiveUp(int fails) => fails >= 2;
+
+    /// Whether a display is in HDR. `mode` is the active color mode from the newer query (Windows 11 24H2+), null when the
+    /// system does not answer it; then the older bit says (advanced color enabled, bit 1).
+    public static bool IsHdr(int? mode, uint legacyValue) => mode is int m ? m == ModeHdr : (legacyValue & 2) != 0;
+}

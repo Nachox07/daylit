@@ -581,7 +581,7 @@ sealed partial class Controller {
         UpdateInputKey(force: changed);
         foreach (var k in recorder.Pending.Keys.Where(k => !next.Any(m => m.Key == k)).ToList()) recorder.Drop(k);   // an unplugged monitor's change did not hold
         if (changed) {
-            Log.Write("monitors: " + (ext.Count == 0 ? "none" : string.Join(", ", ext.Select(d => $"{d.Friendly} [{d.Gdi}{(d.Hdr ? ", HDR" : "")}]"))));
+            Log.Write("monitors: " + (ext.Count == 0 ? "none" : string.Join(", ", ext.Select(d => $"{d.Friendly} [{d.Gdi}{(d.Hdr ? ", HDR, SDR white level" : "")}]"))));
             panel.Rebuild();
         }
     }
@@ -945,7 +945,7 @@ sealed partial class Controller {
             if (!dragging) m.Touched = false;
             bool remote = step.Remote != null;
             if (remote && !m.WriteFailing) Log.Write($"remote: {m.Label} {c}% → {step.Remote}% from Home Assistant");
-            else if (step.Write is int w && !m.WriteFailing) Log.Write($"auto: {m.Label} {c}% → {w}%");
+            else if (step.Write is int w && !m.WriteFailing) Log.Write($"auto: {m.Label} {c}% → {w}% ({m.Control})");
             bool ok = true;
             if (step.Write is int v) {
                 ok = await Task.Run(() => m.Write(v));
