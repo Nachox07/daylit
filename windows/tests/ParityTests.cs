@@ -209,9 +209,11 @@ public class ParityTests {
         JsonNode Out(DisplayOffEntry e) => new JsonObject { ["key"] = e.Key, ["name"] = e.Name, ["restore"] = e.Restore };
         switch (fn) {
             case "problem":
-                return DisplayOff.Problem(Str(i["target"]), Bool(i["builtIn"]), Bool(i["isMain"]), Strings(i["active"]), Strings(i["off"])) switch {
+                return DisplayOff.Problem(Str(i["target"]), Bool(i["builtIn"]), Strings(i["active"]), Strings(i["off"])) switch {
                     null => null, DisplayOffProblem.Unknown => "unknown", DisplayOffProblem.AlreadyOff => "alreadyOff",
-                    DisplayOffProblem.BuiltIn => "builtIn", DisplayOffProblem.IsMain => "isMain", _ => "onlyScreen" };
+                    DisplayOffProblem.BuiltIn => "builtIn", _ => "onlyScreen" };
+            case "newMain":
+                return DisplayOff.NewMain((i["others"]?.AsArray() ?? new JsonArray()).OfType<JsonObject>().Select(o => new DisplayOffCandidate(Str(o["key"]), Int(o["width"]), Int(o["height"]))).ToList());
             case "mustRestoreNow": return DisplayOff.MustRestoreNow(Int(i["active"]), Int(i["off"]));
             case "list": {
                 var list = new DisplayOffList(); var returned = new List<string>();

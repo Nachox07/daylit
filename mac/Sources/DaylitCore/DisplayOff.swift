@@ -9,14 +9,13 @@
 import Foundation
 
 public enum DisplayOffProblem: Error, Equatable, Sendable {
-    case unknown, alreadyOff, builtIn, isMain, onlyScreen
+    case unknown, alreadyOff, builtIn, onlyScreen
 
     public var text: String {
         switch self {
         case .unknown: return "That screen is not connected."
         case .alreadyOff: return "That screen is already turned off."
         case .builtIn: return "The built-in screen cannot be turned off here."
-        case .isMain: return "The main screen cannot be turned off. Make another screen the main one first."
         case .onlyScreen: return "The last active screen cannot be turned off."
         }
     }
@@ -28,13 +27,29 @@ public enum DisplayOff {
 
     /// Why `target` may not be turned off, or nil when it may. `active` are the screens that show a desktop right now
     /// (online, not mirrored, not a virtual screen, not already off); `off` those Daylit turned off. The last active
-    /// screen is never turned off, so a picture always stays somewhere.
-    public static func problem(target: String, builtIn: Bool, isMain: Bool, active: [String], off: [String]) -> DisplayOffProblem? {
+    /// screen is never turned off, so a picture always stays somewhere. The main screen may be turned off like any other: Daylit
+    /// first makes another active screen the main one (`newMain`), so no rule here depends on which screen is main.
+    public static func problem(target: String, builtIn: Bool, active: [String], off: [String]) -> DisplayOffProblem? {
         if off.contains(target) { return .alreadyOff }
         guard active.contains(target) else { return .unknown }
         if builtIn { return .builtIn }
-        if isMain { return .isMain }
         return active.count >= 2 ? nil : .onlyScreen
+    }
+
+    /// One active screen that could become the main one, with its size in points.
+    public struct Candidate: Equatable, Sendable {
+        public var key: String, width: Int, height: Int
+        public init(key: String, width: Int, height: Int) { self.key = key; self.width = width; self.height = height }
+    }
+
+    /// Which screen becomes the main one when the main screen is turned off: the largest by area, and on a tie the one whose
+    /// key sorts first, so the same screens always give the same answer. `others` are the active screens except the target
+    /// (and none in a mirror set). Nil when there is none.
+    public static func newMain(_ others: [Candidate]) -> String? {
+        others.min { a, b in
+            let x = a.width * a.height, y = b.width * b.height
+            return x != y ? x > y : a.key < b.key
+        }?.key
     }
 
     /// True when nothing shows a desktop any more while Daylit still holds screens off (the others were unplugged or
@@ -42,7 +57,7 @@ public enum DisplayOff {
     public static func mustRestoreNow(active: Int, off: Int) -> Bool { off > 0 && active == 0 }
 
     /// One screen Daylit turned off. `restore` is a platform payload, opaque here: on macOS the display ID macOS needs to
-    /// bring it back, on Windows its saved place and mode.
+    /// bring it back (plus, when it was the main screen, which screen took over: see DisplayOffFlow.RestorePayload), on Windows its saved place and mode.
     public struct Entry: Codable, Equatable, Sendable {
         public var key: String
         public var name: String

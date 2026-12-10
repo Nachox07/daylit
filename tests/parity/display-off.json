@@ -1,14 +1,19 @@
 {
-  "about": "Turning a monitor's picture off with its USB hub kept on (DisplayOff / DisplayOff.cs): which screen may be turned off, the list of screens held off, picking a screen by name and reading the state file. `problem` is unknown, alreadyOff, builtIn, isMain, onlyScreen or null.",
+  "about": "Turning a monitor's picture off with its USB hub kept on (DisplayOff / DisplayOff.cs): which screen may be turned off, the list of screens held off, picking a screen by name and reading the state file. `problem` is unknown, alreadyOff, builtIn, onlyScreen or null; the main screen is not refused, another screen takes over as main first. `newMain` picks that screen: the largest by area, ties by the smaller key.",
   "cases": [
-    {"name": "an external screen may be turned off while another one is active", "fn": "problem", "in": {"target": "b", "builtIn": false, "isMain": false, "active": ["a", "b"], "off": []}, "out": null},
-    {"name": "the last active screen is refused", "fn": "problem", "in": {"target": "a", "builtIn": false, "isMain": false, "active": ["a"], "off": ["b"]}, "out": "onlyScreen"},
-    {"name": "a screen that is not active is unknown", "fn": "problem", "in": {"target": "z", "builtIn": false, "isMain": false, "active": ["a", "b"], "off": []}, "out": "unknown"},
-    {"name": "a screen already off is reported as off", "fn": "problem", "in": {"target": "b", "builtIn": false, "isMain": false, "active": ["a"], "off": ["b"]}, "out": "alreadyOff"},
-    {"name": "the built-in screen is refused", "fn": "problem", "in": {"target": "a", "builtIn": true, "isMain": false, "active": ["a", "b"], "off": []}, "out": "builtIn"},
-    {"name": "the main screen is refused", "fn": "problem", "in": {"target": "a", "builtIn": false, "isMain": true, "active": ["a", "b"], "off": []}, "out": "isMain"},
-    {"name": "a third screen may be turned off while one is already off", "fn": "problem", "in": {"target": "c", "builtIn": false, "isMain": false, "active": ["a", "c"], "off": ["b"]}, "out": null},
-    {"name": "with nothing active every screen is unknown", "fn": "problem", "in": {"target": "a", "builtIn": false, "isMain": false, "active": [], "off": []}, "out": "unknown"},
+    {"name": "an external screen may be turned off while another one is active", "fn": "problem", "in": {"target": "b", "builtIn": false, "active": ["a", "b"], "off": []}, "out": null},
+    {"name": "the last active screen is refused", "fn": "problem", "in": {"target": "a", "builtIn": false, "active": ["a"], "off": ["b"]}, "out": "onlyScreen"},
+    {"name": "a screen that is not active is unknown", "fn": "problem", "in": {"target": "z", "builtIn": false, "active": ["a", "b"], "off": []}, "out": "unknown"},
+    {"name": "a screen already off is reported as off", "fn": "problem", "in": {"target": "b", "builtIn": false, "active": ["a"], "off": ["b"]}, "out": "alreadyOff"},
+    {"name": "the built-in screen is refused", "fn": "problem", "in": {"target": "a", "builtIn": true, "active": ["a", "b"], "off": []}, "out": "builtIn"},
+        {"name": "a third screen may be turned off while one is already off", "fn": "problem", "in": {"target": "c", "builtIn": false, "active": ["a", "c"], "off": ["b"]}, "out": null},
+    {"name": "the main screen may be turned off while another one is active", "fn": "problem", "in": {"target": "a", "builtIn": false, "active": ["a", "b"], "off": []}, "out": null},
+    {"name": "with nothing active every screen is unknown", "fn": "problem", "in": {"target": "a", "builtIn": false, "active": [], "off": []}, "out": "unknown"},
+
+    {"name": "the largest other screen becomes the main one", "fn": "newMain", "in": {"others": [{"key": "b", "width": 1920, "height": 1080}, {"key": "c", "width": 3840, "height": 2160}]}, "out": "c"},
+    {"name": "by area, not by width", "fn": "newMain", "in": {"others": [{"key": "b", "width": 5120, "height": 1440}, {"key": "c", "width": 3000, "height": 2500}]}, "out": "c"},
+    {"name": "equal screens: the smaller key", "fn": "newMain", "in": {"others": [{"key": "z", "width": 1920, "height": 1080}, {"key": "m", "width": 1920, "height": 1080}]}, "out": "m"},
+    {"name": "no other screen means no new main", "fn": "newMain", "in": {"others": []}, "out": null},
 
     {"name": "everything comes back when no screen shows a desktop", "fn": "mustRestoreNow", "in": {"active": 0, "off": 1}, "out": true},
     {"name": "nothing to restore when none is held off", "fn": "mustRestoreNow", "in": {"active": 0, "off": 0}, "out": false},

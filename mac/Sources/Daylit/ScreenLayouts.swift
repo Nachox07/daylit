@@ -443,13 +443,13 @@ struct LayoutsPane: View {
                                 .disabled(s.turnOffProblem != nil || !c.canAct)
                                 .help(s.turnOffProblem?.text ?? "Mirror this screen into the main one. The monitor stays on and keeps its picture.")
                             Button("Turn Off (Keep USB)") { c.turnOffPicture(s.id) }
-                                .disabled(s.turnOffProblem == .isMain || s.turnOffProblem == .onlyScreen || s.mirrors || !c.canAct)
+                                .disabled(s.turnOffProblem == .onlyScreen || s.mirrors || !c.canAct)
                                 .help("Take this screen out of the desktop so the monitor goes to standby with its USB hub still on")
                         }
                     }
                 }
             } header: { Text("Screens") } footer: {
-                Text("Mirror stops using a screen as a desktop by mirroring the main screen into it; the monitor stays on and shows that picture. Turn Off (Keep USB) removes the screen from the desktop altogether: the monitor gets no signal and goes to standby, and its USB hub, webcam and Ethernet keep working (the monitor's own power button would switch them off). Either one comes back with Turn On or when Daylit quits; Turn Off (Keep USB) uses a private macOS call. The main screen and the last active screen cannot be turned off.")
+                Text("Mirror stops using a screen as a desktop by mirroring the main screen into it; the monitor stays on and shows that picture. Turn Off (Keep USB) removes the screen from the desktop altogether: the monitor gets no signal and goes to standby, and its USB hub, webcam and Ethernet keep working (the monitor's own power button would switch them off). Either one comes back with Turn On or when Daylit quits; Turn Off (Keep USB) uses a private macOS call. Turn Off (Keep USB) also works on the main screen: Daylit first makes the largest other screen the main one, and gives the main role back when the screen returns, as long as that screen is still the main one. Mirror cannot be used on the main screen, and the last active screen cannot be turned off either way.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {

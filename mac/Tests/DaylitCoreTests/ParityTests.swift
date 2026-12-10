@@ -329,14 +329,16 @@ final class ParityTests: XCTestCase {
         func out(_ e: DisplayOff.Entry) -> [String: Any] { ["key": e.key, "name": e.name, "restore": e.restore] }
         switch fn {
         case "problem":
-            switch DisplayOff.problem(target: str(i["target"]), builtIn: bool(i["builtIn"]), isMain: bool(i["isMain"]), active: strings(i["active"]), off: strings(i["off"])) {
+            switch DisplayOff.problem(target: str(i["target"]), builtIn: bool(i["builtIn"]), active: strings(i["active"]), off: strings(i["off"])) {
             case nil: return NSNull()
             case .unknown?: return "unknown"
             case .alreadyOff?: return "alreadyOff"
             case .builtIn?: return "builtIn"
-            case .isMain?: return "isMain"
             case .onlyScreen?: return "onlyScreen"
             }
+        case "newMain":
+            let others = (i["others"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }.map { DisplayOff.Candidate(key: str($0["key"]), width: int($0["width"]), height: int($0["height"])) }
+            return DisplayOff.newMain(others).map { $0 as Any } ?? NSNull()
         case "mustRestoreNow": return DisplayOff.mustRestoreNow(active: int(i["active"]), off: int(i["off"]))
         case "list":
             var list = DisplayOff.List(), returned: [String] = []

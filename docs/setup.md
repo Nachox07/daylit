@@ -431,8 +431,16 @@ Layouts; the hotkey `⌃⌥⌘O` (Windows `Ctrl+Alt+O`: with any screen held off
 off the screen holding the focused window); and on macOS `Daylit --display list | off <screen> | on <screen>`
 (a part of the name or the UUID from `list`; Daylit must be running). Windows has the menu and the hotkey, no command.
 
-- **Refused** for the built-in screen, the main screen (macOS: make another screen main first), a screen already off, a
-  screen mirrored, and always for the **last active screen**, so a picture is left somewhere. Also refused while TV mode is
+- **Refused** for the built-in screen, a screen already off, a screen mirrored, and always for the **last active screen**, so a
+  picture is left somewhere. The **main screen** can be turned off: Daylit first makes another active screen the main one
+  (the largest by area, ties by the smaller UUID, so the same screens always give the same answer; virtual screens and screens
+  in a mirror set are never picked), moving every screen by the same amount so the arrangement keeps its shape, and then
+  turns the screen off. If that second step fails the main role is given back. The record names the screen that took over and
+  where it was; when the screen comes back (*Turn On*, quit, a recovery after a crash, or by itself) it is made the main screen
+  again **only if that same screen is still the main one**. A main screen you or a layout chose meanwhile is left alone, and
+  the returning screen goes where the system puts it. With several screens off, they come back last-off first. Windows does the
+  same in the one `SetDisplayConfig` call that detaches the display (the new main moves to 0,0, the others move with it), and
+  puts the displays back the same way; the main-screen part is **not tested on a real Windows PC yet**. Also refused while TV mode is
   on, a layout or resolution change waits for *Keep*, or a screen is mirrored by Daylit.
 - Also refused on macOS for a screen that is part of a mirror set made in System Settings (either end), and when another copy of
   Daylit holds the per-user lock (`daylit.lock` next to the state file): only one process may write the recovery file or answer
@@ -719,7 +727,7 @@ stays right when cables move. It is kept on this Mac in `~/Library/Application S
   macOS API and fully reversible, but it is not a power-off: the monitor stays lit and shows a copy of the
   main screen, while windows and the pointer leave it and it stops being a desktop (and a monitor Daylit
   dims). It is for Daylit only, so every turned-off screen comes back when Daylit quits or crashes, with
-  *Turn On* (which restores its own and the main screen's resolution and its place; if the main screen changed meanwhile it goes at the right of the rightmost screen), or when it is unplugged. Daylit watches screen changes for as long as a screen is turned off, with or without the pane open. Resolution changes and TV mode wait while a screen is turned off or a layout waits for *Keep*, and the other way round. The main screen and the last active screen cannot be turned off, nor
+  *Turn On* (which restores its own and the main screen's resolution and its place; if the main screen changed meanwhile it goes at the right of the rightmost screen), or when it is unplugged. Daylit watches screen changes for as long as a screen is turned off, with or without the pane open. Resolution changes and TV mode wait while a screen is turned off or a layout waits for *Keep*, and the other way round. The main screen and the last active screen cannot be mirrored away, nor
   a screen another one mirrors, nor the built-in screen from here. While a screen is turned off, saving or
   applying a layout is refused, so a layout never keeps a screen Daylit turned off.
 - *Turn Off (Keep USB)* sits next to *Mirror* in the same pane: it takes the screen out of the desktop with a private macOS

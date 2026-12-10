@@ -12,6 +12,9 @@
 //    and the next launch turns those screens back on. There is no boot stamp: an entry is cleared only when that same monitor
 //    (by UUID) is seen active, and one whose identity cannot be confirmed is kept, so a stale entry after a restart is harmless;
 //  - when no other screen is left (the others unplugged), everything comes back at once.
+// The main screen can be turned off too: first the largest other active screen is made main (every active screen moves by the
+// same amount, so the arrangement keeps its shape) and the record names it. When the screen comes back (Turn On, quit, a crash
+// recovery, or by itself) it is made main again only if that same screen is still the main one; a main chosen meanwhile stays.
 // A screen macOS lists again by itself (unplugged and plugged, woken) is forgotten after a 10 s grace.
 // Rules and the list bookkeeping: DaylitCore/DisplayOff.swift (shared with Windows). Windows has no twin of this file:
 // its own mechanism is in windows/App.cs and Displays.cs.
@@ -40,6 +43,22 @@ enum SkyLight {
         let r = f.call(cfg, id, enabled)
         guard r == 0 else { CGCancelDisplayConfiguration(cfg); return .refused("\(f.name) returned \(r)") }
         // Complete consumes the handle: a failure here is not cancelled, and the change may have gone through.
+        let c = CGCompleteDisplayConfiguration(cfg, .forSession)
+        return c == .success ? .done : .uncertain("CGCompleteDisplayConfiguration returned \(c.rawValue)")
+    }
+}
+
+extension SkyLight {
+    /// Puts displays at these places on the desktop in one configuration, for the login session. Moving every active screen by
+    /// the same amount until another one sits at 0,0 is how the main screen changes. `.refused`: nothing was changed.
+    static func place(_ moves: [OriginMove]) -> DisplayCall {
+        guard !moves.isEmpty else { return .done }
+        var cfg: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { return .refused("CGBeginDisplayConfiguration failed") }
+        for m in moves {
+            let r = CGConfigureDisplayOrigin(cfg, m.id, Int32(clamping: m.x), Int32(clamping: m.y))
+            guard r == .success else { CGCancelDisplayConfiguration(cfg); return .refused("CGConfigureDisplayOrigin returned \(r.rawValue)") }
+        }
         let c = CGCompleteDisplayConfiguration(cfg, .forSession)
         return c == .success ? .done : .uncertain("CGCompleteDisplayConfiguration returned \(c.rawValue)")
     }
@@ -98,8 +117,10 @@ enum SkyLight {
             guard id != tv, !DLVirtualScreen.isDaylitScreen(id),
                   let u = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue(), case let uuid = CFUUIDCreateString(nil, u) as String, !uuid.isEmpty else { return nil }
             let mirrored = CGDisplayMirrorsDisplay(id) != kCGNullDirectDisplay
+            let b = CGDisplayBounds(id)
             return Seen(id: id, uuid: uuid, name: names[id] ?? "Screen", builtIn: CGDisplayIsBuiltin(id) != 0, main: CGDisplayIsMain(id) != 0,
-                        active: CGDisplayIsActive(id) != 0 && !mirrored, inMirrorSet: CGDisplayIsInMirrorSet(id) != 0, asleep: CGDisplayIsAsleep(id) != 0)
+                        active: CGDisplayIsActive(id) != 0 && !mirrored, inMirrorSet: CGDisplayIsInMirrorSet(id) != 0, asleep: CGDisplayIsAsleep(id) != 0,
+                        x: Int(b.origin.x), y: Int(b.origin.y), width: Int(b.width), height: Int(b.height))
         }
     }
 
@@ -139,7 +160,10 @@ enum SkyLight {
                                          disable: { id in
             Log.write("display off: calling \(SkyLight.found?.name ?? "?") to disable display \(id)")
             return SkyLight.set(id, enabled: false)
-        }, identity: Self.identityOf)
+        }, identity: Self.identityOf, move: { moves in
+            Log.write("display off: moving \(moves.count) screen(s) so another one is the main screen")
+            return SkyLight.place(moves)
+        })
         list = out.list
         switch out.result {
         case .refused(let why):
@@ -186,6 +210,7 @@ enum SkyLight {
         let id: UInt32
         switch DisplayOffFlow.restoreStep(e, screens: seen(), trusted: ownTurnedOff.contains(uuid), uuidOf: Self.uuidOf, identityOf: Self.identityOf) {
         case .alreadyActive:
+            putMainBack(e)   // a crash between making another screen main and turning this one off leaves that move behind
             list.turnedOn(uuid); ownTurnedOff.remove(uuid); since[uuid] = nil; persist(); watch()
             Log.write("display off: \(e.name) is already back on")
             return nil
@@ -207,10 +232,21 @@ enum SkyLight {
             watch()
             return "\(e.name) was asked to come back but macOS does not show it yet. Daylit keeps trying; unplugging it and plugging it in again also works."
         }
+        putMainBack(e)
         list.turnedOn(uuid); ownTurnedOff.remove(uuid); since[uuid] = nil; persist()
         Log.write("display off: \(e.name) is back on")
         watch()
         return nil
+    }
+
+    /// A screen that was the main one comes back as the main one, but only while the screen that took over is still the main
+    /// one: a main screen chosen since (by the user, a layout or macOS) is left alone. The rule is DisplayOffFlow.restoreMain.
+    private func putMainBack(_ e: DisplayOff.Entry) {
+        guard let moves = DisplayOffFlow.restoreMain(e, screens: seen()) else { return }
+        switch SkyLight.place(moves) {
+        case .done: Log.write("display off: \(e.name) is the main screen again")
+        case .refused(let err), .uncertain(let err): Log.write("display off: \(e.name) could not be made the main screen again: \(err)")
+        }
     }
 
     /// True while Daylit is quitting: it restores even without the lock (it cannot have written anything without it).
@@ -238,7 +274,7 @@ enum SkyLight {
         guard !list.isEmpty, !restoring else { return }
         restoring = true; defer { restoring = false }
         Log.write("display off: bringing \(list.entries.count) screen(s) back (\(why))")
-        for e in list.entries { _ = turnOn(e.key) }
+        for e in list.entries.reversed() { _ = turnOn(e.key) }   // last off, first on: a main screen handed on twice unwinds in turn
         if !list.isEmpty { Log.write("display off: \(list.entries.map(\.name).joined(separator: ", ")) did not come back; the next launch tries again") }
     }
 
@@ -275,7 +311,7 @@ enum SkyLight {
         awaitingRecovery = awaitingRecovery.filter { list.contains($0) }
         guard ownsLock, !awaitingRecovery.isEmpty, !restoring, !asleep() else { return }   // asleep: the wake retries (no log, no calls)
         restoring = true; defer { restoring = false }
-        for key in awaitingRecovery.sorted() {
+        for key in list.keys.reversed() where awaitingRecovery.contains(key) {
             if turnOn(key) == nil { awaitingRecovery.remove(key) }
         }
         if !awaitingRecovery.isEmpty { Log.write("display off: \(awaitingRecovery.count) screen(s) still to bring back (\(why)); trying again at the next screen change") }
@@ -317,7 +353,7 @@ enum SkyLight {
         guard !list.isEmpty else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let settled = s.filter(\.active).map(\.uuid).filter { now - (since[$0] ?? -.infinity) > Self.grace }
-        for e in list.reconcile(online: settled) { since[e.key] = nil; Log.write("display off: \(e.name) is back by itself (\(why))") }
+        for e in list.reconcile(online: settled).reversed() { since[e.key] = nil; Log.write("display off: \(e.name) is back by itself (\(why))"); putMainBack(e) }
         persist(); watch()
         if DisplayOff.mustRestoreNow(active: s.filter(\.active).count, off: list.entries.count) { restoreAll("no other screen is left") }
     }

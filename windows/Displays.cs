@@ -12,7 +12,7 @@ namespace Daylit;
 sealed class Display {
     public string Friendly = "", Gdi = "", DevicePath = "";
     public bool Hdr, Internal;
-    public bool Primary;   // the main display (Windows refuses to take it out of the desktop)
+    public bool Primary;   // the main display (its source sits at 0,0); turning it off first moves that role to another display
     /// Another active display (a laptop panel too) has the same screen name: Duplicate mode, or a mirror. Color changes
     /// are not offered then, as for input switching: the name no longer says which monitor is meant.
     public bool SharedGdi;
@@ -129,6 +129,14 @@ static class Native {
     static (int X, int Y, uint W, uint H)? SourcePlace(byte[] m) => BinaryPrimitives.ReadUInt32LittleEndian(m) == 1 /* SOURCE */
         ? (BinaryPrimitives.ReadInt32LittleEndian(m.AsSpan(28)), BinaryPrimitives.ReadInt32LittleEndian(m.AsSpan(32)),
            BinaryPrimitives.ReadUInt32LittleEndian(m.AsSpan(16)), BinaryPrimitives.ReadUInt32LittleEndian(m.AsSpan(20))) : null;
+    /// A source mode record moved by dx,dy on the desktop; any other kind of record comes back as it was.
+    static byte[] ShiftSource(byte[] mode, int dx, int dy) {
+        if (SourcePlace(mode) is not { } p) return mode;
+        var m = (byte[])mode.Clone();
+        BinaryPrimitives.WriteInt32LittleEndian(m.AsSpan(28), p.X + dx);
+        BinaryPrimitives.WriteInt32LittleEndian(m.AsSpan(32), p.Y + dy);
+        return m;
+    }
     /// The size and place the active display with this device path has now, read back after a change.
     internal static (int X, int Y, uint W, uint H)? PlaceOf(string key) {
         if (Query(QDC_ONLY_ACTIVE_PATHS) is not var (paths, modes)) return null;
@@ -139,7 +147,10 @@ static class Native {
 
     /// What a display was running when it was taken out: its path and its source and target modes, as Windows gave
     /// them, plus its device path, so it is only ever put back on the same monitor.
-    internal sealed record SavedPath(string Key, string Path, string? Source, string? Target) {
+    /// When the display was the main one (its source at 0,0), `MainKey` is the device path of the display that took over and
+    /// `ShiftX`/`ShiftY` where that display sat before: every other display moved by the opposite amount, so the arrangement
+    /// keeps its shape. Records from before this existed have none of the three and read as ever (not the main display).
+    internal sealed record SavedPath(string Key, string Path, string? Source, string? Target, string? MainKey = null, int ShiftX = 0, int ShiftY = 0) {
         /// The size and place on the desktop, for the log (null without a source mode).
         public (int X, int Y, uint W, uint H)? Place() => Decode(Source, ModeSize) is { } m ? SourcePlace(m) : null;
         /// Base64 of exactly `size` bytes, else null: the payload comes from a file.
@@ -157,9 +168,11 @@ static class Native {
 
     /// Takes the one active display with this device path out of the desktop. `ready` gets what is needed to bring it
     /// back and must have stored it (true) before anything changes; false stops here. Null, with `why`, when nothing was
-    /// tried: no single active path to that monitor, it is the main display (its source sits at 0,0), or the displays
-    /// changed between the snapshot and the apply twice in a row. Else whether it was tried and SetDisplayConfig's
-    /// answer (0: Windows took it). The other displays keep their paths and modes as they are.
+    /// tried: no single active path to that monitor, it is the main display (its source sits at 0,0) and no other display
+    /// can take over, or the displays changed between the snapshot and the apply twice in a row. Else whether it was
+    /// tried and SetDisplayConfig's answer (0: Windows took it). The other displays keep their paths and modes as they
+    /// are, except when the main display goes: the largest other display (DisplayOff.NewMain) is then moved to 0,0, which
+    /// is what makes it the main one, and every other display moves by the same amount, all in the same call.
     internal static (bool Tried, int Result)? Detach(string key, Func<SavedPath, bool> ready, out string? why) {
         why = null;
         for (int attempt = 0; attempt < 2; attempt++) {
@@ -168,16 +181,28 @@ static class Native {
             if (hits.Count != 1) { why = "it is not one single active display"; return null; }
             var p = paths[hits[0]];
             if (paths.Count(x => Same(x.Src.Adapter, p.Src.Adapter) && x.Src.Id == p.Src.Id) != 1) { why = "it shows the same picture as another display"; return null; }
-            if (ModeAt(modes, p.Src.ModeIdx) is { } sm && SourcePlace(sm) is { X: 0, Y: 0 }) { why = "it is the main display"; return null; }
+            string? mainKey = null; int shiftX = 0, shiftY = 0;
+            if (ModeAt(modes, p.Src.ModeIdx) is { } sm && SourcePlace(sm) is { X: 0, Y: 0 }) {
+                // The main display: another one takes over. Only displays alone on their source, with a known place, are candidates.
+                var cands = new List<(DisplayOffCandidate C, int X, int Y)>();
+                for (int i = 0; i < paths.Length; i++) {
+                    if (i == hits[0] || PathOf(paths[i].Tgt.Adapter, paths[i].Tgt.Id) is not { } k) continue;
+                    if (paths.Count(x => Same(x.Src.Adapter, paths[i].Src.Adapter) && x.Src.Id == paths[i].Src.Id) != 1) continue;
+                    if (ModeAt(modes, paths[i].Src.ModeIdx) is { } m && SourcePlace(m) is { } at) cands.Add((new DisplayOffCandidate(k, at.W, at.H), at.X, at.Y));
+                }
+                if (DisplayOff.NewMain(cands.Select(c => c.C).ToList()) is not { } nk) { why = "it is the main display and no other display can take over as the main one"; return null; }
+                var chosen = cands.First(c => c.C.Key == nk);
+                mainKey = nk; shiftX = chosen.X; shiftY = chosen.Y;
+            }
             var saved = new SavedPath(key, Convert.ToBase64String(Bytes(p)), ModeAt(modes, p.Src.ModeIdx) is { } s ? Convert.ToBase64String(s) : null,
-                                      ModeAt(modes, p.Tgt.ModeIdx) is { } t ? Convert.ToBase64String(t) : null);
+                                      ModeAt(modes, p.Tgt.ModeIdx) is { } t ? Convert.ToBase64String(t) : null, mainKey, shiftX, shiftY);
             if (!ready(saved)) return (false, 0);
             // The other paths, with only the modes they use, renumbered.
             var keep = paths.Where((_, i) => i != hits[0]).ToArray();
             var outModes = new List<byte>(); var moved = new Dictionary<uint, uint>();
             uint Keep(uint idx) {
                 if (ModeAt(modes, idx) is not { } m) return MODE_IDX_INVALID;
-                if (!moved.TryGetValue(idx, out var at)) { at = (uint)(outModes.Count / ModeSize); outModes.AddRange(m); moved[idx] = at; }
+                if (!moved.TryGetValue(idx, out var at)) { at = (uint)(outModes.Count / ModeSize); outModes.AddRange(mainKey != null ? ShiftSource(m, -shiftX, -shiftY) : m); moved[idx] = at; }
                 return at;
             }
             for (int i = 0; i < keep.Length; i++) { keep[i].Src.ModeIdx = Keep(keep[i].Src.ModeIdx); keep[i].Tgt.ModeIdx = Keep(keep[i].Tgt.ModeIdx); }
@@ -210,9 +235,19 @@ static class Native {
             path.Tgt.Rot = old.Tgt.Rot; path.Tgt.Scale = old.Tgt.Scale; path.Tgt.Refresh = old.Tgt.Refresh; path.Tgt.ScanLine = old.Tgt.ScanLine;
             if (!Unchanged(active, modes)) continue;   // a display came or went while this was built: build it again once
             int r = -1;
-            if (SavedPath.Decode(s.Source, ModeSize) is { } src && SavedPath.Decode(s.Target, ModeSize) is { } tgt) {
+            // A display that was the main one goes back to 0,0 only while the display that took over is still the main one:
+            // then every other display moves back by the distance it was moved. Another main (the user chose it) stays, and
+            // the saved place, which is 0,0, is not used: it would sit on top of that main display.
+            bool wasMain = s.MainKey != null;
+            bool mainIntact = wasMain && active.Any(a => PathOf(a.Tgt.Adapter, a.Tgt.Id) == s.MainKey && ModeAt(modes, a.Src.ModeIdx) is { } am && SourcePlace(am) is { X: 0, Y: 0 });
+            if ((!wasMain || mainIntact) && SavedPath.Decode(s.Source, ModeSize) is { } src && SavedPath.Decode(s.Target, ModeSize) is { } tgt) {
                 uint n = (uint)(modes.Length / ModeSize);
-                var m = modes.Concat(Retarget(src, path.Src.Id, path.Src.Adapter)).Concat(Retarget(tgt, path.Tgt.Id, path.Tgt.Adapter)).ToArray();
+                var back = modes;
+                if (mainIntact) {
+                    back = new byte[modes.Length];
+                    for (int o = 0; o < modes.Length; o += ModeSize) ShiftSource(modes[o..(o + ModeSize)], s.ShiftX, s.ShiftY).CopyTo(back, o);
+                }
+                var m = back.Concat(Retarget(src, path.Src.Id, path.Src.Adapter)).Concat(Retarget(tgt, path.Tgt.Id, path.Tgt.Adapter)).ToArray();
                 var exact = path; exact.Src.ModeIdx = n; exact.Tgt.ModeIdx = n + 1;
                 PathInfo[] ps = [.. active, exact];
                 r = SetDisplayConfig((uint)ps.Length, ps, (uint)(m.Length / ModeSize), m, SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
@@ -925,7 +960,7 @@ static class ScreenOff {
             var d = all.FirstOrDefault(x => x.Key == key);
             List<DisplayOffEntry> before; List<string> off;
             lock (gate) { before = list.Entries.ToList(); off = list.Entries.Where(e => !TrackOf(e.Key).Shown).Select(e => e.Key).ToList(); }
-            if (DisplayOff.Problem(key, d?.Internal ?? true, d?.Primary ?? false, Active(all), off) is { } problem) {
+            if (DisplayOff.Problem(key, d?.Internal ?? true, Active(all), off) is { } problem) {
                 Log.Write($"display off: {name} not turned off: {DisplayOff.Text(problem)}");
                 return DisplayOff.Text(problem);
             }
@@ -936,13 +971,14 @@ static class ScreenOff {
                 var next = new DisplayOffList(before); next.TurnedOff(entry);
                 lock (gate) stored = Persist(next);
                 var at = saved.Place() is { } p ? $", {p.W}x{p.H} at {p.X},{p.Y}" : "";
-                if (stored) Log.Write($"display off: taking {name} ({d!.Gdi}{at}) out of the desktop");
+                var main = saved.MainKey != null ? $"; it was the main display, so another one becomes the main one first ({saved.ShiftX},{saved.ShiftY} moves to 0,0)" : "";
+                if (stored) Log.Write($"display off: taking {name} ({d!.Gdi}{at}) out of the desktop{main}");
                 return stored;
             }, out var why);
             if (r is not var (tried, result)) {
                 if (stored) lock (gate) Persist(list);   // written for a change that was not made
                 Log.Write($"display off: {name} not turned off: {why}; nothing changed");
-                return why == "it is the main display" ? DisplayOff.Text(DisplayOffProblem.IsMain) : "Windows did not turn that screen off.";
+                return why != null && why.StartsWith("it is the main display") ? "No other screen can take over as the main one, so the main screen cannot be turned off." : "Windows did not turn that screen off.";
             }
             if (!tried) {
                 Log.Write($"display off: {name} not turned off: the state file could not be written, so it might not come back after a crash");

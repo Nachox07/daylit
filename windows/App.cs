@@ -438,7 +438,7 @@ sealed partial class Controller {
         var off = ScreenOff.Off;
         var offKeys = off.Select(e => e.Key).ToList();
         var active = ScreenOff.Active(lastFound);
-        var can = Mons.Where(m => DisplayOff.Problem(m.Key, m.D.Internal, m.D.Primary, active, offKeys) == null).ToList();
+        var can = Mons.Where(m => DisplayOff.Problem(m.Key, m.D.Internal, active, offKeys) == null).ToList();
         var labels = InputRule.MenuLabels(can.Select(m => m.Label).ToList());
         var list = can.Select((m, n) => ((Mons.Count > 1 ? $"{labels[n]}: " : "") + "Turn off picture (keep USB)", (Action)(() => TurnOffPicture(m.Key, m.Label)))).ToList();
         list.AddRange(off.Select(e => ($"Turn on {e.Name}", (Action)(() => TurnOnPicture(e.Key)))));
