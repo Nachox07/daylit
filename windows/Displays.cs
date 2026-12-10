@@ -787,12 +787,36 @@ sealed class Mon {
         if (darker && !Picture()) return false;
         return Ddc.Set(gdi, hw) && (darker || Picture());
     }
+    // HDR, on the UI thread (the call takes about 1 ms): a slider drag asks many times a second and every level change makes
+    // Windows re-compose the screen, so writes are spaced SdrWrites.MinGapMs apart. The newest level waits for its turn
+    // on a timer, so the last one of a drag is always written. Nothing here waits on another thread.
+    readonly System.Diagnostics.Stopwatch hdrSince = new();
+    int? hdrWant; System.Windows.Threading.DispatcherTimer? hdrTimer;
+    void HdrSoon(int v, Action? reverted) {
+        hdrWant = v;
+        int wait = hdrSince.IsRunning ? SdrWrites.WaitMs(hdrSince.ElapsedMilliseconds) : 0;
+        if (wait > 0) {
+            if (hdrTimer == null) {
+                hdrTimer = new System.Windows.Threading.DispatcherTimer();
+                hdrTimer.Tick += (_, _) => { hdrTimer.Stop(); HdrFlush(reverted); };
+            }
+            if (!hdrTimer.IsEnabled) { hdrTimer.Interval = TimeSpan.FromMilliseconds(wait); hdrTimer.Start(); }
+            return;
+        }
+        HdrFlush(reverted);
+    }
+    void HdrFlush(Action? reverted) {
+        if (hdrWant is not int v) return;
+        hdrWant = null; hdrSince.Restart();
+        if (WriteHdr(v)) { BoostRaw = 0; BoostRecord.Clear(Key); }
+        else { Cur = Native.GetSdr(D) ?? Cur; UserTouched = default; reverted?.Invoke(); }
+    }
     /// For sliders and hotkeys: HDR applies at once; DDC is slow, so a value that arrives during a write waits
     /// for it and only the newest waiting value is sent.
     public void WriteSoon(int v, Action? reverted = null) {
         var d = D;
         HandSet = true;
-        if (d.Hdr) { if (WriteHdr(v)) { BoostRaw = 0; BoostRecord.Clear(Key); } else { Cur = Native.GetSdr(d) ?? Cur; UserTouched = default; reverted?.Invoke(); } return; }   // by hand: the slider's own range, no boost
+        if (d.Hdr) { HdrSoon(v, reverted); return; }   // by hand: the slider's own range, no boost
         if (Soft) {   // a ramp is instant: no worker. A refused one puts the slider back where the picture really is.
             if (!WriteSoft(v)) { Cur = SoftDim.Scale(Gamma.Applied(D), Dim); UserTouched = default; Log.Write($"display: {Label} did not take software brightness {v}%; the slider is back at {Cur}%"); reverted?.Invoke(); }
             return;
