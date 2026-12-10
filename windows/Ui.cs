@@ -335,13 +335,16 @@ sealed class Flyout : Window {
             s.ToolTipOpening += (_, _) => s.ToolTip = KeysHint;
             s.ToolTip = KeysHint;
             s.GotMouseCapture += (_, _) => { Glide.Stop(s); m.Dragging = true; };
-            s.LostMouseCapture += (_, _) => m.Dragging = false;
+            s.LostMouseCapture += (_, _) => { m.Dragging = false; slowLogged = false; };
             s.ValueChanged += (_, e) => {
                 if (syncing || Glide.Moving) return;
                 Glide.Stop(s);   // the hand (mouse or arrow keys) wins over a glide
                 int v = (int)Math.Round(e.NewValue);
                 pct.Text = v + "%";
+                var took = System.Diagnostics.Stopwatch.StartNew();
                 app.UserSet(m, v);
+                // Evidence for a drag that stutters: one line per drag when a step of the handler itself took long.
+                if (took.ElapsedMilliseconds >= 8 && !slowLogged) { slowLogged = true; Log.Write($"slow: slider step on {m.Label} took {took.ElapsedMilliseconds} ms ({m.Control})"); }
             };
             Grid.SetColumn(s, 1); Grid.SetColumn(high, 2);
             bottom.Children.Add(low); bottom.Children.Add(s); bottom.Children.Add(high);
@@ -383,6 +386,7 @@ sealed class Flyout : Window {
     }
 
     /// Copies the controller's state into the controls. Never moves a slider the user is holding.
+    bool slowLogged;
     public void Sync() {
         // Rebuilt for another monitor list, or when a monitor's volume row comes or goes.
         if (rowViews.Count != app.Mons.Count || rowViews.Where((r, i) => !ReferenceEquals(r.m, app.Mons[i]) || (r.vol != null) != (r.m.Volume != null)).Any()) { Rebuild(); return; }
@@ -404,7 +408,7 @@ sealed class Flyout : Window {
                           : m.Reads == ReadState.WriteOnly ? "no readback" : "";
                 if (m.Cur is int c) {
                     // A level from a hotkey glides at once, like the Mac's: only the hand on the slider holds it back.
-                    bool held = s.IsMouseCaptureWithin || (!m.ByKey && (DateTime.UtcNow - m.UserTouched).TotalSeconds < 1.5);
+                    bool held = s.IsMouseCaptureWithin || m.Dragging || (!m.ByKey && (DateTime.UtcNow - m.UserTouched).TotalSeconds < 1.5);
                     if (!held) Glide.To(s, Math.Clamp(c, 0, 100), animate: IsVisible && SystemParameters.ClientAreaAnimation);
                     pct.Text = (held ? (int)Math.Round(s.Value) : c) + "%";
                 } else { pct.Text = "–"; if (m.Untried && !s.IsMouseCaptureWithin) Glide.To(s, 50, animate: false); }
@@ -652,7 +656,8 @@ static class TokenDialog {
 }
 
 /// Ctrl+Alt+PageUp/PageDown (+Shift for fine steps), registered on a message-only window, and the keyboard's
-/// brightness keys through Raw Input (+Shift for fine steps too).
+/// brightness keys through Raw Input (+Shift for fine steps too). The keyboard's keys send no auto-repeat, so a held one
+/// is repeated here on a timer (KeyRepeat) until its release report.
 /// The WPF dispatcher pumps its messages like any other window's.
 sealed class HotkeyWindow : WF.NativeWindow, IDisposable {
     [DllImport("user32")] static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
@@ -668,10 +673,11 @@ sealed class HotkeyWindow : WF.NativeWindow, IDisposable {
         this.onVolume = onVolume;
         this.onPicture = onPicture;
         this.onSleep = onSleep;
+        repeat.Tick += (_, _) => Repeat();
         CreateHandle(new WF.CreateParams { Parent = new IntPtr(-3) });   // HWND_MESSAGE
         // The keyboard's own brightness keys (HID consumer control, page 0x0C usage 0x01), even while another app
         // has the focus. Windows' own handler leaves external monitors alone, so the two don't fight.
-        var dev = new[] { new RawInputDevice { UsagePage = 0x0C, Usage = 0x01, Flags = 0x100 /* RIDEV_INPUTSINK */, Target = Handle } };
+        var dev = new[] { new RawInputDevice { UsagePage = 0x0C, Usage = 0x01, Flags = 0x100 | 0x2000 /* RIDEV_INPUTSINK | RIDEV_DEVNOTIFY: also told when a keyboard goes away */, Target = Handle } };
         if (!RegisterRawInputDevices(dev, 1, (uint)Marshal.SizeOf<RawInputDevice>())) Log.Write("keys: the keyboard's brightness keys are not available");
     }
 
@@ -684,6 +690,22 @@ sealed class HotkeyWindow : WF.NativeWindow, IDisposable {
     [DllImport("user32")] static extern short GetAsyncKeyState(int vk);
     readonly Dictionary<IntPtr, IntPtr> preparsed = [];
     readonly Dictionary<IntPtr, ushort[]> lastUsages = [];
+    readonly WF.Timer repeat = new();
+    readonly System.Diagnostics.Stopwatch heldFor = new();
+    IntPtr heldDevice; bool heldUp;
+
+    /// Starts repeating a held key after the system keyboard delay.
+    void StartRepeat(IntPtr device, bool up) {
+        heldDevice = device; heldUp = up; heldFor.Restart();
+        repeat.Interval = KeyRepeat.DelayMs(System.Windows.SystemParameters.KeyboardDelay);
+        repeat.Start();
+    }
+    void StopRepeat() { repeat.Stop(); heldFor.Reset(); heldDevice = IntPtr.Zero; }
+    void Repeat() {
+        if (KeyRepeat.Expired((int)heldFor.ElapsedMilliseconds)) { StopRepeat(); return; }
+        repeat.Interval = KeyRepeat.IntervalMs(System.Windows.SystemParameters.KeyboardSpeed);
+        on(heldUp, GetAsyncKeyState(0x10 /* VK_SHIFT */) < 0);
+    }
 
     /// One WM_INPUT: the brightness usages in the report, acted on when one is newly pressed.
     void RawInput(IntPtr input) {
@@ -702,7 +724,10 @@ sealed class HotkeyWindow : WF.NativeWindow, IDisposable {
                 var now = Usages(device, report, each);
                 var before = lastUsages.GetValueOrDefault(device, []);
                 lastUsages[device] = now;
-                if (BrightnessKeys.Pressed(before, now) is bool up) on(up, GetAsyncKeyState(0x10 /* VK_SHIFT */) < 0);
+                if (BrightnessKeys.Pressed(before, now) is bool up) {
+                    on(up, GetAsyncKeyState(0x10 /* VK_SHIFT */) < 0);
+                    StartRepeat(device, up);
+                } else if (device == heldDevice && BrightnessKeys.Held(now) != heldUp) StopRepeat();   // released, or the other key took over
             }
         } finally { Marshal.FreeHGlobal(buf); }
     }
@@ -755,10 +780,11 @@ sealed class HotkeyWindow : WF.NativeWindow, IDisposable {
             else on(id is 1 or 3, id >= 3);
         }
         else if (m.Msg == 0x00FF /* WM_INPUT */) RawInput(m.LParam);
+        else if (m.Msg == 0x00FE /* WM_INPUT_DEVICE_CHANGE */ && (int)m.WParam == 2 /* GIDC_REMOVAL */ && m.LParam == heldDevice) StopRepeat();
         base.WndProc(ref m);
     }
     public void Dispose() {
-        Unregister(); DestroyHandle();
+        StopRepeat(); repeat.Dispose(); Unregister(); DestroyHandle();
         foreach (var pp in preparsed.Values) if (pp != IntPtr.Zero) Marshal.FreeHGlobal(pp);
         preparsed.Clear();
     }
