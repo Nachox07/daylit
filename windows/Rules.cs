@@ -785,6 +785,28 @@ static class BrightnessKeys {
     /// previous report and in this one.
     public static bool? Pressed(IReadOnlyCollection<ushort> before, IReadOnlyCollection<ushort> now) =>
         now.Contains(Up) && !before.Contains(Up) ? true : now.Contains(Down) && !before.Contains(Down) ? false : null;
+
+    /// The direction still held in this report (true: brighter), null when neither usage is in it. An empty
+    /// report is the release.
+    public static bool? Held(IReadOnlyCollection<ushort> now) => now.Contains(Up) ? true : now.Contains(Down) ? false : null;
+}
+
+/// How a held brightness key repeats. Consumer-control keys send one report on press and one on release and never
+/// auto-repeat, so Daylit repeats them itself the way the system repeats a typed key. Each repeat is one press (6, or 1
+/// with Shift): the Mac gets its repeats from macOS, which repeats the media key at the keyboard's own rate, so only
+/// Windows needs this rule.
+static class KeyRepeat {
+    /// Even a key stuck down (a lost release report) stops after this long.
+    public const int MaxHoldMs = 10000;
+
+    /// The wait before the first repeat. `setting` is Windows' keyboard delay, 0-3: 250, 500, 750 or 1000 ms.
+    public static int DelayMs(int setting) => (Math.Clamp(setting, 0, 3) + 1) * 250;
+
+    /// The wait between repeats. `speed` is Windows' keyboard speed, 0-31: about 2.5 to 30 repeats a second.
+    public static int IntervalMs(int speed) => (int)Math.Round(1000 / (2.5 + Math.Clamp(speed, 0, 31) * 27.5 / 31));
+
+    /// Whether the repeat has run its course after `heldMs` since the press.
+    public static bool Expired(int heldMs) => heldMs >= MaxHoldMs;
 }
 
 /// The ranges Home Assistant's numbers can really have. Anything outside is clamped to the nearest end, or

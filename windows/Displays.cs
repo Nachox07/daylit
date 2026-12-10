@@ -552,7 +552,9 @@ sealed class Mon {
     public string Control => D.Hdr ? (HdrViaDdc ? "ddc" : "sdr-white-level") : Soft ? "software" : "ddc";
     /// HDR on: the SDR white level, read back after each write. When Windows keeps none of two levels in a row, the
     /// monitor is tried over DDC/CI instead (some accept it in HDR) and the log says so; a display change, HDR toggle or reload tries the SDR level again.
-    bool WriteHdr(int v) {
+    bool WriteHdr(int v) { lock (hdrLock) return WriteHdrLocked(v); }
+    readonly object hdrLock = new();   // the slider's worker and the tick may both write; the failure count is one story
+    bool WriteHdrLocked(int v) {
         if (!HdrViaDdc) {
             if (Native.SetSdr(D, v)) { sdrFails = 0; SdrFailing = false; return true; }
             if (!SdrWhite.GiveUp(++sdrFails)) { SdrFailing = true; return false; }
@@ -595,12 +597,13 @@ sealed class Mon {
         if (darker && !Picture()) return false;
         return Ddc.Set(gdi, hw) && (darker || Picture());
     }
-    /// For sliders and hotkeys: HDR applies at once; DDC is slow, so a value that arrives during a write waits
-    /// for it and only the newest waiting value is sent.
+    /// For sliders and hotkeys: a value that arrives during a write waits for it and only the newest waiting value is
+    /// sent. The SDR white level (HDR) goes the same way as DDC: the set call and its read-back take tens of
+    /// milliseconds, which on the UI thread made a dragged slider stutter.
     public void WriteSoon(int v, Action? reverted = null) {
         var d = D;
-        if (d.Hdr) { if (!WriteHdr(v)) { Cur = Native.GetSdr(d) ?? Cur; UserTouched = default; reverted?.Invoke(); } return; }
-        if (Soft) {   // a ramp is instant: no worker. A refused one puts the slider back where the picture really is.
+        bool hdr = d.Hdr;
+        if (!hdr && Soft) {   // a ramp is instant: no worker. A refused one puts the slider back where the picture really is.
             if (!WriteSoft(v)) { Cur = SoftDim.Scale(Gamma.Applied(D), Dim); UserTouched = default; Log.Write($"display: {Label} did not take software brightness {v}%; the slider is back at {Cur}%"); reverted?.Invoke(); }
             return;
         }   // a colour ramp is instant: no worker
@@ -610,10 +613,22 @@ sealed class Mon {
             while (true) {
                 int x, seq;
                 lock (writeLock) { if (want is not int w) { writing = false; return; } x = w; want = null; seq = ++started; }
+                if (hdr) {
+                    bool kept = WriteHdr(x);
+                    int? back = kept ? null : Native.GetSdr(d);   // where Windows really is, read here and not on the UI thread
+                    if (ui != null) ui.Post(_ => RecordHdr(kept, back, seq), null); else RecordHdr(kept, back, seq);
+                    continue;
+                }
                 bool ok = WriteScale(x);
                 if (ui != null) ui.Post(_ => Record(ok, x, seq), null); else Record(ok, x, seq);
             }
         });
+        // HDR: a write Windows did not keep puts the slider back where it is, unless a newer value is already on its way.
+        void RecordHdr(bool kept, int? back, int seq) {
+            bool newer; lock (writeLock) newer = want != null || started != seq;
+            if (kept || newer) return;
+            Cur = back ?? Cur; UserTouched = default; reverted?.Invoke();
+        }
         // A monitor that never reports its level keeps the slider as its only record, so a refused write puts the
         // slider back where the monitor really is. Not over a newer value still waiting, or a slider still held.
         void Record(bool ok, int sent, int seq) {

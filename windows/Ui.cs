@@ -619,7 +619,8 @@ static class TokenDialog {
 }
 
 /// Ctrl+Alt+PageUp/PageDown (+Shift for fine steps), registered on a message-only window, and the keyboard's
-/// brightness keys through Raw Input (+Shift for fine steps too).
+/// brightness keys through Raw Input (+Shift for fine steps too). The keyboard's keys send no auto-repeat, so a held one
+/// is repeated here on a timer (KeyRepeat) until its release report.
 /// The WPF dispatcher pumps its messages like any other window's.
 sealed class HotkeyWindow : WF.NativeWindow, IDisposable {
     [DllImport("user32")] static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
@@ -631,10 +632,11 @@ sealed class HotkeyWindow : WF.NativeWindow, IDisposable {
         this.on = on;
         this.onTheme = onTheme;
         this.onInput = onInput;
+        repeat.Tick += (_, _) => Repeat();
         CreateHandle(new WF.CreateParams { Parent = new IntPtr(-3) });   // HWND_MESSAGE
         // The keyboard's own brightness keys (HID consumer control, page 0x0C usage 0x01), even while another app
         // has the focus. Windows' own handler leaves external monitors alone, so the two don't fight.
-        var dev = new[] { new RawInputDevice { UsagePage = 0x0C, Usage = 0x01, Flags = 0x100 /* RIDEV_INPUTSINK */, Target = Handle } };
+        var dev = new[] { new RawInputDevice { UsagePage = 0x0C, Usage = 0x01, Flags = 0x100 | 0x2000 /* RIDEV_INPUTSINK | RIDEV_DEVNOTIFY: also told when a keyboard goes away */, Target = Handle } };
         if (!RegisterRawInputDevices(dev, 1, (uint)Marshal.SizeOf<RawInputDevice>())) Log.Write("keys: the keyboard's brightness keys are not available");
     }
 
@@ -647,6 +649,22 @@ sealed class HotkeyWindow : WF.NativeWindow, IDisposable {
     [DllImport("user32")] static extern short GetAsyncKeyState(int vk);
     readonly Dictionary<IntPtr, IntPtr> preparsed = [];
     readonly Dictionary<IntPtr, ushort[]> lastUsages = [];
+    readonly WF.Timer repeat = new();
+    readonly System.Diagnostics.Stopwatch heldFor = new();
+    IntPtr heldDevice; bool heldUp;
+
+    /// Starts repeating a held key after the system keyboard delay.
+    void StartRepeat(IntPtr device, bool up) {
+        heldDevice = device; heldUp = up; heldFor.Restart();
+        repeat.Interval = KeyRepeat.DelayMs(System.Windows.SystemParameters.KeyboardDelay);
+        repeat.Start();
+    }
+    void StopRepeat() { repeat.Stop(); heldFor.Reset(); heldDevice = IntPtr.Zero; }
+    void Repeat() {
+        if (KeyRepeat.Expired((int)heldFor.ElapsedMilliseconds)) { StopRepeat(); return; }
+        repeat.Interval = KeyRepeat.IntervalMs(System.Windows.SystemParameters.KeyboardSpeed);
+        on(heldUp, GetAsyncKeyState(0x10 /* VK_SHIFT */) < 0);
+    }
 
     /// One WM_INPUT: the brightness usages in the report, acted on when one is newly pressed.
     void RawInput(IntPtr input) {
@@ -665,7 +683,10 @@ sealed class HotkeyWindow : WF.NativeWindow, IDisposable {
                 var now = Usages(device, report, each);
                 var before = lastUsages.GetValueOrDefault(device, []);
                 lastUsages[device] = now;
-                if (BrightnessKeys.Pressed(before, now) is bool up) on(up, GetAsyncKeyState(0x10 /* VK_SHIFT */) < 0);
+                if (BrightnessKeys.Pressed(before, now) is bool up) {
+                    on(up, GetAsyncKeyState(0x10 /* VK_SHIFT */) < 0);
+                    StartRepeat(device, up);
+                } else if (device == heldDevice && BrightnessKeys.Held(now) != heldUp) StopRepeat();   // released, or the other key took over
             }
         } finally { Marshal.FreeHGlobal(buf); }
     }
@@ -713,10 +734,11 @@ sealed class HotkeyWindow : WF.NativeWindow, IDisposable {
     protected override void WndProc(ref WF.Message m) {
         if (m.Msg == 0x0312 /* WM_HOTKEY */) { int id = (int)m.WParam; if (id == 5) onTheme(); else if (id == 6) onInput(); else on(id is 1 or 3, id >= 3); }
         else if (m.Msg == 0x00FF /* WM_INPUT */) RawInput(m.LParam);
+        else if (m.Msg == 0x00FE /* WM_INPUT_DEVICE_CHANGE */ && (int)m.WParam == 2 /* GIDC_REMOVAL */ && m.LParam == heldDevice) StopRepeat();
         base.WndProc(ref m);
     }
     public void Dispose() {
-        Unregister(); DestroyHandle();
+        StopRepeat(); repeat.Dispose(); Unregister(); DestroyHandle();
         foreach (var pp in preparsed.Values) if (pp != IntPtr.Zero) Marshal.FreeHGlobal(pp);
         preparsed.Clear();
     }
