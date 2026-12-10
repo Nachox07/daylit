@@ -207,6 +207,13 @@ final class DisplayOffFlowTests: XCTestCase {
         XCTAssertEqual(DisplayOffFlow.restorePayload(3, ""), "3")
     }
 
+    func testWithNoScreenLeftOnlyAHardwareMatchBringsAScreenBack() {
+        let e = DisplayOff.Entry(key: "B", name: "Dell", restore: DisplayOffFlow.restorePayload(2, "4268-41586-810176066"))
+        XCTAssertEqual(DisplayOffFlow.restoreStep(e, screens: [], uuidOf: { _ in nil }, identityOf: { _ in "4268-41586-810176066" }), .enable(2))
+        guard case .unclear = DisplayOffFlow.restoreStep(e, screens: [], uuidOf: { _ in nil }, identityOf: { _ in "1-2-3" }) else { return XCTFail("another monitor") }
+        guard case .unclear = DisplayOffFlow.restoreStep(entry, screens: [], trusted: true, uuidOf: { _ in nil }) else { return XCTFail("trust alone is not enough") }
+    }
+
     func testNothingReadMeansUnclear() {
         guard case .unclear = DisplayOffFlow.restoreStep(entry, screens: [], uuidOf: { _ in nil }) else { return XCTFail("empty reading") }
     }

@@ -238,10 +238,16 @@ public enum DisplayOffFlow {
         if let here = s.first(where: { $0.uuid == entry.key }) {
             return here.active ? .alreadyActive : .enable(here.id)   // seen but inactive: its CURRENT number, not the old one
         }
-        guard !s.isEmpty else { return .unclear("no screen could be read yet") }
         let payload = RestorePayload.parse(entry.restore)
         guard let saved = payload.id else { return .unclear("its saved display number is not readable") }
         let savedIdentity = payload.identity
+        // No screen in the reading (a failed read, or a closed lid with every external screen off, where macOS lists only its
+        // placeholder): only a positive proof that the saved number is this very monitor is enough, never trust alone.
+        if s.isEmpty {
+            if let who = uuidOf(saved) { return who == entry.key ? .enable(saved) : .unclear("display number \(saved) now belongs to another monitor") }
+            if let want = savedIdentity, let now = identityOf(saved), now == want { return .enable(saved) }
+            return .unclear("no screen could be read yet")
+        }
         if let owner = s.first(where: { $0.id == saved }) { return .unclear("display number \(saved) now belongs to \(owner.name)") }
         guard let who = uuidOf(saved) else {
             if let want = savedIdentity, let now = identityOf(saved) {
