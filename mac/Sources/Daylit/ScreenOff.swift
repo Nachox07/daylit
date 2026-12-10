@@ -121,14 +121,20 @@ extension SkyLight {
         return (IORegistryEntryCreateCFProperty(svc, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Bool) == true
     }
 
-    /// Every online screen that is not one of Daylit's virtual screens.
+    /// The stand-in screen macOS lists when nothing real is left (seen live: lid closed with the last external screen off, a
+    /// 1920×1080 "main" display whose vendor and model read as the text "unkn" and "virt"). It shows nothing, so it never counts.
+    static func isPlaceholder(_ id: CGDirectDisplayID) -> Bool {
+        CGDisplayVendorNumber(id) == 0x756E_6B6E && CGDisplayModelNumber(id) == 0x7669_7274
+    }
+
+    /// Every online screen that is not one of Daylit's virtual screens, nor macOS's placeholder.
     func seen() -> [Seen] {
         let lid = Self.lidClosed()
         var names: [CGDirectDisplayID: String] = [:]
         for s in NSScreen.screens { if let n = s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID { names[n] = s.localizedName } }
         let tv = TVMode.shared.displayID
         return onlineDisplays().compactMap { id in
-            guard id != tv, !DLVirtualScreen.isDaylitScreen(id),
+            guard id != tv, !DLVirtualScreen.isDaylitScreen(id), !Self.isPlaceholder(id),
                   let u = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue(), case let uuid = CFUUIDCreateString(nil, u) as String, !uuid.isEmpty else { return nil }
             let mirrored = CGDisplayMirrorsDisplay(id) != kCGNullDirectDisplay
             let b = CGDisplayBounds(id)
