@@ -21,6 +21,7 @@
 import AppKit
 import CoreGraphics
 import DaylitCore
+import IOKit
 import VirtualDisplay
 
 /// The private call, found at run time.
@@ -72,6 +73,10 @@ extension SkyLight {
     private var since: [String: Double] = [:]
     private static let grace: Double = 10
     private var observer: NSObjectProtocol?
+    /// Runs while something is off: a closed lid and an unplugged last screen can leave only a second or two before the Mac sleeps,
+    /// and the screen-change notification alone has been too late for that.
+    private var lidTimer: Timer?
+    private var lastNoScreenTry: Double = -.infinity
     private var restoring = false
     /// Screens this process turned off itself (not read from the file): their saved display number was read from a live screen.
     private var ownTurnedOff: Set<String> = []
@@ -108,8 +113,17 @@ extension SkyLight {
 
     typealias Seen = ScreenState
 
+    /// The lid of a laptop is closed (the power manager's AppleClamshellState). False on a Mac with no lid or when it cannot be read.
+    static func lidClosed() -> Bool {
+        let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard svc != 0 else { return false }
+        defer { IOObjectRelease(svc) }
+        return (IORegistryEntryCreateCFProperty(svc, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Bool) == true
+    }
+
     /// Every online screen that is not one of Daylit's virtual screens.
     func seen() -> [Seen] {
+        let lid = Self.lidClosed()
         var names: [CGDirectDisplayID: String] = [:]
         for s in NSScreen.screens { if let n = s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID { names[n] = s.localizedName } }
         let tv = TVMode.shared.displayID
@@ -120,7 +134,8 @@ extension SkyLight {
             let b = CGDisplayBounds(id)
             return Seen(id: id, uuid: uuid, name: names[id] ?? "Screen", builtIn: CGDisplayIsBuiltin(id) != 0, main: CGDisplayIsMain(id) != 0,
                         active: CGDisplayIsActive(id) != 0 && !mirrored, inMirrorSet: CGDisplayIsInMirrorSet(id) != 0, asleep: CGDisplayIsAsleep(id) != 0,
-                        x: Int(b.origin.x), y: Int(b.origin.y), width: Int(b.width), height: Int(b.height))
+                        x: Int(b.origin.x), y: Int(b.origin.y), width: Int(b.width), height: Int(b.height),
+                        lidShut: lid && CGDisplayIsBuiltin(id) != 0)
         }
     }
 
@@ -334,12 +349,27 @@ extension SkyLight {
 
     /// The screen-change observer exists only while something is off.
     private func watch() {
+        if list.isEmpty { lidTimer?.invalidate(); lidTimer = nil }
+        else if lidTimer == nil {
+            lidTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in MainActor.assumeIsolated { ScreenOff.shared.restoreIfNoScreenLeft("lid check") } }
+        }
         if list.isEmpty, let o = observer { NotificationCenter.default.removeObserver(o); observer = nil }
         else if !list.isEmpty, observer == nil {
             observer = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
                 MainActor.assumeIsolated { ScreenOff.shared.screensChanged(why: "display change") }
             }
         }
+    }
+
+    /// With nothing left that shows a picture (the others unplugged, or only the built-in panel behind a closed lid) every screen
+    /// held off comes back at once, before the Mac sleeps with them off. DisplayOffFlow.mustRestoreAll is the rule.
+    func restoreIfNoScreenLeft(_ why: String) {
+        guard ownsLock, !list.isEmpty, !restoring, DisplayOffFlow.mustRestoreAll(seen(), off: list.entries.count) else { return }
+        // A screen that will not come back is tried every 3 s, not every tick, so the log does not fill.
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastNoScreenTry >= 3 else { return }
+        lastNoScreenTry = now
+        restoreAll("no other screen is left (\(why))")
     }
 
     /// A screen macOS lists again is no longer off; with no active screen left everything comes back.
@@ -349,12 +379,14 @@ extension SkyLight {
         // While the displays sleep no screen is "active": that is not evidence that one is gone or back, so nothing is cleared,
         // restored or logged. The wake notification comes back here.
         guard !DisplayOffFlow.allAsleep(s) else { return }
+        restoreIfNoScreenLeft(why)
+        guard !list.isEmpty else { return }
         retryRecovery(why)
         guard !list.isEmpty else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let settled = s.filter(\.active).map(\.uuid).filter { now - (since[$0] ?? -.infinity) > Self.grace }
         for e in list.reconcile(online: settled).reversed() { since[e.key] = nil; Log.write("display off: \(e.name) is back by itself (\(why))"); putMainBack(e) }
         persist(); watch()
-        if DisplayOff.mustRestoreNow(active: s.filter(\.active).count, off: list.entries.count) { restoreAll("no other screen is left") }
+        restoreIfNoScreenLeft(why)
     }
 }

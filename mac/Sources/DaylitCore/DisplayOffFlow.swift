@@ -19,10 +19,15 @@ public struct ScreenState: Equatable, Sendable {
     public var inMirrorSet: Bool  // either end of a mirror pair made in System Settings
     public var asleep: Bool       // the display is asleep (macOS lists no screen as active then, and no display can be changed)
     public var x: Int, y: Int, width: Int, height: Int   // place and size on the desktop, in points
+    /// The built-in screen with the lid closed. macOS may still list it as online or even active, but it shows nothing, so it
+    /// is neither a screen that keeps a picture somewhere nor one that can take over as main (see `shows`).
+    public var lidShut: Bool = false
+    /// Shows a picture a person can see: active, and not a built-in panel behind a closed lid.
+    public var shows: Bool { active && !lidShut }
     public init(id: UInt32, uuid: String, name: String, builtIn: Bool = false, main: Bool = false, active: Bool = true, inMirrorSet: Bool = false, asleep: Bool = false,
-                x: Int = 0, y: Int = 0, width: Int = 1920, height: Int = 1080) {
+                x: Int = 0, y: Int = 0, width: Int = 1920, height: Int = 1080, lidShut: Bool = false) {
         self.id = id; self.uuid = uuid; self.name = name; self.builtIn = builtIn; self.main = main; self.active = active; self.inMirrorSet = inMirrorSet; self.asleep = asleep
-        self.x = x; self.y = y; self.width = width; self.height = height
+        self.x = x; self.y = y; self.width = width; self.height = height; self.lidShut = lidShut
     }
 }
 
@@ -96,7 +101,17 @@ public enum RestoreStep: Equatable, Sendable {
 public enum DisplayOffFlow {
     /// While every display sleeps macOS reports no screen as active and refuses to change any display (the final step of a
     /// configuration fails), so nothing may be turned off or on, "active" says nothing, and no record may be cleared.
-    public static func allAsleep(_ s: [ScreenState]) -> Bool { !s.isEmpty && s.allSatisfy(\.asleep) }
+    /// A built-in panel behind a closed lid is left out: it sleeps with the lid, which says nothing about the screens that matter
+    /// (a Mac in clamshell mode whose last external screen was just unplugged has only that sleeping panel left, and Daylit must
+    /// still try to bring its screens back, not wait for a wake that comes too late).
+    public static func allAsleep(_ s: [ScreenState]) -> Bool { let r = s.filter { !$0.lidShut }; return !r.isEmpty && r.allSatisfy(\.asleep) }
+
+    /// True when every screen Daylit holds off must come back now: nothing that shows a picture is left (the others were
+    /// unplugged, or the only one left is the built-in panel behind a closed lid, which the Mac is about to sleep with).
+    /// Never while the displays sleep: nothing can be changed and nothing is judged then.
+    public static func mustRestoreAll(_ s: [ScreenState], off: Int) -> Bool {
+        !allAsleep(s) && DisplayOff.mustRestoreNow(active: s.filter(\.shows).count, off: off)
+    }
 
     public static let asleepText = "The displays are asleep. Wake them first: macOS cannot turn a screen off or on while the displays sleep."
 
@@ -105,7 +120,7 @@ public enum DisplayOffFlow {
         if allAsleep(s) || s.first(where: { $0.uuid == uuid })?.asleep == true { return asleepText }
         guard let t = s.first(where: { $0.uuid == uuid }) else { return off.contains(uuid) ? DisplayOffProblem.alreadyOff.text : DisplayOffProblem.unknown.text }
         if t.inMirrorSet { return "That screen is part of a mirror set (System Settings → Displays). Stop mirroring first." }
-        if let why = DisplayOff.problem(target: uuid, builtIn: t.builtIn, active: s.filter(\.active).map(\.uuid), off: off)?.text { return why }
+        if let why = DisplayOff.problem(target: uuid, builtIn: t.builtIn, active: s.filter(\.shows).map(\.uuid), off: off)?.text { return why }
         if t.main && newMain(replacing: uuid, in: s) == nil { return "No other screen can take over as the main one (the others are mirrored), so this screen cannot be turned off." }
         return nil
     }
@@ -113,7 +128,7 @@ public enum DisplayOffFlow {
     /// The active screen that takes over when the main screen `uuid` is turned off (see DisplayOff.newMain). Screens in a
     /// mirror set stay out: moving one end of a mirror pair is not something Daylit does.
     public static func newMain(replacing uuid: String, in s: [ScreenState]) -> ScreenState? {
-        let others = s.filter { $0.active && !$0.inMirrorSet && $0.uuid != uuid }
+        let others = s.filter { $0.shows && !$0.inMirrorSet && $0.uuid != uuid }
         guard let key = DisplayOff.newMain(others.map { DisplayOff.Candidate(key: $0.uuid, width: $0.width, height: $0.height) }) else { return nil }
         return others.first { $0.uuid == key }
     }

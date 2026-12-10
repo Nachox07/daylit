@@ -334,4 +334,49 @@ final class DisplayOffFlowTests: XCTestCase {
         XCTAssertEqual(DisplayOffFlow.restoreStep(e, screens: [dell], uuidOf: { _ in nil }, identityOf: { _ in "4268-41586-810176066" }), .enable(1))
         guard case .unclear = DisplayOffFlow.restoreStep(e, screens: [dell], uuidOf: { _ in nil }, identityOf: { _ in "4268-41586-1" }) else { return XCTFail("another monitor") }
     }
+
+    // MARK: a closed lid
+
+    /// The built-in panel with the lid closed: macOS may still list it as active, but it shows nothing.
+    var shutPanel: ScreenState { ScreenState(id: 9, uuid: "L", name: "Built-in", builtIn: true, lidShut: true) }
+
+    func testNoScreenLeftWhenOnlyTheClosedLidPanelRemains() {
+        XCTAssertTrue(DisplayOffFlow.mustRestoreAll([shutPanel], off: 1), "the Dell is off and the Alienware was unplugged")
+        XCTAssertFalse(DisplayOffFlow.mustRestoreAll([shutPanel, main], off: 1), "an external screen still shows")
+        var open = shutPanel; open.lidShut = false
+        XCTAssertFalse(DisplayOffFlow.mustRestoreAll([open], off: 1), "with the lid open the built-in panel is a screen")
+        XCTAssertFalse(DisplayOffFlow.mustRestoreAll([shutPanel], off: 0), "nothing is held off")
+    }
+
+    func testTheClosedLidPanelAsleepDoesNotBlockTheRestore() {
+        var asleepPanel = shutPanel; asleepPanel.asleep = true; asleepPanel.active = false
+        XCTAssertFalse(DisplayOffFlow.allAsleep([asleepPanel]), "a closed lid sleeps its panel: that is not the displays sleeping")
+        XCTAssertTrue(DisplayOffFlow.mustRestoreAll([asleepPanel], off: 1))
+        var a = main, b = dell
+        a.asleep = true; b.asleep = true
+        XCTAssertTrue(DisplayOffFlow.allAsleep([asleepPanel, a, b]), "real display sleep still counts")
+        XCTAssertFalse(DisplayOffFlow.mustRestoreAll([asleepPanel, a, b], off: 1), "and still blocks the rule")
+    }
+
+    func testTheOnlyExternalScreenIsNotTurnedOffWithTheLidClosed() {
+        let panel = shutPanel
+        var onlyDell = dell; onlyDell.main = true
+        let f = Fake([[panel, onlyDell]]); var list = DisplayOff.List()
+        XCTAssertEqual(runTarget("B", f, list: &list), .refused(DisplayOffProblem.onlyScreen.text))
+        XCTAssertTrue(f.calls.isEmpty); XCTAssertTrue(f.moves.isEmpty); XCTAssertTrue(list.isEmpty)
+    }
+
+    func testTheClosedLidPanelNeverTakesOverAsMain() {
+        let panel = shutPanel
+        var bigPanel = panel; bigPanel.width = 8000; bigPanel.height = 5000
+        XCTAssertEqual(DisplayOffFlow.newMain(replacing: "A", in: [main, dell, bigPanel])?.uuid, "B")
+        XCTAssertNil(DisplayOffFlow.newMain(replacing: "A", in: [main, bigPanel]))
+        guard let why = DisplayOffFlow.check("A", in: [main, bigPanel], off: []) else { return XCTFail("the lid is shut: A is the last screen") }
+        XCTAssertEqual(why, DisplayOffProblem.onlyScreen.text)
+    }
+
+    func testWithTheLidOpenTheBuiltInPanelMayTakeOverAsMain() {
+        var panel = shutPanel; panel.lidShut = false
+        XCTAssertEqual(DisplayOffFlow.newMain(replacing: "A", in: [main, panel])?.uuid, "L")
+    }
 }
