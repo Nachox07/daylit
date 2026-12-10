@@ -245,8 +245,9 @@ public enum DisplayOffFlow {
         // placeholder): only a positive proof that the saved number is this very monitor is enough, never trust alone.
         if s.isEmpty {
             if let who = uuidOf(saved) { return who == entry.key ? .enable(saved) : .unclear("display number \(saved) now belongs to another monitor") }
-            if let want = savedIdentity, let now = identityOf(saved), now == want { return .enable(saved) }
-            return .unclear("no screen could be read yet")
+            let now = identityOf(saved)
+            if let want = savedIdentity, now == want { return .enable(saved) }
+            return .unclear("no screen could be read yet (display \(saved) reads as \(now ?? "nothing"), saved \(savedIdentity ?? "nothing"))")
         }
         if let owner = s.first(where: { $0.id == saved }) { return .unclear("display number \(saved) now belongs to \(owner.name)") }
         guard let who = uuidOf(saved) else {
