@@ -867,7 +867,7 @@ static class HaCacheRule {
 /// re-compose the screens, and a write started the moment the last one ended leaves the panel no time to draw.
 static class SdrWrites {
     /// The shortest time from the start of one write to the start of the next. The newest wanted level always goes next.
-    public const int MinGapMs = 80;
+    public const int MinGapMs = 120;
     /// How long to wait before the next write, given how long the last one took.
     public static int WaitMs(long lastTookMs) => (int)Math.Clamp(MinGapMs - lastTookMs, 0, MinGapMs);
 }

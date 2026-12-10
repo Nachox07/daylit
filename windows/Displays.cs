@@ -91,9 +91,13 @@ static class Native {
         return Get(ref w) != 0 ? null : SdrWhite.ToPercent(w.Level);
     }
     /// True when Windows accepted the change and, read back, holds it: the request can return success and change nothing.
-    public static bool SetSdr(Display d, int v) {
+    public static bool SetSdr(Display d, int v) => SetSdr(d, v, null);
+    /// `newerWaiting`: a newer level is already queued (a slider mid-drag). Its read-back is skipped, since that level
+    /// is the one that gets checked; a refusal is still seen, because the request itself reports it.
+    public static bool SetSdr(Display d, int v, Func<bool>? newerWaiting) {
         var w = new WhiteSet { H = H<WhiteSet>(SET_SDR_WHITE, d.Adapter, d.TargetId), Level = SdrWhite.ToRaw(v), Final = 1 };
         if (Set(ref w) != 0) return Failed(d, $"Windows refused SDR white level {w.Level}");
+        if (newerWaiting?.Invoke() == true) return true;
         var now = GetSdr(d);
         if (SdrWhite.Took(v, now)) { sdrFailed.TryRemove(d.Key, out _); return true; }
         return Failed(d, $"it kept SDR white level {now?.ToString() ?? "unknown"}% after a request for {Math.Clamp(v, 0, 100)}%");
@@ -552,11 +556,11 @@ sealed class Mon {
     public string Control => D.Hdr ? (HdrViaDdc ? "ddc" : "sdr-white-level") : Soft ? "software" : "ddc";
     /// HDR on: the SDR white level, read back after each write. When Windows keeps none of two levels in a row, the
     /// monitor is tried over DDC/CI instead (some accept it in HDR) and the log says so; a display change, HDR toggle or reload tries the SDR level again.
-    bool WriteHdr(int v) { lock (hdrLock) return WriteHdrLocked(v); }
+    bool WriteHdr(int v, Func<bool>? newerWaiting = null) { lock (hdrLock) return WriteHdrLocked(v, newerWaiting); }
     readonly object hdrLock = new();   // the slider's worker and the tick may both write; the failure count is one story
-    bool WriteHdrLocked(int v) {
+    bool WriteHdrLocked(int v, Func<bool>? newerWaiting) {
         if (!HdrViaDdc) {
-            if (Native.SetSdr(D, v)) { sdrFails = 0; SdrFailing = false; return true; }
+            if (Native.SetSdr(D, v, newerWaiting)) { sdrFails = 0; SdrFailing = false; return true; }
             if (!SdrWhite.GiveUp(++sdrFails)) { SdrFailing = true; return false; }
             HdrViaDdc = true;
             Log.Write($"hdr: {Label} did not keep the SDR white level twice in a row; trying DDC/CI instead until the next display change or reload");
@@ -610,17 +614,18 @@ sealed class Mon {
         var ui = SynchronizationContext.Current;   // the answer is recorded on the UI thread
         lock (writeLock) { want = v; if (writing) return; writing = true; }
         Task.Run(() => {
+            // Each SDR white level change makes Windows re-compose every screen; written back to back they starve the
+            // panel's own drawing, so writes start at least SdrWrites.MinGapMs apart and only the newest level is sent.
+            var last = new System.Diagnostics.Stopwatch();
             while (true) {
                 int x, seq;
+                if (hdr && last.IsRunning && SdrWrites.WaitMs(last.ElapsedMilliseconds) is int wait and > 0) Thread.Sleep(wait);   // let the newest level arrive
                 lock (writeLock) { if (want is not int w) { writing = false; return; } x = w; want = null; seq = ++started; }
                 if (hdr) {
-                    var took = System.Diagnostics.Stopwatch.StartNew();
-                    bool kept = WriteHdr(x);
+                    last.Restart();
+                    bool kept = WriteHdr(x, () => { lock (writeLock) return want != null; });
                     int? back = kept ? null : Native.GetSdr(d);   // where Windows really is, read here and not on the UI thread
                     if (ui != null) ui.Post(_ => RecordHdr(kept, back, seq), null); else RecordHdr(kept, back, seq);
-                    // Each SDR white level change makes Windows re-compose every screen; written back to back they
-                    // starve the panel's own drawing, so the slider stops following the mouse. The newest value goes next.
-                    if (SdrWrites.WaitMs(took.ElapsedMilliseconds) is int wait and > 0) Thread.Sleep(wait);
                     continue;
                 }
                 bool ok = WriteScale(x);
