@@ -26,7 +26,7 @@ are configurable), puts every window on it and dims your monitor; `--tv off`, qu
 seconds with no viewer puts everything back.
 Hook it into Sunshine as a prep command and it just happens: [setup](docs/setup.md#tv-mode-for-streaming-macos).
 
-**Extra screens and a screen in a window (macOS).** *Screens…* in the gear menu makes virtual screens of any
+**Extra screens and a screen in a window (macOS).** *Screens…* in the gear menu opens Settings → Screens, and Settings → Virtual Screens & TV Mode makes virtual screens of any
 size (width, height, sharp HiDPI text, refresh rate) for screen sharing, recordings or a Mac with no monitor, and
 shows any screen live in a resizable window that stays on top (picture in picture). Virtual screens disappear
 when Daylit quits. Nothing runs while there is no virtual screen and no window open
@@ -77,8 +77,8 @@ silicon). The first open still needs **Open Anyway** in System Settings → Priv
 **New versions.** Once a day Daylit asks GitHub's public releases list whether a newer version is out; the
 request carries nothing about you, only `Daylit/<version>` as its User-Agent. When there is one, the panel
 shows it with what changed, **Download** (the release page; with Homebrew, `brew upgrade --cask daylit`)
-and **Not now**. Turn it off in Settings → App → *Automatically check for updates*, or with
-`"checkUpdates": false` in the config; gear menu → **Check for updates…** still works ([details](docs/setup.md#updates)). Settings → App → *About* shows the version you have.
+and **Not now**. Turn it off in Settings → General → *Automatically check for updates*, or with
+`"checkUpdates": false` in the config; gear menu → **Check for updates…** still works ([details](docs/setup.md#updates)). Settings → General → *About* shows the version you have.
 
 **Or build it yourself**, if you prefer not to run unsigned downloads:
 
@@ -136,59 +136,58 @@ and when night starts, and shows each step with the numbers right now
 
 - **Two computers, one set of monitors.** When a Mac and a PC share monitors through input
   switching, only the one in use changes brightness. The idle one catches up when you come back.
-- **Battery.** A laptop on battery pauses all automatic work (gear menu → *Pause on battery*).
+- **Battery.** A laptop on battery pauses all automatic work (Settings → General → *Pause on battery*).
 - **Sync monitors.** With two or more monitors, the link button at the top of the panel makes them all move together: each keeps
   how much brighter or darker it was when you switched it on ([details](docs/setup.md#sync-monitors)).
 - **A short panel.** It holds what you touch every day: a slider per monitor and *Automatic*.
-  Everything set once is in the gear menu (on macOS, right-click or control-click the menu-bar icon for the same menu): **Settings…** (source, location, levels per monitor, Home
-  Assistant), light/dark from daylight, pause on battery, open at login and shortcuts (including one that switches light and dark mode). Levels you set by hand survive a restart.
+  The gear menu (on macOS, right-click or control-click the menu-bar icon for the same menu) holds each monitor's own actions (turn its picture off, switch its input), light/dark mode and its daylight switch, **Settings…**, shortcuts (including one that switches light and dark mode) and update checks. What is set once is in **Settings…**: source, location, levels per monitor, Home Assistant, pause on battery, open at login, iCloud and the config file. Levels you set by hand survive a restart.
 - **The built-in screen is left to the system**, whose light sensor does a better job than any
   schedule. On a Mac with the lid open, the panel still shows its slider for quick manual changes
   (on Windows, the quick-settings slider covers it).
 - **Light and dark mode** can follow the same daylight and lights ([details](docs/setup.md#light-and-dark-mode)).
-- **Contrast**, optional: a fixed value per monitor (Settings → Displays, or `"contrast": 60` in the config), set over DDC/CI
+- **Contrast**, optional: a fixed value per monitor (Settings → Brightness → More, or `"contrast": 60` in the config), set over DDC/CI
   at start and after a display change, wake or config reload. It is never automated
   ([details](docs/setup.md#contrast)).
-- **Color profile and color preset**, optional, per monitor (Settings → Displays, or `colorProfile` / `colorPreset` in the config):
+- **Color profile and color preset**, optional, per monitor (Settings → Brightness → More, or `colorProfile` / `colorPreset` in the config):
   pick the ICC profile (ColorSync on macOS, Windows Color System on Windows) and, on Windows, the monitor's own
   DDC color preset, from the ones it lists. Each can follow light and dark mode. Daylit never overrides a change
   you make by hand until the next switch ([details](docs/setup.md#color-profile-and-color-preset)).
 - **Input switching**, optional per monitor (`inputs` and `switchTo` in its config entry): when two computers share a
-  monitor, the gear menu gets *Switch to HDMI 1*-style items and a hotkey sends the monitor to the input you set, over
+  monitor, the gear menu gets *Switch to HDMI 1*-style items (under the monitor's name with several monitors) and a hotkey sends the monitor to the input you set, over
   DDC/CI. Only inputs you list are offered; Windows also requires the monitor to report them in its capabilities, and
   macOS (`m1ddc` cannot read that list) trusts your list ([details](docs/setup.md#switching-the-monitors-input)).
 - **Monitor volume**: a speaker slider in the monitor's card and `⌃⌥⌘→/←` (Windows `Ctrl+Alt+Right/Left`) keys, over DDC/CI, only
   for monitors that report a volume ([details](docs/setup.md#monitor-volume)).
 - **Turn a monitor's picture off and keep its USB on**: the monitor's power button also kills its USB hub (webcam, Ethernet).
-  *Turn Off (Keep USB)* in the gear menu, `⌃⌥⌘O` / `Ctrl+Alt+O` and on macOS `Daylit --display off <screen>` take the screen out
+  *Turn Off (Keep USB)* in the gear menu (under the monitor's name when there are several), `⌃⌥⌘O` / `Ctrl+Alt+O` and on macOS `Daylit --display off <screen>` take the screen out
   of the desktop instead, so it goes to standby with USB on. Macs use a private call, Windows detaches the display; the last
   active screen is never turned off (a closed laptop lid leaves the Mac asleep and offline with no screen), so asking for it
   puts the screens to sleep instead, which keeps the computer awake, the same as *Sleep Screens* in the gear menu,
   `⌃⌥⌘S` / `Ctrl+Alt+S` and `Daylit --display sleep` (a mouse move or key wakes them); the main screen can be (another screen becomes the main one first and gets it back
   when the screen returns), and everything comes back when Daylit quits
   ([details](docs/setup.md#turning-a-monitors-picture-off-and-keeping-its-usb-on)).
-- **Dim below the monitor's lowest level**, optional: a per-monitor `dimBelow` (Settings → Displays, or `"dimBelow": 60` in the
+- **Dim below the monitor's lowest level**, optional: a per-monitor `dimBelow` (Settings → Brightness → More, or `"dimBelow": 60` in the
   config) extends the one scale downwards. The slider and the automatic levels then run from a darkened picture
   (the display's gamma, with the monitor's own brightness held at 0) up through the monitor's own range, and
   nothing changes without the key. It is off while a display is in HDR ([details](docs/setup.md#dim-below-minimum)).
 - **Software brightness for a monitor with no brightness control**, optional: `"softwareDim": true` on a monitor
-  (Settings → Displays shows the box only for such a monitor) lets the slider, the keys and automatic mode dim the
+  (Settings → Brightness shows the box only for such a monitor) lets the slider, the keys and automatic mode dim the
   picture itself: 100 is the full picture, 0 keeps 10 % of its light. It never turns the picture black, is off
   while the display is in HDR, and does nothing without the key ([details](docs/setup.md#software-brightness)).
 - **TV mode (macOS)** for streaming the Mac to a 16:9 TV: `Daylit --tv on` adds a 16:9 virtual screen,
   makes it the main screen, mirrors and dims the monitors and pauses automatic brightness; `--tv off`
   (or the program that asked quitting, or 90 s with no streaming client) puts everything back ([details](docs/setup.md#tv-mode-for-streaming-macos)).
-- **Extra virtual screens and picture in picture (macOS)**: gear menu → *Screens…*, or `Daylit --screen add 1920x1080 [--hidpi]`,
+- **Extra virtual screens and picture in picture (macOS)**: Settings → Screens (gear menu → *Screens…*) and Settings → Virtual Screens & TV Mode, or `Daylit --screen add 1920x1080 [--hidpi]`,
   `--screen list`, `--screen remove <number>`. They use the same virtual screen code as TV mode, vanish when Daylit quits and
   cost nothing while none exists. A screen can be shown in a floating, resizable window (ScreenCaptureKit); macOS
   asks for the Screen Recording permission only when the first window is opened, and the capture stops when it is closed
   ([details](docs/setup.md#extra-screens-and-picture-in-picture-macos)).
 - **Resolution, sharp text and refresh rate (macOS)** per monitor in Settings → Resolution. A change goes back by itself after 15 seconds unless you press *Keep* ([details](docs/setup.md#resolution-sharp-text-and-refresh-rate-macos)).
-- **Display layouts and turning a screen off (macOS)** in Settings → Layouts: save which screen is main, where each sits, what mirrors what and each screen's resolution, and apply it later with the same 15-second *Keep* / *Go Back*. A layout that cannot be applied in full changes nothing. *Mirror* mirrors a screen into the main one, for Daylit only; *Turn Off (Keep USB)* turns its picture off with the USB hub kept on ([details](docs/setup.md#display-layouts-and-turning-a-display-off-macos)).
+- **Display layouts and turning a screen off (macOS)** in Settings → Screens and Settings → Layouts: save which screen is main, where each sits, what mirrors what and each screen's resolution, and apply it later with the same 15-second *Keep* / *Go Back*. A layout that cannot be applied in full changes nothing. *Mirror* mirrors a screen into the main one, for Daylit only; *Turn Off (Keep USB)* turns its picture off with the USB hub kept on ([details](docs/setup.md#display-layouts-and-turning-a-display-off-macos)).
 
 ## Settings on more than one Mac
 
-Settings → App → **Keep settings in iCloud Drive** moves `config.json` to iCloud Drive
+Settings → General → **Keep settings in iCloud Drive** moves `config.json` to iCloud Drive
 (`~/Library/Mobile Documents/com~apple~CloudDocs/Daylit/config.json`), so every Mac signed in to
 your iCloud uses the same file. A change saved on one Mac shows up on the others within seconds of
 iCloud bringing it over. macOS only: Windows keeps its own file.
@@ -201,8 +200,7 @@ iCloud bringing it over. macOS only: Windows keeps its own file.
   choose **Use** in the panel: until then this Mac's token goes nowhere and the sun stands in
   ([docs/setup.md → Security notes](docs/setup.md#security-notes)).
 - **What stays on each Mac:** the Home Assistant token (in that Mac's keychain), levels set by hand,
-  *Automatic*, linked monitors, and the gear menu's switches (pause on battery, light/dark from
-  daylight, open at login).
+  *Automatic*, linked monitors, and the switches in Settings → General (pause on battery, open at login) and the daylight switch for light/dark mode.
 - **Monitors match by name** (`match` is part of the display name), not by an id, so the same
   model is found on every Mac. Everything else in the file is shared, `builtIn` and `ddcTool` too.
 - If the file is broken or still downloading, Daylit keeps the last settings that loaded and shows

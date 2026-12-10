@@ -165,8 +165,8 @@ sealed class SettingsWindow : Window {
         locate.Click += async (_, _) => await Locate();
         test.Click += async (_, _) => await Test();
 
-        // Panes, one per sidebar entry, the same as on the Mac: Displays, Automatic, Home Assistant, App.
-        var displaysPane = Pane(monitors);
+        // Panes, one per sidebar entry, in the Mac's order: Brightness, Automatic, Home Assistant, Appearance, General (the Screens group is macOS only).
+        var brightnessPane = Pane(monitors);
         var automaticPane = Pane(Card(null, Field("Brightness follows", source), sourceHint),
             Card("Location", Field("Latitude", lat, "51.48"), Field("Longitude", lon, "0.00"), Row(locate, sunNow),
                  Hint("City level is enough. Daylit saves two decimals (about 1 km) and computes the sun on this PC.")),
@@ -208,16 +208,24 @@ sealed class SettingsWindow : Window {
                 Hint("Windows has no automatic light/dark mode of its own; this follows the sun, and with Home Assistant your blind and lights.")),
             Card("Today's sun", themeCurve, Hint("Drag a line: light mode once the sun is above the orange one, dark below the purple one. Times are for today.")),
             Card(null, new Expander { Header = "Exact values", Content = TuningRows(TuningField.Appearance) }));
-        var appPane = Pane(Card("About", AboutRow()),
-            Card(null, pause, login, Hint("These apply right away.")),
-            Card("Updates", checkUpdatesBox, Hint("Once a day Daylit asks GitHub whether a newer version is out and shows it in the panel. Nothing about you or your setup is sent. Check for updates… in the gear menu works either way.")),
-            Card("Advanced", Row(openFile, Hint(Config.DisplayPath)), Hint("Everything in this window is saved there; other keys are kept. How often Daylit checks, when it counts as idle and how long hand-set levels survive a restart are under \"tuning\" → \"timing\" in the file.")));
+        // General: everything here applies the moment it is changed (nothing waits for Save).
+        checkUpdatesBox.Click += (_, _) => ApplyCheckUpdates(checkUpdatesBox.IsChecked == true);
+        var checkNow = new Button { Content = "Check now", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };
+        checkNow.Click += (_, _) => app.CheckUpdatesNow();
+        var reload = new Button { Content = "Reload config", Margin = new Thickness(8, 0, 0, 0) };
+        reload.Click += (_, _) => { app.Reload(); Load(); UpdateFooter(); Say("Reloaded config.json.", false); };
+        var generalPane = Pane(Card("About", AboutRow()),
+            Card("Startup", login, pause),
+            Card("Updates", checkUpdatesBox, checkNow,
+                 Hint("Once a day Daylit asks GitHub whether a newer version is out and shows it in the panel. Nothing about you or your setup is sent. Check now works either way.")),
+            Card("Config", new StackPanel { Orientation = Orientation.Horizontal, Children = { openFile, reload } }, Hint(Config.DisplayPath),
+                 Hint("Everything in Settings is saved there; other keys are kept. How often Daylit checks, when it counts as idle and how long hand-set levels survive a restart are under \"tuning\" → \"timing\" in the file. Reload config reads the file again and replaces what is typed in this window.")));
 
-        panes.Add(("displays", "Displays", "\uE7F4", Color.FromRgb(0x2B, 0x88, 0xD8), displaysPane));
+        panes.Add(("brightness", "Brightness", "\uE7F4", Color.FromRgb(0x2B, 0x88, 0xD8), brightnessPane));
         panes.Add(("automatic", "Automatic", "\uE706", Color.FromRgb(0xF7, 0x8C, 0x1E), automaticPane));
         panes.Add(("homeAssistant", "Home Assistant", "ha", Color.FromRgb(0x18, 0xBC, 0xF2), haPane));
         panes.Add(("appearance", "Appearance", "\uE771", Color.FromRgb(0x6E, 0x5B, 0xD6), appearancePane));
-        panes.Add(("app", "App", "\uE713", Color.FromRgb(0x8A, 0x8A, 0x8A), appPane));
+        panes.Add(("general", "General", "\uE713", Color.FromRgb(0x8A, 0x8A, 0x8A), generalPane));
         foreach (var p in panes) {
             var item = new ListBoxItem { Tag = p.key, Padding = new Thickness(10, 8, 10, 8), Content = new StackPanel {
                 Orientation = Orientation.Horizontal, Children = {
@@ -233,14 +241,14 @@ sealed class SettingsWindow : Window {
         nav.ItemContainerStyle = NavItemStyle();
         nav.SelectionChanged += (_, _) => ShowPane();
 
-        var save = new Button { Content = "Save", IsDefault = true, MinWidth = 90, Margin = new Thickness(8, 0, 0, 0), Style = AccentStyle() };
-        save.Click += (_, _) => Save();
-        var cancel = new Button { Content = "Cancel", IsCancel = true, MinWidth = 90, Margin = new Thickness(8, 0, 0, 0) };
-        cancel.Click += (_, _) => Close();
+        saveButton = new Button { Content = "Save", IsDefault = true, MinWidth = 90, Margin = new Thickness(8, 0, 0, 0), Style = AccentStyle() };
+        saveButton.Click += (_, _) => Save();
+        cancelButton = new Button { Content = "Cancel", IsCancel = true, MinWidth = 90, Margin = new Thickness(8, 0, 0, 0) };
+        cancelButton.Click += (_, _) => Close();
         var footer = new Grid { Margin = new Thickness(32, 12, 32, 16) };
         footer.ColumnDefinitions.Add(new ColumnDefinition());
         footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Children = { cancel, save } };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Children = { cancelButton, saveButton } };
         Grid.SetColumn(buttons, 1);
         footer.Children.Add(status); footer.Children.Add(buttons);
 
@@ -255,7 +263,50 @@ sealed class SettingsWindow : Window {
         root.Children.Add(sidebar); root.Children.Add(right);
         Content = root;
         Load();
-        nav.SelectedIndex = Math.Max(0, panes.FindIndex(p => p.key == (pane ?? "displays")));
+        nav.SelectedIndex = Math.Max(0, panes.FindIndex(p => p.key == (pane ?? "brightness")));
+    }
+
+    Button saveButton = null!, cancelButton = null!;
+    const string ImmediateNote = "Changes apply right away.";
+    string loadedSignature = "";
+
+    /// Everything typed in the window, as one text: it differs from what Load left when there is something to save.
+    string DraftSignature() => string.Join("|", new[] { SourceTag, lat.Text, lon.Text, haUrl.Text, cover.Text, lights.Text, autoSwitch.Text, sun.Text, daylightSensor.Text,
+        pushBox.IsChecked.ToString(), roomBox.IsChecked.ToString(), string.Join(",", tuneRows.OrderBy(r => r.Key).Select(r => r.Key + "=" + r.Value.box.Text)),
+        string.Join(";", rows.Select(r => string.Join("/", r.label.Text, r.day.Value, r.blind.Value, r.night.Value, r.contrast?.Text, r.nightLights.Text, r.dim?.Text, r.soft?.IsChecked))) });
+
+    /// On General nothing waits for Save: the footer says so and only offers Close, unless another page has edits that would be lost.
+    void UpdateFooter() {
+        bool atOnce = (nav.SelectedItem as ListBoxItem)?.Tag as string == "general";
+        bool dirty = loadedSignature != "" && DraftSignature() != loadedSignature;
+        saveButton.Visibility = atOnce && !dirty ? Visibility.Collapsed : Visibility.Visible;
+        saveButton.IsDefault = saveButton.Visibility == Visibility.Visible;
+        cancelButton.Content = atOnce ? "Close" : "Cancel";
+        if (status.Text == ImmediateNote || status.Text == "") {
+            status.Text = atOnce ? (dirty ? "This page applies right away. Other pages have unsaved changes." : ImmediateNote) : "";
+            status.Foreground = Palette.Secondary;
+        }
+    }
+
+    /// "Automatically check for updates" applies at once, writing only that key; the window's copy of the file follows, so the next Save does not mistake it for someone else's edit.
+    void ApplyCheckUpdates(bool on) {
+        try {
+            string? now = File.Exists(path) ? File.ReadAllText(path) : null;
+            if (now != opened) { checkUpdatesBox.IsChecked = !on; Say("config.json changed while this window was open. Reload config shows the new file.", true); return; }
+            var text = ConfigPatch.SetCheckUpdates(on, now);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            string tmp = path + ".tmp";
+            File.WriteAllText(tmp, text);
+            File.Move(tmp, path, overwrite: true);
+            opened = text;
+            Log.Write($"settings: checkUpdates {(on ? "on" : "off")}");
+            Say("", false);
+            app.Reload();
+            UpdateFooter();
+        } catch (Exception e) {
+            checkUpdatesBox.IsChecked = !on;
+            Say(e is InvalidDataException ? e.Message : "config.json could not be read or saved: " + e.Message, true);
+        }
     }
 
     readonly ListBox nav = new() { BorderThickness = new Thickness(0), Background = Brushes.Transparent };
@@ -309,6 +360,8 @@ sealed class SettingsWindow : Window {
         var p = panes.First(x => x.key == key);
         paneTitle.Text = p.title;
         paneHost.Content = p.content;
+        if (status.Text == ImmediateNote || status.Text.StartsWith("This page applies")) status.Text = "";   // a message of another kind stays
+        UpdateFooter();
     }
 
     readonly ContentControl themeCurve = new(), dayCurve = new();
@@ -599,21 +652,30 @@ sealed class SettingsWindow : Window {
                 ToolTip = "This monitor has no brightness control Daylit can use. Dim the picture itself instead: 100 is the full picture, 0 keeps 10% of its light. Off while the display is in HDR." } : null;
             rows.Add((m, label, day, blind, night, now, caption, haLevels, contrast, nightLights, nightLightsRow, contrast?.Text ?? "", nightLights.Text, dim, dim?.Text ?? "", soft, spec?.SoftwareDim == true));
             var card = new List<UIElement> { Field("Name", label), Level("Day", day), Level("Blind closed", blind), Level("Night", night), nightLightsRow };
-            if (contrast != null) card.Add(Contrast(contrast));
-            if (dim != null) card.Add(DimBelowBox(dim));
+            // Software brightness is a monitor's only brightness control when it has none of its own: it stays in view. The rest is under More.
+            if (soft != null) card.Add(soft);
+            var more = new List<UIElement>();
+            if (contrast != null) more.Add(Contrast(contrast));
+            if (dim != null) more.Add(DimBelowBox(dim));
             bool sharedEntry = !entryKeys.Add(MonitorMatch.Best(m.D.Friendly, matches) is int mi ? $"entry {mi}" : "new " + ConfigPatch.SuggestMatch(m.D.Friendly).ToLowerInvariant());
             string? blocked = m.D.SharedGdi ? "Color settings are off while another display has the same screen name (Duplicate mode)."
                 : m.D.Hdr ? "Color profiles and presets are off while the display is in HDR."
                 : sharedEntry ? "Another monitor with the same name uses the same entry in config.json, so color choices are saved for the first one only."
                 : null;
-            card.Add(BuildColor(m, spec, blocked).Panel);
-            if (soft != null) card.Add(soft);
+            more.Add(BuildColor(m, spec, blocked).Panel);
+            // Open from the start when one of its values is set, so a set value is never hidden.
+            bool moreSet = !string.IsNullOrEmpty(contrast?.Text) || !string.IsNullOrEmpty(dim?.Text) || spec?.ColorProfile != null || spec?.ColorProfileDark != null
+                || spec?.ColorPreset != null || spec?.ColorPresetDark != null || spec?.ColorByAppearance == true;
+            var moreStack = new StackPanel();
+            foreach (var u in more) moreStack.Children.Add(u);
+            card.Add(new Expander { Header = "More", IsExpanded = moreSet, Margin = new Thickness(0, 6, 0, 0), Content = moreStack });
             card.Add(nowRow); card.Add(caption);
             monitors.Children.Add(Card("\uE7F4  " + m.D.Friendly, card.ToArray()));
         }
         status.Text = opened != null && ConfigPatch.HasComments(opened) ? "Saving removes the comments in config.json." : "";
         status.Foreground = Palette.Secondary;
         SourceChanged();
+        loadedSignature = DraftSignature();
     }
 
     void SourceChanged() {
@@ -650,10 +712,6 @@ sealed class SettingsWindow : Window {
                      : "Right now is a preview with the blind and lights as they are now; nothing changes until you save.";
             if (ShowsNightLights) text += " Lights on: after sunset with the room lights on; empty keeps Night plus the room-lights boost.";
             if (r.haLevels) text += " Home Assistant helpers set these levels; these apply only when it cannot be reached.";
-            if (r.contrast != null) text += " Contrast is set when the monitor is detected; empty leaves it to the monitor.";
-            if (colors.TryGetValue(r.mon.Key, out var cc) && cc.Shown) text += " A color profile or preset is set when you save and at each switch between light and dark mode; one you pick yourself stays until the next switch.";
-            if (r.dim != null) text += " With Dim below minimum on, the levels above are positions on one scale that continues below the monitor's lowest level; Windows limits how dark that can go (docs/setup.md).";
-            if (r.soft != null) text += " With Software brightness on, the levels above dim the picture (100 is the full picture, 0 keeps 10% of its light); it is off while the display is in HDR.";
             r.caption.Text = text;
         }
     }
@@ -718,7 +776,7 @@ sealed class SettingsWindow : Window {
             haUrl.Text, autoSwitch.Text, sun.Text, cover.Text, lights.Text, values, roomBox.IsChecked == true) {
             Light = daylightSensor.Text, PushEditable = SourceTag == "homeAssistant",
             Push = PushRule.Saved(pushBox.IsChecked == true, pushLoaded),
-            CheckUpdatesEditable = true, CheckUpdates = checkUpdatesBox.IsChecked == true ? null : false };
+            };
         try {
             string? now = File.Exists(path) ? File.ReadAllText(path) : null;
             if (now != opened) {

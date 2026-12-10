@@ -213,24 +213,25 @@ sealed class Flyout : Window {
             i.Click += (_, _) => set(i.IsChecked);
             return i;
         }
-        m.Items.Add(Item("Settings…", app.ShowSettings));
-        var monitorItems = app.MonitorActions();   // inputs, then pictures off and on (the tray menu shows the same list)
-        if (monitorItems.Count > 0) {
-            m.Items.Add(new Separator());
-            foreach (var (text, run) in monitorItems) m.Items.Add(Item(text, run));
+        // The monitors' items (turn off, inputs: flat with one monitor, a submenu each with more), then what is turned off.
+        var mm = app.GetMonitorMenus();
+        if (mm.Flat) { foreach (var g in mm.Monitors) foreach (var (text, run) in g.Items) m.Items.Add(Item(text, run)); }
+        else {
+            foreach (var g in mm.Monitors) {
+                var sub = new MenuItem { Header = g.Name };
+                foreach (var (text, run) in g.Items) sub.Items.Add(Item(text, run));
+                m.Items.Add(sub);
+            }
         }
-        m.Items.Add(new Separator());
+        foreach (var (text, run) in mm.TurnOn) m.Items.Add(Item(text, run));
+        if (m.Items.Count > 0) m.Items.Add(new Separator());
         m.Items.Add(Item(Theme.Dark ? "Switch to light mode" : "Switch to dark mode", app.ToggleDark));
         var look = Check("Light or dark mode from daylight", Settings.AutoLook, app.SetLook);
         look.IsEnabled = app.Source != Source.Off;
         m.Items.Add(look);
-        if (Win.HasBattery) m.Items.Add(Check("Pause on battery", app.PauseOnBattery, app.SetPause));
-        m.Items.Add(Check("Open at sign-in", Win.StartsWithWindows, on => Win.StartsWithWindows = on));
         m.Items.Add(new Separator());
+        m.Items.Add(Item("Settings…", app.ShowSettings));
         m.Items.Add(Item("Keyboard shortcuts…", app.EditShortcuts));
-        if (app.Source == Source.HomeAssistant) m.Items.Add(Item("Home Assistant token…", app.AskToken));
-        m.Items.Add(Item("Open config file", app.OpenConfig));
-        m.Items.Add(Item("Reload config", app.Reload));
         m.Items.Add(Item("Check for updates…", () => _ = app.CheckForUpdates(manual: true)));
         m.Items.Add(new Separator());
         m.Items.Add(Item("Quit Daylit", app.Quit));

@@ -5,7 +5,7 @@ This page covers everything else: automatic mode, Home Assistant, permissions an
 
 ## Settings window
 
-Gear menu → **Settings…** (also in the menu you get by right-clicking the menu-bar icon on macOS, or the tray icon on Windows) sets the common things without
+Gear menu → **Settings…** (also in the menu you get by right-clicking the menu-bar icon on macOS, or the tray icon on Windows) opens a window that sets the common things without
 editing a file: what brightness follows (nothing, the sun or Home Assistant), your location (typed,
 or **Locate me** asks the system once), the day / blind closed / night levels and name of each
 connected monitor, and Home Assistant's URL, token and room entities, with a connection test.
@@ -45,14 +45,14 @@ the order the rules apply:
 4. **Room lights** only count around dusk: on, they keep the screen at least 5 above *night*. A monitor with a *Lights on* level uses that instead ([below](#lights-on-level)).
 5. **Your hand**: a level you set keeps its distance from the result until dusk.
 
-The levels themselves are per monitor (Settings → *Displays*, or Home Assistant's helpers).
+The levels themselves are per monitor (Settings → *Brightness*, or Home Assistant's helpers).
 
 ### Lights on level
 
 By default the room lights do two things for every monitor: after sunset they keep it 5 above *night*
 (`tuning.brightness.lightsBoost`), and *night* is also where weak daylight (clouds, a low sun) blends to.
 When your lit evening is far above the level you want on a dim morning, give that monitor a **Lights on**
-level (Settings → Displays, shown when a lights entity is set; or `"nightLights"` in the config, or a
+level (Settings → Brightness, shown when a lights entity is set; or `"nightLights"` in the config, or a
 Home Assistant helper). Then:
 
 - **Lights off:** the blend goes toward *night*, with no boost.
@@ -114,14 +114,14 @@ the night one); *Exact values* takes any height.
 
 ## Config file
 
-- macOS: `~/.config/daylit/config.json`, or with Settings → App → *Keep settings in iCloud Drive*
+- macOS: `~/.config/daylit/config.json`, or with Settings → General → *Keep settings in iCloud Drive*
   `~/Library/Mobile Documents/com~apple~CloudDocs/Daylit/config.json`
   ([one file for all your Macs](../README.md#settings-on-more-than-one-mac))
 - Windows: `%APPDATA%\Daylit\config.json`
 
-The panel's gear menu → **Open config file** creates one if it is missing. Every key is optional;
-[`config.example.json`](../config.example.json) shows them all. After editing, use **Reload config**
-in the same menu. On macOS Daylit also notices the change within a few seconds.
+Settings → General → **Open Config File** creates one if it is missing. Every key is optional;
+[`config.example.json`](../config.example.json) shows them all. After editing, use **Reload Config**
+in the same place. On macOS Daylit also notices the change within a few seconds.
 
 | Key | Meaning |
 |---|---|
@@ -130,7 +130,7 @@ in the same menu. On macOS Daylit also notices the change within a few seconds.
 | `monitors` | Per-monitor overrides, matched by `match` (any case-insensitive part of the monitor's name). `label`, the levels `day`, `blindDown`, `night` (0–100, defaults 70/40/20; a value outside that range is a config problem, and a Home Assistant value above 100 counts as 100), an optional `nightLights` (0–100, [Lights on level](#lights-on-level)), an optional fixed `contrast` (0–100, [details](#contrast)), optional `inputs` and `switchTo` ([input switching](#switching-the-monitors-input)), an optional `dimBelow` (0–90, [details](#dim-below-minimum)), the color keys `colorProfile`, `colorProfileDark`, `colorPreset`, `colorPresetDark` and `colorByAppearance` ([details](#color-profile-and-color-preset)), an optional `softwareDim` (`true`: [software brightness](#software-brightness) for a monitor with no brightness control) and, on macOS, `control` (`native` or `ddc`). |
 | `homeAssistant` | `url`, `tokenName` (default `daylit-home-assistant`) and the entities `autoSwitch`, `sun`, `cover`, `lights` and `light` (a daylight sensor, see [Clouds](#clouds-a-daylight-sensor)), each optional. |
 | `checkUpdates` | `false` stops the daily check for a newer version and its line in the panel (default `true`; also Settings → App, [details](#updates)). |
-| `pauseOnBattery` | Starting value of *Pause on battery* in the gear menu (default `true`); the menu remembers your choice. |
+| `pauseOnBattery` | Starting value of *Pause on battery* in Settings → General (default `true`); the app remembers your choice. |
 | `ddcTool` | macOS only: path to `m1ddc` (Apple silicon only). Only Homebrew's `m1ddc` is run: `/opt/homebrew/bin/m1ddc` or `/usr/local/bin/m1ddc`, or the place one of those links points to under the Homebrew `Cellar`. Any other value (a bare `m1ddc` too: the app started at login has a shorter `PATH` than a terminal) is ignored, with a note in the panel, in `--check-config` and in the log. |
 | `builtIn` | macOS only: `false` hides the built-in screen's slider (shown while the lid is open; manual only, automatic mode never changes it). |
 | `tv` | macOS only: the TV mode screen size, refresh rate, dimming and grace time ([TV mode](#changing-the-screen-the-dimming-and-the-grace-time)). |
@@ -157,13 +157,11 @@ into another computer right now) and which config entry matched which monitor.
    is a ready package. The blind and the lights are optional.
 2. Create a long-lived access token: your Home Assistant profile → Security.
 3. Store the token (it never goes in the config file):
-   - macOS: the app asks on first start and saves it in the keychain. Gear menu (or right-click on the menu-bar icon) → *Home Assistant
-     token…* changes it. From Terminal instead:
+   - macOS: the app asks on first start and saves it in the keychain. Settings → Home Assistant → *Token…* changes it. From Terminal instead:
      `security add-generic-password -s daylit-home-assistant -a homeassistant -w` (it prompts).
      The next time Daylit reads it, it moves the token to a keychain item only Daylit can read
      (macOS may ask once, naming `security`).
-   - Windows: the app asks on first start and saves it in Credential Manager. Right-click the tray
-     icon → *Home Assistant token…* to change it.
+   - Windows: the app asks on first start and saves it in Credential Manager. Settings → Home Assistant → *Token…* changes it.
    Settings → *Home Assistant* shows whether a token is stored ("Token: stored"), never the token.
 4. In the config, set `homeAssistant.url` and, per monitor, a `homeAssistant` block:
 
@@ -285,7 +283,7 @@ Turn the switch off and on again to capture new offsets.
 
 ## Contrast
 
-Optional and manual: the *Contrast* box under a monitor in Settings → Displays, or `"contrast": 60` in a
+Optional and manual: the *Contrast* box under a monitor in Settings → Brightness (under *More*), or `"contrast": 60` in a
 monitor's entry, sets its contrast (DDC/CI VCP code `0x12`)
 once at start, and again after a display change, a wake from sleep or a config reload. Daylit never
 changes it on its own and the panel has no contrast slider. The box is shown only for monitors driven
@@ -300,7 +298,7 @@ over DDC/CI; leaving it empty removes the key.
 
 ## Color profile and color preset
 
-Optional and per monitor, under Settings → Displays. Daylit sets them when *you* choose them; it never picks a
+Optional and per monitor, under Settings → Brightness (under *More*). Daylit sets them when *you* choose them; it never picks a
 profile for you, and "Don't change" (an empty key) leaves the monitor as it is.
 
 | Key | What it is |
@@ -373,8 +371,8 @@ It is opt-in per monitor: a monitor gets this only when its entry in the config 
   An entry without a valid value (including `null`) is a config problem.
 - `switchTo`: the value the hotkey sends this monitor to, normally the input of the *other* computer. It must be one of
   the monitor's `inputs`, otherwise it is a config problem.
-- Menu: the gear menu gets one item per input (`Switch to Mac`; with several monitors the monitor's name comes first,
-  `Left monitor: Switch to Mac`, and two monitors with the same name get `(1)` and `(2)`). On Windows the tray menu has
+- Menu: the gear menu gets one item per input (`Switch to Mac`). With one monitor the items are in the menu itself; with
+  several, each monitor has a submenu named after it (`Left monitor` → `Switch to Mac`), and two monitors with the same name get `(1)` and `(2)`. On Windows the tray menu has
   them too. A monitor that refused DDC for brightness gets none.
 - Hotkey: `⌃⌥⌘I` (macOS) / `Ctrl+Alt+I` (Windows; the same as AltGr+I on some layouts). It sends the monitor holding the
   focused window, else the first monitor with a `switchTo`, to that input. It is registered only while some monitor has
@@ -426,8 +424,8 @@ The monitor's own power button also switches off its USB hub (webcam, microphone
 the manual says the ports work only while the monitor is on or in standby. Taking the screen out of the desktop instead
 leaves the monitor with no signal, so it goes to standby, with the hub (and laptop charging over USB-C) still on.
 
-Use: gear menu → `Turn Off <monitor> (Keep USB)` and, while a screen is off, `Turn On <monitor>`; the same in Settings →
-Layouts; the hotkey `⌃⌥⌘O` (Windows `Ctrl+Alt+O`: with any screen held off it turns them all back on, otherwise it turns
+Use: gear menu → `Turn Off (Keep USB)` (in the monitor's submenu when there are several monitors) and, while a screen is off, `Turn On <monitor>`; the same in Settings →
+Screens; the hotkey `⌃⌥⌘O` (Windows `Ctrl+Alt+O`: with any screen held off it turns them all back on, otherwise it turns
 off the screen holding the focused window); and on macOS `Daylit --display list | off <screen> | on <screen>`
 (a part of the name or the UUID from `list`; Daylit must be running). Windows has the menu and the hotkey; its only command is
 `Daylit.exe --display sleep`.
@@ -487,7 +485,7 @@ off the screen holding the focused window); and on macOS `Daylit --display list 
   Win+P → *Extend*, or Settings → System → Display, brings it back. Nothing needs the monitor's power button.
 - While a screen is off Daylit does not treat it as unplugged: its brightness is not polled, and resolution changes, layouts
   and TV mode wait until it is back.
-- **Mirror vs. Turn Off (Keep USB):** in Layouts the old *Turn Off* is now called *Mirror*; it mirrors the screen into the
+- **Mirror vs. Turn Off (Keep USB):** in Settings → Screens the old *Turn Off* is now called *Mirror*; it mirrors the screen into the
   main one (public API, the monitor stays lit). *Turn Off (Keep USB)* sits next to it for the case where you want the
   monitor dark. A screen is either mirrored or off, never both.
 - Log lines start with `display off:`.
@@ -495,7 +493,7 @@ off the screen holding the focused window); and on macOS `Daylit --display list 
 ## Dim below minimum
 
 Some monitors are still too bright at night with their own brightness at 0. `"dimBelow": 60` in a monitor's
-entry (or the *Dim below minimum* box under it in Settings → Displays; empty is off) adds a software layer: the
+entry (or the *Dim below minimum* box under it in Settings → Brightness, under *More*; empty is off) adds a software layer: the
 picture is darkened further, with the monitor's own brightness held at 0, so one scale per monitor goes from
 the brightest setting down to darker than the hardware allows. Without the key nothing changes.
 
@@ -530,7 +528,7 @@ the brightest setting down to darker than the hardware allows. Without the key n
 A monitor that Daylit cannot control at all has no brightness to change: on macOS control `none` (for example
 a monitor that only answers brightness in HDR, with HDR off, and no DDC), on Windows a monitor that never
 answers DDC/CI, with HDR off. `"softwareDim": true` in its entry (or the *Software brightness* box in Settings →
-Displays, which appears only for such a monitor; unticked is off) lets Daylit dim the picture itself instead.
+Brightness, which appears only for such a monitor; unticked is off) lets Daylit dim the picture itself instead.
 Without the key nothing changes. It is not the same as `dimBelow`, which adds dimming below a monitor's
 hardware range: here there is no hardware range, and the whole scale is the picture.
 
@@ -579,8 +577,8 @@ shows; only a reading past a threshold switches it.
 - macOS: it switches the system appearance through System Events, so the first switch asks for the
   Automation permission.
 
-Both apps: turn it on in Settings → *Appearance* (or the gear menu → *Light or dark mode from
-daylight*); the gear menu also has a manual *Switch to light/dark mode*. The Appearance pane sets
+Both apps: turn it on in Settings → *Appearance* (or the gear menu → *Light or Dark Mode from
+Daylight*); the gear menu also has a manual *Switch to light/dark mode*. The Appearance pane sets
 when it switches, and with Home Assistant *Count the blind and the room lights* can be turned off to
 follow the sun only.
 
@@ -641,8 +639,7 @@ Instant updates (Save applies it at once), or set `push: false` in the config fi
   reconnects after sleep and when the network changes, and it sends a ping every minute (every 2
   minutes on battery): no answer within 10 seconds counts as a drop, and so does no reply to the login
   within 10 seconds of connecting, or no answer to the subscription within 10 seconds of logging in.
-- **A rejected token** stops it until you save a new token (gear menu / tray menu → *Home Assistant
-  token…*) or the config changes; the panel says so.
+- **A rejected token** stops it until you save a new token (Settings → Home Assistant → *Token…*) or the config changes; the panel says so.
 - **The log** shows `push: connected (N entities)`, `push: lost (<reason>), retrying in Ns` (once, then
   every 10 minutes while it keeps failing), `push: reconnecting (wake)` or `(network change)`,
   `push: token rejected (<reason>), not retrying until the token or config changes`,
@@ -662,7 +659,7 @@ To stop it, turn the switch off or set the key to `false`. Without the key, or w
 
 Daylit does not update itself; it tells you when a new version is out.
 
-**Which version you have:** Settings → App → *About* shows it ("Daylit 1.9.0", or "Daylit (local build)" for a
+**Which version you have:** Settings → General → *About* shows it ("Daylit 1.9.0", or "Daylit (local build)" for a
 build from source) with a link to that version's release notes; `Daylit --version` prints the same line. On macOS, while a
 Daylit window is open, the menu bar also has the Daylit menu with **About Daylit**.
 
@@ -678,7 +675,7 @@ Daylit window is open, the menu bar also has the Daylit menu with **About Daylit
 - **Not now** hides that version on this computer until a newer one comes out.
 - **Check for updates…** in the gear menu (on Windows also the tray menu) checks right away and says
   "You're up to date", or shows the line, even for a version put off with Not now.
-- **Turning it off.** Settings → App → *Automatically check for updates*, or `"checkUpdates": false` in the
+- **Turning it off.** Settings → General → *Automatically check for updates*, or `"checkUpdates": false` in the
   config: no automatic request and no line. Check for updates… still works.
 - **When it fails** (offline, GitHub's rate limit), nothing shows in the panel; the log gets an
   `update: check failed` line, once and then every 10 minutes while it keeps failing, and Daylit tries
@@ -722,7 +719,7 @@ the refresh rates that size offers. The slider applies when you let go.
 
 ## Display layouts and turning a display off (macOS)
 
-Settings → *Layouts* saves the arrangement of your screens under a name and puts it back later. A layout
+Settings → *Layouts* saves the arrangement of your screens under a name and puts it back later (Settings → *Screens*, next to it, turns a screen off or mirrors it). A layout
 holds, for every connected screen: which one is main, where each sits, what mirrors what, and its
 resolution, sharp text and refresh rate. Screens are told apart by their macOS display ID, so a layout
 stays right when cables move. It is kept on this Mac in `~/Library/Application Support/Daylit/layouts.json`
@@ -787,7 +784,7 @@ Two prep commands in the streaming host turn it on before a stream and off after
 ### Changing the screen, the dimming and the grace time
 
 An optional `tv` block in `config.json` (macOS only; Windows ignores it) changes what TV mode does. Every
-key is optional and the defaults are what TV mode always did. Settings → App → *TV mode* edits the same
+key is optional and the defaults are what TV mode always did. Settings → Virtual Screens & TV Mode edits the same
 values.
 
 | key | meaning | default | allowed |
@@ -809,7 +806,7 @@ streaming client or the TV can show: if `--tv on` fails with "no ... mode", pick
 
 ## Extra screens and picture in picture (macOS)
 
-Gear menu → *Screens…* opens one window with two jobs. It is built on the virtual screen code TV mode uses.
+Two pages of Settings do this. Gear menu → *Screens…* opens Settings → Screens, which shows any screen in a window; Settings → Virtual Screens & TV Mode makes the virtual screens. Both are built on the virtual screen code TV mode uses.
 
 **Virtual screens.** Pick a width and height in points (320x240 up to 7680x4320; with HiDPI the pixels are
 doubled, so up to 3840x2160 points), a refresh rate (24–240 Hz) and whether to double the pixels for sharp text, then
@@ -827,7 +824,7 @@ The command line asks the running app (starting it for `add`), like `--tv`:
 ```
 
 With no monitor plugged in (every online display is a virtual one), `add` refuses with "No monitor is plugged in. macOS may keep
-this screen until you restart, even after you remove it or quit Daylit." and exit 1 unless you pass `--force`; the Screens window
+this screen until you restart, even after you remove it or quit Daylit." and exit 1 unless you pass `--force`; Settings → Virtual Screens & TV Mode
 asks the same with *Add Anyway* / *Cancel*. With a monitor attached nothing changes. Daylit tells a real monitor from a virtual one
 by the vendor it reports (none or "unknown" means virtual, and so does a Daylit screen), so a monitor without EDID data can trigger the
 warning too; `--force` or *Add Anyway* gets past it.
@@ -836,7 +833,7 @@ warning too; `--force` or *Add Anyway* gets past it.
 screen support, the screen did not come up). Starting Daylit has its own wait; after that it waits up to 15 seconds for the
 answer. Each command carries one request id and Daylit ignores an id it has seen, so a repeated request never makes a
 second screen; if the command gave up, the screen may still exist (`--screen list`, and the log says so). While TV mode
-is on, `add` and `remove` (and the Screens window's buttons) are refused with a message: TV mode owns the arrangement, and it
+is on, `add` and `remove` (and the buttons in Settings → Virtual Screens & TV Mode) are refused with a message: TV mode owns the arrangement, and it
 does not mirror the extra screens.
 
 The command line reads Daylit's answer from a file, not from the notification (any program can post one): Daylit writes
@@ -859,7 +856,7 @@ so keep one around only while you need it. Virtual screens never get a brightnes
 other windows. It uses ScreenCaptureKit, so macOS needs the **Screen Recording** permission: Daylit explains this and
 asks only when you open the first window. After you allow it in System Settings → Privacy & Security → Screen
 Recording, open the window again (macOS may ask you to quit and reopen Daylit first). Every Daylit window (each preview and the
-Screens window) is left out of the picture, so a window on the screen it shows does not repeat itself. Frames are never saved or sent anywhere.
+Settings window) is left out of the picture, so a window on the screen it shows does not repeat itself. Frames are never saved or sent anywhere.
 
 Nothing runs while there is no virtual screen and no window: no timers, no capture. Closing a window stops its
 capture; removing a screen closes the windows showing it.
@@ -871,7 +868,7 @@ capture; removing a screen closes the windows showing it.
 | Accessibility | first start | the keyboard's brightness keys |
 | Local Network | first contact with Home Assistant | reaching Home Assistant on your network |
 | Automation (System Events) | first light/dark switch | light/dark mode |
-| Screen Recording | opening a screen in a window (Screens…) | the live picture in the window; nothing else records |
+| Screen Recording | opening a screen in a window (Settings → Screens) | the live picture in the window; nothing else records |
 
 All of them are in System Settings → Privacy & Security. Without Local Network access Daylit cannot
 reach Home Assistant; it holds the current levels for a minute, then uses the sun if a location is

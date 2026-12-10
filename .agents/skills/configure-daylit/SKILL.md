@@ -34,9 +34,9 @@ The full guide is [AGENTS.md](../../../AGENTS.md) → *Set up Daylit for a user*
 5. **Validate** until `ok` is true, and explain any `notes`:
    - Windows: `& "$env:LOCALAPPDATA\Programs\Daylit\Daylit.exe" --check-config | Out-String`
    - macOS: `~/Applications/Daylit.app/Contents/MacOS/Daylit --check-config`
-6. **Reload**: tell the user to use the gear menu → *Reload config*, or start the app.
+6. **Reload**: tell the user to use Settings → General → *Reload Config*, or start the app.
 
 Never ask for, type, read or store the Home Assistant token. Both apps prompt the user for it on
-first start (gear menu → *Home Assistant token…* to change it); on macOS the user may instead run
+first start (Settings → Home Assistant → *Token…* to change it); on macOS the user may instead run
 `security add-generic-password -s daylit-home-assistant -a homeassistant -w` (it prompts).
 `--check-config` reports only whether one is stored.
