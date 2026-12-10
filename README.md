@@ -162,7 +162,9 @@ and when night starts, and shows each step with the numbers right now
 - **Turn a monitor's picture off and keep its USB on**: the monitor's power button also kills its USB hub (webcam, Ethernet).
   *Turn Off (Keep USB)* in the gear menu, `⌃⌥⌘O` / `Ctrl+Alt+O` and on macOS `Daylit --display off <screen>` take the screen out
   of the desktop instead, so it goes to standby with USB on. Macs use a private call, Windows detaches the display; the last
-  active screen is never turned off, the main screen can be (another screen becomes the main one first and gets it back
+  active screen is never turned off (a closed laptop lid leaves the Mac asleep and offline with no screen), so asking for it
+  puts the screens to sleep instead, which keeps the computer awake, the same as *Sleep Screens* in the gear menu,
+  `⌃⌥⌘S` / `Ctrl+Alt+S` and `Daylit --display sleep` (a mouse move or key wakes them); the main screen can be (another screen becomes the main one first and gets it back
   when the screen returns), and everything comes back when Daylit quits
   ([details](docs/setup.md#turning-a-monitors-picture-off-and-keeping-its-usb-on)).
 - **Dim below the monitor's lowest level**, optional: a per-monitor `dimBelow` (Settings → Displays, or `"dimBelow": 60` in the

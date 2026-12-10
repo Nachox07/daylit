@@ -98,6 +98,12 @@ public enum RestoreStep: Equatable, Sendable {
     case unclear(String)
 }
 
+public enum TurnOffPlan: Equatable, Sendable {
+    case turnOff
+    case sleepScreens
+    case refused(String)
+}
+
 public enum DisplayOffFlow {
     /// While every display sleeps macOS reports no screen as active and refuses to change any display (the final step of a
     /// configuration fails), so nothing may be turned off or on, "active" says nothing, and no record may be cleared.
@@ -123,6 +129,16 @@ public enum DisplayOffFlow {
         if let why = DisplayOff.problem(target: uuid, builtIn: t.builtIn, active: s.filter(\.shows).map(\.uuid), off: off)?.text { return why }
         if t.main && newMain(replacing: uuid, in: s) == nil { return "No other screen can take over as the main one (the others are mirrored), so this screen cannot be turned off." }
         return nil
+    }
+
+    /// What asking to turn `uuid` off comes to on this reading: turn it off, put the screens to sleep instead (it is only
+    /// refused because it is the last screen that shows a picture, a closed lid counted), or refuse with the reason.
+    /// Sleeping is never offered while the displays already sleep, for a mirrored screen or one that is not there.
+    public static func plan(_ uuid: String, in s: [ScreenState], off: [String]) -> TurnOffPlan {
+        guard let why = check(uuid, in: s, off: off) else { return .turnOff }
+        guard !allAsleep(s), let t = s.first(where: { $0.uuid == uuid }), !t.asleep, !t.inMirrorSet,
+              DisplayOff.action(target: uuid, builtIn: t.builtIn, active: s.filter(\.shows).map(\.uuid), off: off) == .sleepScreens else { return .refused(why) }
+        return .sleepScreens
     }
 
     /// The active screen that takes over when the main screen `uuid` is turned off (see DisplayOff.newMain). Screens in a

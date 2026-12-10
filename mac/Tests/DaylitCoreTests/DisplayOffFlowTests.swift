@@ -386,4 +386,39 @@ final class DisplayOffFlowTests: XCTestCase {
         var panel = shutPanel; panel.lidShut = false
         XCTAssertEqual(DisplayOffFlow.newMain(replacing: "A", in: [main, panel])?.uuid, "L")
     }
+
+    // MARK: turn-off that becomes a sleep
+
+    func testTheOnlyScreenLeftSleepsInsteadOfBeingTurnedOff() {
+        XCTAssertEqual(DisplayOffFlow.plan("B", in: [dell], off: []), .sleepScreens)
+    }
+
+    func testTheOnlyScreenBehindAClosedLidSleepsInsteadOfBeingTurnedOff() {
+        let panel = ScreenState(id: 9, uuid: "L", name: "Built-in", builtIn: true, main: true, lidShut: true)
+        XCTAssertEqual(DisplayOffFlow.plan("B", in: [panel, dell], off: []), .sleepScreens)
+    }
+
+    func testAScreenThatMayBeTurnedOffStillIs() {
+        XCTAssertEqual(DisplayOffFlow.plan("B", in: [main, dell], off: []), .turnOff)
+    }
+
+    func testOtherRefusalsAreNotTurnedIntoASleep() {
+        var panel = main; panel.builtIn = true
+        XCTAssertEqual(DisplayOffFlow.plan("A", in: [panel, dell], off: []), .refused(DisplayOffProblem.builtIn.text))
+        var mirrored = dell; mirrored.inMirrorSet = true
+        guard case .refused = DisplayOffFlow.plan("B", in: [mirrored], off: []) else { return XCTFail("a mirror set is refused") }
+        XCTAssertEqual(DisplayOffFlow.plan("B", in: [dell], off: ["B"]), .refused(DisplayOffProblem.alreadyOff.text))
+        XCTAssertEqual(DisplayOffFlow.plan("Z", in: [dell], off: []), .refused(DisplayOffProblem.unknown.text))
+    }
+
+    func testNothingSleepsWhileTheDisplaysAlreadySleep() {
+        var asleep = dell; asleep.asleep = true; asleep.active = false
+        XCTAssertEqual(DisplayOffFlow.plan("B", in: [asleep], off: []), .refused(DisplayOffFlow.asleepText))
+    }
+
+    func testTheActionNamesTheSameDecisionAsTheProblem() {
+        XCTAssertEqual(DisplayOff.action(target: "a", builtIn: false, active: ["a"], off: ["b"]), .sleepScreens)
+        XCTAssertEqual(DisplayOff.action(target: "b", builtIn: false, active: ["a", "b"], off: []), .turnOff)
+        XCTAssertEqual(DisplayOff.action(target: "a", builtIn: true, active: ["a"], off: []), .refused(.builtIn))
+    }
 }

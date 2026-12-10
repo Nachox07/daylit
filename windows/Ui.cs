@@ -644,15 +644,16 @@ sealed class HotkeyWindow : WF.NativeWindow, IDisposable {
     [DllImport("user32")] static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
     [DllImport("user32")] static extern bool UnregisterHotKey(IntPtr h, int id);
     readonly Action<bool, bool> on;
-    readonly Action onTheme, onInput, onPicture;
+    readonly Action onTheme, onInput, onPicture, onSleep;
     readonly Action<bool> onVolume;
 
-    public HotkeyWindow(Action<bool, bool> on, Action onTheme, Action onInput, Action<bool> onVolume, Action onPicture) {
+    public HotkeyWindow(Action<bool, bool> on, Action onTheme, Action onInput, Action<bool> onVolume, Action onPicture, Action onSleep) {
         this.on = on;
         this.onTheme = onTheme;
         this.onInput = onInput;
         this.onVolume = onVolume;
         this.onPicture = onPicture;
+        this.onSleep = onSleep;
         CreateHandle(new WF.CreateParams { Parent = new IntPtr(-3) });   // HWND_MESSAGE
         // The keyboard's own brightness keys (HID consumer control, page 0x0C usage 0x01), even while another app
         // has the focus. Windows' own handler leaves external monitors alone, so the two don't fight.
@@ -732,11 +733,11 @@ sealed class HotkeyWindow : WF.NativeWindow, IDisposable {
         return RegisterHotKey(Handle, id, (uint)s.Mods | (repeat ? 0u : 0x4000u /* MOD_NOREPEAT */), (uint)s.Vk);
     }
     public void UnregisterFixed(int id) => UnregisterHotKey(Handle, id);
-    public void Unregister() { for (int i = 1; i <= 9; i++) UnregisterHotKey(Handle, i); }
+    public void Unregister() { for (int i = 1; i <= 10; i++) UnregisterHotKey(Handle, i); }
     protected override void WndProc(ref WF.Message m) {
         if (m.Msg == 0x0312 /* WM_HOTKEY */) {
             int id = (int)m.WParam;
-            if (id == 5) onTheme(); else if (id == 6) onInput(); else if (id is 7 or 8) onVolume(id == 7); else if (id == 9) onPicture();
+            if (id == 5) onTheme(); else if (id == 6) onInput(); else if (id is 7 or 8) onVolume(id == 7); else if (id == 9) onPicture(); else if (id == 10) onSleep();
             else on(id is 1 or 3, id >= 3);
         }
         else if (m.Msg == 0x00FF /* WM_INPUT */) RawInput(m.LParam);
@@ -760,6 +761,8 @@ readonly record struct Shortcut(int Mods, int Vk) {
     public static readonly Shortcut VolumeUpKey = new(Ctrl | Alt, 0x27), VolumeDownKey = new(Ctrl | Alt, 0x25);   // →, ←
     /// Turns the picture of the monitor with the active window off (USB kept on), or every one Daylit turned off back on. Fixed.
     public static readonly Shortcut PictureKey = new(Ctrl | Alt, 0x4F);   // O
+    /// Puts every screen to sleep (the PC stays awake; a mouse move or key wakes them). Fixed, always registered.
+    public static readonly Shortcut SleepKey = new(Ctrl | Alt, 0x53);   // S
 
     public string ModsText {
         get {
@@ -839,17 +842,19 @@ static class ShortcutDialog {
                 Children = {
                     new TextBlock { Text = "Click a box and press the new combination.", TextWrapping = TextWrapping.Wrap },
                     new TextBlock { Text = "Brighter and Dimmer change the screen with the active window; hold Shift as well for steps of 1. The third one switches light and dark mode.", TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.75, Margin = new Thickness(0, 4, 0, 8) },
-                    Row("Brighter", upBox), Row("Dimmer", downBox), Row("Light / dark mode", themeBox), error, buttons,
+                    Row("Brighter", upBox), Row("Dimmer", downBox), Row("Light / dark mode", themeBox),
+                    new TextBlock { Text = $"Fixed shortcuts (they cannot be changed): {Shortcut.PictureKey} turns the screen with the active window off, or brings screens back; {Shortcut.SleepKey} puts every screen to sleep (move the mouse or press a key to wake them).", TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.75, Margin = new Thickness(0, 8, 0, 0) },
+                    error, buttons,
                 },
             },
         };
         reset.Click += (_, _) => { newUp = Shortcut.DefaultUp; newDown = Shortcut.DefaultDown; newTheme = Shortcut.DefaultTheme; upBox.Text = newUp.ToString(); downBox.Text = newDown.ToString(); themeBox.Text = newTheme.ToString(); Fail(null); };
         save.Click += (_, _) => {
             var clash = ShortcutRule.Clash([(newUp.Mods, newUp.Vk), (newDown.Mods, newDown.Vk), (newTheme.Mods, newTheme.Vk), (Shortcut.InputKey.Mods, Shortcut.InputKey.Vk),
-                                            (Shortcut.VolumeUpKey.Mods, Shortcut.VolumeUpKey.Vk), (Shortcut.VolumeDownKey.Mods, Shortcut.VolumeDownKey.Vk), (Shortcut.PictureKey.Mods, Shortcut.PictureKey.Vk)]);
+                                            (Shortcut.VolumeUpKey.Mods, Shortcut.VolumeUpKey.Vk), (Shortcut.VolumeDownKey.Mods, Shortcut.VolumeDownKey.Vk), (Shortcut.PictureKey.Mods, Shortcut.PictureKey.Vk), (Shortcut.SleepKey.Mods, Shortcut.SleepKey.Vk)]);
             if (clash is { } c) {
                 string[] names = ["Brighter", "Dimmer", "Light / dark mode", $"Switch input ({Shortcut.InputKey}, fixed)",
-                                  $"Volume up ({Shortcut.VolumeUpKey}, fixed)", $"Volume down ({Shortcut.VolumeDownKey}, fixed)", $"Picture off / on ({Shortcut.PictureKey}, fixed)"];
+                                  $"Volume up ({Shortcut.VolumeUpKey}, fixed)", $"Volume down ({Shortcut.VolumeDownKey}, fixed)", $"Picture off / on ({Shortcut.PictureKey}, fixed)", $"Sleep screens ({Shortcut.SleepKey}, fixed)"];
                 Fail($"{names[c.Item1]} and {names[c.Item2]} need different combinations.");
                 return;
             }

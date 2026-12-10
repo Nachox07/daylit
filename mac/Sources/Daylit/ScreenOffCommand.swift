@@ -1,4 +1,4 @@
-// `Daylit --display list | off <screen> | on <screen>` (macOS only): the app side answers, the command line side asks.
+// `Daylit --display list | off <screen> | on <screen> | sleep` (macOS only): the app side answers, the command line side asks.
 // The work is always done by the running app, never by the command line process: a screen turned off needs a Daylit
 // that stays alive to turn it back on when it quits. Same messages and answer files as `--tv` and `--screen`.
 // The words and the request are in DaylitCore/DisplayOffCommand.swift; the turning off itself in ScreenOff.swift.
@@ -8,7 +8,9 @@ import DaylitCore
 extension Daylit {
     /// The turn-off shortcut is registered while a screen is off (it brings it back) or some screen may be turned off.
     func syncPowerHotkey() {
-        HotKeys.shared.want(9, !ScreenOff.shared.list.isEmpty || mons.contains { ScreenOff.shared.problem($0.uuid) == nil })
+        // The last screen that shows a picture is slept instead of turned off, so the shortcut still has something to do there.
+        HotKeys.shared.want(9, !ScreenOff.shared.list.isEmpty || mons.contains { ScreenOff.shared.problem($0.uuid) == nil || ScreenOff.shared.sleepsInstead($0.uuid) })
+        HotKeys.shared.want(10, true)   // putting the displays to sleep is always possible
     }
 }
 
@@ -47,7 +49,7 @@ extension ScreenOff {
         case .list:
             var lines = seen().map { s -> String in
                 let state = s.active ? "on" : "mirrored or inactive"
-                let can = s.active ? (problem(s.uuid) ?? "can be turned off") : "-"
+                let can = s.active ? (problem(s.uuid) == nil ? "can be turned off" : sleepsInstead(s.uuid) ? "the last screen: turning it off puts the screens to sleep instead" : problem(s.uuid) ?? "") : "-"
                 return "\(s.name)\t\(s.uuid)\t\(state)\t\(can)"
             }
             lines += list.entries.map { "\($0.name)\t\($0.key)\toff (picture off, USB kept)\tcan be turned on" }
@@ -57,9 +59,14 @@ extension ScreenOff {
             case .failure(let why): return done(false, why.text)
             case .success(let u):
                 let name = seen().first { $0.uuid == u }?.name ?? u
-                if let why = turnOff(u) { return done(false, why) }
+                let r = turnOffOrSleep(u)
+                if let why = r.error { return done(false, why) }
+                if let note = r.note { return done(true, note) }
                 return done(true, "turned off: \(name). Its USB stays on. Daylit turns it back on when it quits, or: Daylit --display on \"\(name)\"")
             }
+        case .sleep:
+            if let why = DisplaySleep.now() { return done(false, why) }
+            return done(true, "the screens were put to sleep; move the mouse to wake them")
         case .on(let m):
             switch pick(m, list.entries.map { ($0.name, $0.key) }) {
             case .failure(let why): return done(false, list.isEmpty ? "Daylit has not turned any screen off." : why.text)
@@ -79,6 +86,12 @@ enum DisplayOffClient {
         switch DisplayOffCommand.parse(args) {
         case .success(let a): action = a
         case .failure(let e): TVClient.fail(e.message); return 2
+        }
+        // Putting the displays to sleep changes nothing Daylit has to undo, so it needs no running app.
+        if case .sleep = action {
+            if let why = DisplaySleep.now() { TVClient.fail(why); return 1 }
+            print("the screens were put to sleep; move the mouse to wake them")
+            return 0
         }
         // Never started from here: a screen turned off needs a Daylit that stays running to turn it back on.
         guard TVClient.isUp() else {

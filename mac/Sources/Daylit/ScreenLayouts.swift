@@ -38,7 +38,7 @@ import DaylitCore
     private var rollingBack = false
     private var names: [String: String] = [:]   // UUID → name, kept because a mirrored display is no NSScreen
     /// Snapshots: made-up displays, and nothing is ever applied.
-    private let preview: Bool
+    let preview: Bool
 
     init(preview screens: [Screen]? = nil, layouts: [DisplayLayout] = [], waiting: String? = nil) {
         self.preview = screens != nil
@@ -274,7 +274,8 @@ import DaylitCore
 
     /// Turns the picture off with the USB kept on (ScreenOff.swift). The pane shows why it was refused.
     func turnOffPicture(_ uuid: String) {
-        message = ScreenOff.shared.turnOff(uuid)
+        let r = ScreenOff.shared.turnOffOrSleep(uuid)
+        message = r.error ?? r.note
         refresh()
     }
 
@@ -442,9 +443,11 @@ struct LayoutsPane: View {
                             Button("Mirror") { c.turnOff(s.id) }
                                 .disabled(s.turnOffProblem != nil || !c.canAct)
                                 .help(s.turnOffProblem?.text ?? "Mirror this screen into the main one. The monitor stays on and keeps its picture.")
-                            Button("Turn Off (Keep USB)") { c.turnOffPicture(s.id) }
-                                .disabled(s.turnOffProblem == .onlyScreen || s.mirrors || !c.canAct)
-                                .help("Take this screen out of the desktop so the monitor goes to standby with its USB hub still on")
+                            // The last screen that shows a picture is slept instead of turned off (not read in previews: no real screens).
+                            let sleeps = !c.preview && ScreenOff.shared.sleepsInstead(s.id)
+                            Button(sleeps ? "Sleep Screens" : "Turn Off (Keep USB)") { c.turnOffPicture(s.id) }
+                                .disabled((s.turnOffProblem == .onlyScreen && !sleeps) || s.mirrors || !c.canAct)
+                                .help(sleeps ? DisplayOff.sleepHelp : "Take this screen out of the desktop so the monitor goes to standby with its USB hub still on")
                         }
                     }
                 }

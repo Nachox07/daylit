@@ -261,7 +261,7 @@ The Settings window's *Home Assistant* pane has the field and shows what the sen
 - Both: gear menu → *Keyboard shortcuts…* to change them.
 - Fixed shortcuts (not in that window, registered only while they can do something): `⌃⌥⌘I` / `Ctrl+Alt+I` switch input,
   `⌃⌥⌘→` / `⌃⌥⌘←` (Windows `Ctrl+Alt+Right/Left`) monitor volume up and down, `⌃⌥⌘O` / `Ctrl+Alt+O` turn a screen's
-  picture off or back on. Details under [volume](#monitor-volume) and [turning a screen off](#turning-a-monitors-picture-off-and-keeping-its-usb-on).
+  picture off or back on, `⌃⌥⌘S` / `Ctrl+Alt+S` put every screen to sleep (always on). The shortcuts window lists the fixed ones. Details under [volume](#monitor-volume) and [turning a screen off](#turning-a-monitors-picture-off-and-keeping-its-usb-on).
 
 ## Sync monitors
 
@@ -429,10 +429,23 @@ leaves the monitor with no signal, so it goes to standby, with the hub (and lapt
 Use: gear menu → `Turn Off <monitor> (Keep USB)` and, while a screen is off, `Turn On <monitor>`; the same in Settings →
 Layouts; the hotkey `⌃⌥⌘O` (Windows `Ctrl+Alt+O`: with any screen held off it turns them all back on, otherwise it turns
 off the screen holding the focused window); and on macOS `Daylit --display list | off <screen> | on <screen>`
-(a part of the name or the UUID from `list`; Daylit must be running). Windows has the menu and the hotkey, no command.
+(a part of the name or the UUID from `list`; Daylit must be running). Windows has the menu and the hotkey; its only command is
+`Daylit.exe --display sleep`.
 
-- **Refused** for the built-in screen, a screen already off, a screen mirrored, and always for the **last active screen**, so a
-  picture is left somewhere. The **main screen** can be turned off: Daylit first makes another active screen the main one
+- **Sleep Screens** (gear menu, `⌃⌥⌘S` / `Ctrl+Alt+S`, `Daylit --display sleep` on both) puts every screen to sleep, the way the
+  computer does when idle. The computer stays awake, so Ethernet and the USB hubs behind a monitor keep working; a mouse move or a
+  key wakes the screens. Measured on a MacBook with the lid closed and one external monitor: the monitor went to standby, the Mac
+  stayed awake for 90 s and a mouse move woke it. macOS runs `/usr/bin/pmset displaysleepnow` (documented; no public IOKit call asks
+  for display sleep); Windows sends `WM_SYSCOMMAND` / `SC_MONITORPOWER` (2) to all top-level windows with a timeout. It
+  needs no running Daylit and changes nothing Daylit has to undo.
+- **Turn Off on the last screen sleeps instead.** The last active screen is never taken out of the desktop: with the lid closed and no
+  screen left the Mac sleeps within seconds and drops Ethernet. So when Turn Off (gear menu, `⌃⌥⌘O`, `--display off`, Layouts pane)
+  is asked for a screen that is refused **only** because it is the last one showing a picture (a closed lid's built-in panel does not
+  count), Daylit puts the screens to sleep instead and says "That's the only screen left, so Daylit put the screens to sleep
+  instead; move the mouse to wake them." In the menu that screen's item reads `Sleep <monitor>` instead of being hidden. The
+  decision is `DisplayOff.action` (shared `display-off.json` cases); every other refusal below stays.
+- **Refused** for the built-in screen, a screen already off and a screen mirrored. The **last active screen** is slept instead
+  (above), so a picture is left somewhere. The **main screen** can be turned off: Daylit first makes another active screen the main one
   (the largest by area, ties by the smaller UUID, so the same screens always give the same answer; virtual screens and screens
   in a mirror set are never picked), moving every screen by the same amount so the arrangement keeps its shape, and then
   turns the screen off. If that second step fails the main role is given back. The record names the screen that took over and

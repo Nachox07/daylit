@@ -212,6 +212,11 @@ public class ParityTests {
                 return DisplayOff.Problem(Str(i["target"]), Bool(i["builtIn"]), Strings(i["active"]), Strings(i["off"])) switch {
                     null => null, DisplayOffProblem.Unknown => "unknown", DisplayOffProblem.AlreadyOff => "alreadyOff",
                     DisplayOffProblem.BuiltIn => "builtIn", _ => "onlyScreen" };
+            case "action":
+                return DisplayOff.Action(Str(i["target"]), Bool(i["builtIn"]), Strings(i["active"]), Strings(i["off"])) switch {
+                    TurnOffAction.TurnOff => "turnOff", TurnOffAction.SleepScreens => "sleepScreens",
+                    _ => DisplayOff.Problem(Str(i["target"]), Bool(i["builtIn"]), Strings(i["active"]), Strings(i["off"])) switch {
+                        DisplayOffProblem.Unknown => "unknown", DisplayOffProblem.AlreadyOff => "alreadyOff", DisplayOffProblem.BuiltIn => "builtIn", _ => "onlyScreen" } };
             case "newMain":
                 return DisplayOff.NewMain((i["others"]?.AsArray() ?? new JsonArray()).OfType<JsonObject>().Select(o => new DisplayOffCandidate(Str(o["key"]), Int(o["width"]), Int(o["height"]))).ToList());
             case "mustRestoreNow": return DisplayOff.MustRestoreNow(Int(i["active"]), Int(i["off"]));

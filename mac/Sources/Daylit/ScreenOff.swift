@@ -65,6 +65,28 @@ extension SkyLight {
     }
 }
 
+/// Puts every display to sleep, the way macOS does when the Mac is idle (documented: `pmset displaysleepnow`). The Mac itself stays
+/// awake, so Ethernet and the USB hubs behind a monitor keep working; a mouse move or key wakes the displays. Measured with the lid
+/// closed and one external monitor: the monitor went to standby, the Mac stayed awake for 90 s and a mouse move woke it. This is what
+/// replaces "turn off" for the last screen that shows a picture, which Daylit must never take out of the desktop (macOS would sleep
+/// the Mac within seconds). pmset is used rather than an IOKit call because no public IOKit call asks for display sleep.
+enum DisplaySleep {
+    /// Nil when the displays were told to sleep, else why not. Waits at most 3 s for pmset.
+    static func now() -> String? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        p.arguments = ["displaysleepnow"]
+        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { Log.write("display sleep: could not run pmset: \(error.localizedDescription)"); return "Daylit could not put the screens to sleep (pmset did not start)." }
+        let deadline = Date().addingTimeInterval(3)
+        while p.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        if p.isRunning { p.terminate(); Log.write("display sleep: pmset did not finish in 3 s"); return "Daylit could not put the screens to sleep (pmset did not answer)." }
+        guard p.terminationStatus == 0 else { Log.write("display sleep: pmset exited with \(p.terminationStatus)"); return "Daylit could not put the screens to sleep (pmset failed)." }
+        Log.write("display sleep: asked the displays to sleep (pmset displaysleepnow)")
+        return nil
+    }
+}
+
 @MainActor final class ScreenOff: ObservableObject {
     static let shared = ScreenOff()
 
@@ -206,6 +228,24 @@ extension SkyLight {
         }
     }
 
+    /// Asking to turn this screen off would put the screens to sleep instead: it is refused only because it is the last screen
+    /// that shows a picture (DisplayOffFlow.plan). Nothing else (TV mode, a layout trial) is considered: sleeping changes no layout.
+    func sleepsInstead(_ uuid: String) -> Bool {
+        if case .sleepScreens = DisplayOffFlow.plan(uuid, in: seen(), off: list.keys) { return true }
+        return false
+    }
+
+    /// What every "turn this screen off" control does: turns the picture off, or, for the last screen that shows a picture, puts
+    /// the screens to sleep. `error` is why nothing happened; `note` is the one line to show when it slept instead.
+    func turnOffOrSleep(_ uuid: String) -> (error: String?, note: String?) {
+        if sleepsInstead(uuid) {
+            if let why = DisplaySleep.now() { return (why, nil) }
+            Log.write("display off: the only screen left was not turned off; the screens were put to sleep instead")
+            return (nil, DisplayOff.sleptInsteadText)
+        }
+        return (turnOff(uuid), nil)
+    }
+
     /// Every display is asleep right now (macOS then lists none as active and refuses every change).
     func asleep() -> Bool { DisplayOffFlow.allAsleep(seen()) }
 
@@ -286,8 +326,13 @@ extension SkyLight {
     func hotkey() {
         if !list.isEmpty { restoreAll("hotkey"); return }
         let focused = Focus.screenID().flatMap { f in seen().first { $0.id == f } }
-        guard let t = focused, turnOff(t.uuid) == nil else { NSSound.beep(); return }
+        // Behind a closed lid the focus may not be readable: when exactly one screen shows a picture, that is the one.
+        let shown = seen().filter(\.shows)
+        guard let t = focused ?? (shown.count == 1 ? shown[0] : nil), turnOffOrSleep(t.uuid).error == nil else { NSSound.beep(); return }
     }
+
+    /// The sleep hotkey: every display goes to sleep.
+    func sleepHotkey() { if DisplaySleep.now() != nil { NSSound.beep() } }
 
     /// Everything Daylit turned off comes back. At quit and when no screen is left. A screen that will not come back stays
     /// in the file for the next launch.

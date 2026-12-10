@@ -13,6 +13,11 @@ namespace Daylit;
 
 enum DisplayOffProblem { Unknown, AlreadyOff, BuiltIn, OnlyScreen }
 
+/// What a request to turn a screen's picture off comes to. The last screen that shows a picture is never turned off, but
+/// putting the displays to sleep is safe there: the PC stays awake and any mouse or key wakes them. So that one refusal
+/// becomes a sleep; every other refusal stays.
+enum TurnOffAction { TurnOff, SleepScreens, Refused }
+
 /// One active screen that could become the main one, with its size in pixels.
 sealed record DisplayOffCandidate(string Key, long Width, long Height);
 
@@ -66,6 +71,15 @@ static class DisplayOff {
         if (builtIn) return DisplayOffProblem.BuiltIn;
         return active.Count >= 2 ? null : DisplayOffProblem.OnlyScreen;
     }
+
+    /// Said once when a turn-off became a sleep, and the help text of every "sleep the screens" control.
+    public const string SleptInsteadText = "That's the only screen left, so Daylit put the screens to sleep instead; move the mouse to wake them.";
+    public const string SleepHelp = "Puts every screen to sleep, the way the computer does when idle. It stays awake, so network and USB keep working. Move the mouse or press a key to wake the screens.";
+
+    /// What a turn-off of `target` comes to: the same rules as Problem, except that OnlyScreen (the last active screen)
+    /// means "sleep the screens instead". Every other refusal stays (ask Problem for which one).
+    public static TurnOffAction Action(string target, bool builtIn, IReadOnlyCollection<string> active, IReadOnlyCollection<string> off) =>
+        Problem(target, builtIn, active, off) switch { null => TurnOffAction.TurnOff, DisplayOffProblem.OnlyScreen => TurnOffAction.SleepScreens, _ => TurnOffAction.Refused };
 
     /// Which screen becomes the main one when the main screen is turned off: the largest by area, and on a tie the one whose
     /// key sorts first (ordinal), so the same screens always give the same answer. `others` are the active screens except the

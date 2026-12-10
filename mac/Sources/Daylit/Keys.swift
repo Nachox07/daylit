@@ -115,7 +115,7 @@ final class Keys {
     static let inputCombo = Combo(key: UInt32(kVK_ANSI_I), mods: mods, char: "I")
 
     /// More fixed shortcuts, each registered only while it can do something (same reason as the input one): monitor
-    /// volume up and down, and turning a monitor's picture off or back on.
+    /// volume up and down, turning a monitor's picture off or back on, and putting every screen to sleep.
     struct Fixed {
         let id: UInt32
         let combo: Combo
@@ -127,6 +127,7 @@ final class Keys {
         Fixed(id: 7, combo: Combo(key: UInt32(kVK_RightArrow), mods: mods, char: "→"), what: "volume up"),
         Fixed(id: 8, combo: Combo(key: UInt32(kVK_LeftArrow), mods: mods, char: "←"), what: "volume down"),
         Fixed(id: 9, combo: Combo(key: UInt32(kVK_ANSI_O), mods: mods, char: "O"), what: "turn a screen off or on"),
+        Fixed(id: 10, combo: Combo(key: UInt32(kVK_ANSI_S), mods: mods, char: "S"), what: "put the screens to sleep"),
     ]
     var fixedAction: ((UInt32) -> Void)?
 
@@ -219,7 +220,7 @@ final class Keys {
         registerFixed()
     }
 
-    /// The fixed shortcuts (ids 7 to 9): registered while wanted, otherwise released. Nothing before `start` installs the handler.
+    /// The fixed shortcuts (ids 7 to 10): registered while wanted, otherwise released. Nothing before `start` installs the handler.
     func registerFixed(log: Bool = true) {
         guard handler != nil, !editing else { return }
         for i in fixed.indices {

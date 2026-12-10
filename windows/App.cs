@@ -136,7 +136,7 @@ sealed partial class Controller {
         tray = new WF.NotifyIcon { Icon = Theme.SunIcon(), Text = "Daylit", Visible = true, ContextMenuStrip = menu };
         tray.MouseClick += (_, e) => { if (e.Button == WF.MouseButtons.Left) TogglePanel(); };
 
-        keys = new HotkeyWindow(Hotkey, ToggleDark, InputHotkey, VolumeHotkey, PictureHotkey);
+        keys = new HotkeyWindow(Hotkey, ToggleDark, InputHotkey, VolumeHotkey, PictureHotkey, SleepHotkey);
         RegisterShortcuts();
 
         timer.Tick += (_, _) => _ = Tick("timer");
@@ -432,18 +432,31 @@ sealed partial class Controller {
     List<Display> lastFound = [];
     bool pictureBusy;
 
-    /// "Turn off picture (keep USB)" for each external monitor that may be turned off (DisplayOff.Problem), with its
-    /// name first when there are several, and "Turn on <name>" for each screen on Daylit's list that does not show.
+    /// "Turn off picture (keep USB)" for each external monitor that may be turned off (DisplayOff.Action), with its name first
+    /// when there are several; "Sleep <name>" for the one that is the last screen showing a picture (turning it off puts the
+    /// screens to sleep instead); "Sleep screens" once when no such item is shown; and "Turn on <name>" for each screen on
+    /// Daylit's list that does not show.
     public List<(string Text, Action Run)> PictureActions() {
         var off = ScreenOff.Off;
         var offKeys = off.Select(e => e.Key).ToList();
         var active = ScreenOff.Active(lastFound);
-        var can = Mons.Where(m => DisplayOff.Problem(m.Key, m.D.Internal, active, offKeys) == null).ToList();
+        TurnOffAction Act(Mon m) => DisplayOff.Action(m.Key, m.D.Internal, active, offKeys);
+        var can = Mons.Where(m => Act(m) == TurnOffAction.TurnOff).ToList();
+        var sleeps = Mons.Where(m => Act(m) == TurnOffAction.SleepScreens).ToList();
         var labels = InputRule.MenuLabels(can.Select(m => m.Label).ToList());
         var list = can.Select((m, n) => ((Mons.Count > 1 ? $"{labels[n]}: " : "") + "Turn off picture (keep USB)", (Action)(() => TurnOffPicture(m.Key, m.Label)))).ToList();
+        list.AddRange(sleeps.Select(m => ($"Sleep {m.Label}", (Action)SleepScreens)));
+        if (sleeps.Count == 0) list.Add(("Sleep screens", SleepScreens));
         list.AddRange(off.Select(e => ($"Turn on {e.Name}", (Action)(() => TurnOnPicture(e.Key)))));
         return list;
     }
+
+    /// Puts every screen to sleep (Win.SleepDisplays); Windows wakes them on a mouse move or key.
+    public void SleepScreens() { if (Win.SleepDisplays() is { } why) Notice(why); }
+    void SleepHotkey() => SleepScreens();
+
+    /// One short line for the user where a menu click or a key has no other place to say it.
+    void Notice(string text) { try { tray?.ShowBalloonTip(5000, "Daylit", text, WF.ToolTipIcon.Info); } catch { } }
 
     /// Ctrl+Alt+O: brings back every screen Daylit turned off; with none off, turns off the one with the active window.
     void PictureHotkey() {
@@ -455,7 +468,17 @@ sealed partial class Controller {
         TurnOffPicture(d.Key, Mons.FirstOrDefault(x => x.Key == d.Key)?.Label ?? (d.Friendly != "" ? d.Friendly : d.Gdi));
     }
 
-    public void TurnOffPicture(string key, string name) => RunPicture("turn off", () => ScreenOff.TurnOff(key, name));
+    /// Turns the picture off; for the last screen that shows a picture it puts the screens to sleep instead and says so.
+    public void TurnOffPicture(string key, string name) {
+        var off = ScreenOff.Off.Select(e => e.Key).ToList();
+        var d = lastFound.FirstOrDefault(x => x.Key == key);
+        if (d != null && DisplayOff.Action(key, d.Internal, ScreenOff.Active(lastFound), off) == TurnOffAction.SleepScreens) {
+            if (Win.SleepDisplays() is { } why) Notice(why);
+            else { Log.Write($"display off: {name} is the only screen left; the screens were put to sleep instead"); Notice(DisplayOff.SleptInsteadText); }
+            return;
+        }
+        RunPicture("turn off", () => ScreenOff.TurnOff(key, name));
+    }
     public void TurnOnPicture(string key) => RunPicture("turn on", () => ScreenOff.TurnOn(key));
 
     /// One display change at a time, off the UI thread (it is slow and broadcasts to every window); then the monitor
@@ -509,12 +532,12 @@ sealed partial class Controller {
     // MARK: fixed hotkeys
 
     enum KeyState { Off, On, Taken }
-    readonly KeyState[] fixedKeys = new KeyState[10];   // by HotkeyWindow id
+    readonly KeyState[] fixedKeys = new KeyState[11];   // by HotkeyWindow id
     bool editingShortcuts;
     /// The fixed hotkeys (not in the shortcuts dialog), each registered only while it has something to act on and
     /// released otherwise, so none takes a combination from another app for nothing: switch input (id 6) while some
     /// monitor has a `switchTo` it may be sent to, volume up and down (7, 8) while some monitor has a volume, the
-    /// picture key (9) while a screen is off or could be. A combination another app owns is logged once and tried
+    /// picture key (9) while a screen is off or could be, the sleep key (10) always. A combination another app owns is logged once and tried
     /// again only on `force` (start, config reload, a display change, the shortcuts dialog closing). Not while the
     /// shortcuts dialog is open: every hotkey is released then so pressing one records it.
     void UpdateFixedKeys(bool force = false) {
@@ -523,7 +546,9 @@ sealed partial class Controller {
         Fixed(6, Shortcut.InputKey, "switch input", Mons.Any(x => InputRule.Target(x.Spec?.SwitchToNumber, x.Inputs) != null), force);
         Fixed(7, Shortcut.VolumeUpKey, "volume up", volume, force, repeat: true);
         Fixed(8, Shortcut.VolumeDownKey, "volume down", volume, force, repeat: true);
-        Fixed(9, Shortcut.PictureKey, "turn a picture off or on", ScreenOff.AnyOff || ScreenOff.Active(lastFound).Count >= 2, force);
+        // The last screen that shows a picture is slept instead of turned off, so the key still has something to do there.
+        Fixed(9, Shortcut.PictureKey, "turn a picture off or on", ScreenOff.AnyOff || ScreenOff.Active(lastFound).Count >= 1, force);
+        Fixed(10, Shortcut.SleepKey, "put the screens to sleep", true, force);   // always possible
     }
     void Fixed(int id, Shortcut s, string what, bool want, bool force, bool repeat = false) {
         if (want == (fixedKeys[id] != KeyState.Off) && !force) return;

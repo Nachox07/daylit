@@ -336,6 +336,12 @@ final class ParityTests: XCTestCase {
             case .builtIn?: return "builtIn"
             case .onlyScreen?: return "onlyScreen"
             }
+        case "action":
+            switch DisplayOff.action(target: str(i["target"]), builtIn: bool(i["builtIn"]), active: strings(i["active"]), off: strings(i["off"])) {
+            case .turnOff: return "turnOff"
+            case .sleepScreens: return "sleepScreens"
+            case .refused(let p): return p == .unknown ? "unknown" : p == .alreadyOff ? "alreadyOff" : p == .builtIn ? "builtIn" : "onlyScreen"
+            }
         case "newMain":
             let others = (i["others"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }.map { DisplayOff.Candidate(key: str($0["key"]), width: int($0["width"]), height: int($0["height"])) }
             return DisplayOff.newMain(others).map { $0 as Any } ?? NSNull()

@@ -21,7 +21,30 @@ public enum DisplayOffProblem: Error, Equatable, Sendable {
     }
 }
 
+/// What a request to turn a screen's picture off comes to. The last screen that shows a picture is never turned off (with
+/// a closed lid and no screen left the Mac would sleep within seconds and drop Ethernet and USB), but putting the displays
+/// to sleep is safe there: the Mac stays awake and any mouse or key wakes them. So that one refusal becomes a sleep.
+public enum TurnOffAction: Equatable, Sendable {
+    case turnOff
+    case sleepScreens
+    case refused(DisplayOffProblem)
+}
+
 public enum DisplayOff {
+    /// Said once when a turn-off became a sleep, and the help text of every "sleep the screens" control.
+    public static let sleptInsteadText = "That's the only screen left, so Daylit put the screens to sleep instead; move the mouse to wake them."
+    public static let sleepHelp = "Puts every screen to sleep, the way the computer does when idle. It stays awake, so network and USB keep working. Move the mouse or press a key to wake the screens."
+
+    /// What a turn-off of `target` comes to: the same rules as `problem`, except that `onlyScreen` (the last active screen,
+    /// also the one external screen left behind a closed lid) means "sleep the screens instead". Every other refusal stays.
+    public static func action(target: String, builtIn: Bool, active: [String], off: [String]) -> TurnOffAction {
+        switch problem(target: target, builtIn: builtIn, active: active, off: off) {
+        case nil: return .turnOff
+        case .onlyScreen?: return .sleepScreens
+        case let p?: return .refused(p)
+        }
+    }
+
     /// What the state file keeps at most: a person has a handful of screens.
     public static let maxEntries = 16
 

@@ -21,9 +21,17 @@ enum GearEntry {
         // Turn a screen's picture off while its USB stays on (ScreenOff.swift): only the screens that may be turned off now,
         // and "Turn On" for each one Daylit holds off. Daylit turns them all back on when it quits.
         let power = ScreenOff.shared
-        for mon in m.mons where power.problem(mon.uuid) == nil {
-            e.append(.button("Turn Off \(mon.label) (Keep USB)") { ScreenOff.report(power.turnOff(mon.uuid)) })
+        // The last screen that shows a picture cannot be turned off (the Mac would sleep with the lid closed), so its item says
+        // "Sleep": it puts the screens to sleep instead. Without such an item, "Sleep Screens" is offered once.
+        var sleepShown = false
+        for mon in m.mons {
+            if power.problem(mon.uuid) == nil { e.append(.button("Turn Off \(mon.label) (Keep USB)") { ScreenOff.report(power.turnOff(mon.uuid)) }) }
+            else if power.sleepsInstead(mon.uuid) {
+                sleepShown = true
+                e.append(.button("Sleep \(mon.label)") { ScreenOff.report(DisplaySleep.now()) })
+            }
         }
+        if !sleepShown { e.append(.button("Sleep Screens") { ScreenOff.report(DisplaySleep.now()) }) }
         for off in power.list.entries { e.append(.button("Turn On \(off.name)") { ScreenOff.report(power.turnOn(off.key)) }) }
         if m.tvOn { e.append(.button("Turn Off TV Mode") { TVMode.shared.stop("turned off from the menu") }) }
         else { e.append(.button("Turn On TV Mode") { TVMode.shared.turnOnFromMenu() }) }
