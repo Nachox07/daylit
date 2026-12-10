@@ -26,6 +26,20 @@ static class Win {
         return GetLastInputInfo(ref l) ? unchecked((uint)Environment.TickCount - l.Time) / 1000.0 : 0;
     }
     /// GDI name (\\.\DISPLAYn) of the screen holding the focused window.
+    [DllImport("user32")] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr r);
+
+    /// Puts every display to sleep, the way Windows does when idle: WM_SYSCOMMAND / SC_MONITORPOWER with 2 (off) to every top-level
+    /// window. The PC stays awake, so network and USB keep working; a mouse move or key wakes the displays. SendMessageTimeout with
+    /// SMTO_ABORTIFHUNG rather than a plain broadcast SendMessage, which blocks for as long as some window does not answer.
+    /// Null when sent, else why not.
+    public static string? SleepDisplays() {
+        var ok = SendMessageTimeoutW(new IntPtr(0xFFFF) /* HWND_BROADCAST */, 0x0112 /* WM_SYSCOMMAND */, new IntPtr(0xF170) /* SC_MONITORPOWER */,
+                                     new IntPtr(2) /* off */, 0x2 /* SMTO_ABORTIFHUNG */, 2000, out _);
+        if (ok == IntPtr.Zero) { Log.Write("display sleep: Windows did not take the request"); return "Daylit could not put the screens to sleep."; }
+        Log.Write("display sleep: asked the displays to sleep (SC_MONITORPOWER)");
+        return null;
+    }
+
     public static string? ForegroundScreen() => Ddc.DeviceOf(MonitorFromWindow(GetForegroundWindow(), 2 /* NEAREST */));
 
     /// Desktops report no system battery: the pause-on-battery switch is hidden there.

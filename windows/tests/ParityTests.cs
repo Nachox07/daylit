@@ -19,6 +19,8 @@ public class ParityTests {
         ["write-commit.json"] = WriteCommitCases,
         ["color.json"] = ColorCases,
         ["inputs.json"] = Inputs,
+        ["volume.json"] = VolumeCases,
+        ["display-off.json"] = DisplayOffCases,
         ["dim-below.json"] = DimBelowCases,
         ["soft-dim.json"] = SoftDimCases,
         ["motion.json"] = MotionCases,
@@ -205,6 +207,62 @@ public class ParityTests {
             case "menuLabels": return new JsonArray(InputRule.MenuLabels((i["labels"]?.AsArray() ?? new JsonArray()).Select(Str).ToList()).Select(l => (JsonNode)l).ToArray());
             case "choices": return Out(InputRule.Choices(listed, configured));
             case "target": return InputRule.Target(OptInt(i["switchTo"]), InputRule.Choices(listed, configured));
+            default: throw new UnknownFunction(fn);
+        }
+    }
+
+    static JsonNode? VolumeCases(string fn, JsonObject i) {
+        HashSet<int>? listed = IsNull(i["listed"]) ? null : i["listed"]!.AsArray().Select(Int).ToHashSet();
+        switch (fn) {
+            case "features": return InputRule.Features(Str(i["text"])) is { } f ? new JsonArray(f.OrderBy(n => n).Select(n => (JsonNode)n).ToArray()) : null;
+            case "offered": return VolumeRule.Offered(listed, Bool(i["readable"]));
+            case "raw": return VolumeRule.Raw(Int(i["percent"]), Int(i["max"]));
+            case "percent": return VolumeRule.Percent(Int(i["raw"]), Int(i["max"]));
+            case "pressed": return VolumeRule.Pressed(Int(i["current"]), Bool(i["up"]));
+            default: throw new UnknownFunction(fn);
+        }
+    }
+
+    static JsonNode? DisplayOffCases(string fn, JsonObject i) {
+        List<string> Strings(JsonNode? n) => (n?.AsArray() ?? new JsonArray()).Select(Str).ToList();
+        DisplayOffEntry Entry(JsonObject o) => new(Str(o["key"]), Str(o["name"]), Str(o["restore"]));
+        JsonNode Out(DisplayOffEntry e) => new JsonObject { ["key"] = e.Key, ["name"] = e.Name, ["restore"] = e.Restore };
+        switch (fn) {
+            case "problem":
+                return DisplayOff.Problem(Str(i["target"]), Bool(i["builtIn"]), Strings(i["active"]), Strings(i["off"])) switch {
+                    null => null, DisplayOffProblem.Unknown => "unknown", DisplayOffProblem.AlreadyOff => "alreadyOff",
+                    DisplayOffProblem.BuiltIn => "builtIn", _ => "onlyScreen" };
+            case "action":
+                return DisplayOff.Action(Str(i["target"]), Bool(i["builtIn"]), Strings(i["active"]), Strings(i["off"])) switch {
+                    TurnOffAction.TurnOff => "turnOff", TurnOffAction.SleepScreens => "sleepScreens",
+                    _ => DisplayOff.Problem(Str(i["target"]), Bool(i["builtIn"]), Strings(i["active"]), Strings(i["off"])) switch {
+                        DisplayOffProblem.Unknown => "unknown", DisplayOffProblem.AlreadyOff => "alreadyOff", DisplayOffProblem.BuiltIn => "builtIn", _ => "onlyScreen" } };
+            case "newMain":
+                return DisplayOff.NewMain((i["others"]?.AsArray() ?? new JsonArray()).OfType<JsonObject>().Select(o => new DisplayOffCandidate(Str(o["key"]), Int(o["width"]), Int(o["height"]))).ToList());
+            case "mustRestoreNow": return DisplayOff.MustRestoreNow(Int(i["active"]), Int(i["off"]));
+            case "list": {
+                var list = new DisplayOffList(); var returned = new List<string>();
+                foreach (var s in (i["steps"]?.AsArray() ?? new JsonArray()).OfType<JsonObject>()) {
+                    switch (Str(s["op"])) {
+                        case "off": list.TurnedOff(Entry(s)); break;
+                        case "on": list.TurnedOn(Str(s["key"])); break;
+                        case "reconcile": returned.AddRange(list.Reconcile(Strings(s["online"])).Select(e => e.Key)); break;
+                        default: throw new UnknownFunction(Str(s["op"]));
+                    }
+                }
+                return new JsonObject { ["keys"] = new JsonArray(list.Keys.Select(k => (JsonNode)k).ToArray()), ["returned"] = new JsonArray(returned.Select(k => (JsonNode)k).ToArray()) };
+            }
+            case "pick": {
+                int n = DisplayOff.Pick(Str(i["match"]), Strings(i["names"]));
+                return n >= 0 ? n : n == -1 ? "none" : "many";
+            }
+            case "decode":
+                return DisplayOff.Decode(Str(i["text"])) is { } l ? new JsonArray(l.Select(Out).ToArray()) : null;
+            case "roundTrip": {
+                var list = new DisplayOffList((i["entries"]?.AsArray() ?? new JsonArray()).OfType<JsonObject>().Select(Entry));
+                var back = DisplayOff.Decode(DisplayOff.Encode(list));
+                return back is null ? null : new JsonArray(back.Select(Out).ToArray());
+            }
             default: throw new UnknownFunction(fn);
         }
     }

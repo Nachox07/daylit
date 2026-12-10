@@ -42,6 +42,7 @@ static class Palette {
     public static readonly FontFamily Icons = new("Segoe Fluent Icons, Segoe MDL2 Assets");
     public static readonly FontFamily Ui = new("Segoe UI Variable Text, Segoe UI");
     public const string Monitor = "", SunLow = "", SunHigh = "", Gear = "";
+    public const string Speaker = "\uE767";
 }
 
 sealed class Flyout : Window {
@@ -56,7 +57,7 @@ sealed class Flyout : Window {
     readonly TextBlock updateText, updateNotes, updateNote;
     readonly Button whatsNew;
     readonly List<Border> cards = new();
-    readonly List<(Mon m, Slider s, TextBlock pct, TextBlock note, Border card, Button member)> rowViews = new();
+    readonly List<(Mon m, Slider s, TextBlock pct, TextBlock note, Border card, Button member, Slider? vol, TextBlock? volPct)> rowViews = new();
     Button? link;
     IntPtr hwnd;
     bool syncing;
@@ -213,10 +214,10 @@ sealed class Flyout : Window {
             return i;
         }
         m.Items.Add(Item("Settings…", app.ShowSettings));
-        var inputs = app.InputActions();
-        if (inputs.Count > 0) {
+        var monitorItems = app.MonitorActions();   // inputs, then pictures off and on (the tray menu shows the same list)
+        if (monitorItems.Count > 0) {
             m.Items.Add(new Separator());
-            foreach (var (text, run) in inputs) m.Items.Add(Item(text, run));
+            foreach (var (text, run) in monitorItems) m.Items.Add(Item(text, run));
         }
         m.Items.Add(new Separator());
         m.Items.Add(Item(Theme.Dark ? "Switch to light mode" : "Switch to dark mode", app.ToggleDark));
@@ -348,9 +349,35 @@ sealed class Flyout : Window {
             Grid.SetColumn(s, 1); Grid.SetColumn(high, 2);
             bottom.Children.Add(low); bottom.Children.Add(s); bottom.Children.Add(high);
 
-            var card = Card(new StackPanel { Children = { top, bottom } });
+            var body = new StackPanel { Children = { top, bottom } };
+            // The monitor's speakers (VCP 0x62): a row of its own, only for a monitor that reports a volume.
+            Slider? vol = null; TextBlock? volPct = null;
+            if (m.Volume != null) {
+                var volRow = new Grid { Margin = new Thickness(0, 6, 0, 0) };
+                volRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                volRow.ColumnDefinitions.Add(new ColumnDefinition());
+                volRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var speaker = new TextBlock { Text = Palette.Speaker, FontFamily = Palette.Icons, FontSize = 14, VerticalAlignment = VerticalAlignment.Center, Foreground = Palette.Secondary, Tag = "secondary" };
+                var vp = new TextBlock { Text = "–", VerticalAlignment = VerticalAlignment.Center, MinWidth = 40, TextAlignment = TextAlignment.Right, FontSize = 12, Foreground = Palette.Secondary, Tag = "secondary" };
+                Typography.SetNumeralAlignment(vp, FontNumeralAlignment.Tabular);
+                var v = new Slider { Minimum = 0, Maximum = 100, SmallChange = 1, LargeChange = VolumeRule.Step, TickFrequency = 1, IsSnapToTickEnabled = true,
+                                     IsMoveToPointEnabled = true, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 8, 0),
+                                     ToolTip = $"{Shortcut.VolumeUpKey} / {Shortcut.VolumeDownKey.KeyText}: the volume of the screen with the active window." };
+                System.Windows.Automation.AutomationProperties.SetName(v, $"{m.Label} volume");
+                v.ValueChanged += (_, e) => {
+                    if (syncing) return;
+                    int x = (int)Math.Round(e.NewValue);
+                    vp.Text = x + "%";
+                    app.UserVolume(m, x);
+                };
+                Grid.SetColumn(v, 1); Grid.SetColumn(vp, 2);
+                volRow.Children.Add(speaker); volRow.Children.Add(v); volRow.Children.Add(vp);
+                body.Children.Add(volRow);
+                vol = v; volPct = vp;
+            }
+            var card = Card(body);
             rows.Children.Add(card);
-            rowViews.Add((m, s, pct, note, card, member));
+            rowViews.Add((m, s, pct, note, card, member, vol, volPct));
             if (i < app.Mons.Count - 1) {
                 rows.Children.Add(new Border { Height = 10 });   // the gap between cards
             }
@@ -361,10 +388,16 @@ sealed class Flyout : Window {
     /// Copies the controller's state into the controls. Never moves a slider the user is holding.
     bool slowLogged;
     public void Sync() {
-        if (rowViews.Count != app.Mons.Count || rowViews.Where((r, i) => !ReferenceEquals(r.m, app.Mons[i])).Any()) { Rebuild(); return; }
+        // Rebuilt for another monitor list, or when a monitor's volume row comes or goes.
+        if (rowViews.Count != app.Mons.Count || rowViews.Where((r, i) => !ReferenceEquals(r.m, app.Mons[i]) || (r.vol != null) != (r.m.Volume != null)).Any()) { Rebuild(); return; }
         syncing = true;
         try {
-            foreach (var (m, s, pct, note, card, _) in rowViews) {
+            foreach (var (m, s, pct, note, card, _, vol, volPct) in rowViews) {
+                // The volume asked for while it is on its way, else the one the monitor confirmed; never under the hand.
+                if (vol != null && volPct != null && m.Volume is int cv && !vol.IsMouseCaptureWithin) {
+                    int shown = m.VolumeAsked ?? cv;
+                    vol.Value = shown; volPct.Text = shown + "%";
+                }
                 s.IsEnabled = m.Usable;
                 card.Opacity = m.Usable ? 1 : 0.55;
                 note.Cursor = m.Manual ? WI.Cursors.Hand : null;
@@ -630,12 +663,16 @@ sealed class HotkeyWindow : WF.NativeWindow, IDisposable {
     [DllImport("user32")] static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
     [DllImport("user32")] static extern bool UnregisterHotKey(IntPtr h, int id);
     readonly Action<bool, bool> on;
-    readonly Action onTheme, onInput;
+    readonly Action onTheme, onInput, onPicture, onSleep;
+    readonly Action<bool> onVolume;
 
-    public HotkeyWindow(Action<bool, bool> on, Action onTheme, Action onInput) {
+    public HotkeyWindow(Action<bool, bool> on, Action onTheme, Action onInput, Action<bool> onVolume, Action onPicture, Action onSleep) {
         this.on = on;
         this.onTheme = onTheme;
         this.onInput = onInput;
+        this.onVolume = onVolume;
+        this.onPicture = onPicture;
+        this.onSleep = onSleep;
         repeat.Tick += (_, _) => Repeat();
         CreateHandle(new WF.CreateParams { Parent = new IntPtr(-3) });   // HWND_MESSAGE
         // The keyboard's own brightness keys (HID consumer control, page 0x0C usage 0x01), even while another app
@@ -728,15 +765,20 @@ sealed class HotkeyWindow : WF.NativeWindow, IDisposable {
         UnregisterHotKey(Handle, 5);
         return RegisterHotKey(Handle, 5, (uint)t.Mods, (uint)t.Vk);
     }
-    /// The input hotkey: id 6. False if taken.
-    public bool RegisterInput(Shortcut s) {
-        UnregisterHotKey(Handle, 6);
-        return RegisterHotKey(Handle, 6, (uint)s.Mods | 0x4000 /* MOD_NOREPEAT */, (uint)s.Vk);
+    /// The fixed hotkeys: 6 switch input, 7 and 8 volume up and down (they repeat while held), 9 picture off or on.
+    /// False if taken.
+    public bool RegisterFixed(int id, Shortcut s, bool repeat = false) {
+        UnregisterHotKey(Handle, id);
+        return RegisterHotKey(Handle, id, (uint)s.Mods | (repeat ? 0u : 0x4000u /* MOD_NOREPEAT */), (uint)s.Vk);
     }
-    public void UnregisterInput() => UnregisterHotKey(Handle, 6);
-    public void Unregister() { for (int i = 1; i <= 6; i++) UnregisterHotKey(Handle, i); }
+    public void UnregisterFixed(int id) => UnregisterHotKey(Handle, id);
+    public void Unregister() { for (int i = 1; i <= 10; i++) UnregisterHotKey(Handle, i); }
     protected override void WndProc(ref WF.Message m) {
-        if (m.Msg == 0x0312 /* WM_HOTKEY */) { int id = (int)m.WParam; if (id == 5) onTheme(); else if (id == 6) onInput(); else on(id is 1 or 3, id >= 3); }
+        if (m.Msg == 0x0312 /* WM_HOTKEY */) {
+            int id = (int)m.WParam;
+            if (id == 5) onTheme(); else if (id == 6) onInput(); else if (id is 7 or 8) onVolume(id == 7); else if (id == 9) onPicture(); else if (id == 10) onSleep();
+            else on(id is 1 or 3, id >= 3);
+        }
         else if (m.Msg == 0x00FF /* WM_INPUT */) RawInput(m.LParam);
         else if (m.Msg == 0x00FE /* WM_INPUT_DEVICE_CHANGE */ && (int)m.WParam == 2 /* GIDC_REMOVAL */ && m.LParam == heldDevice) StopRepeat();
         base.WndProc(ref m);
@@ -755,6 +797,12 @@ readonly record struct Shortcut(int Mods, int Vk) {
     public static readonly Shortcut DefaultTheme = new(Ctrl | Alt, 0x44);   // D
     /// Sends the monitor to its `switchTo` input. Fixed (not in the shortcuts dialog).
     public static readonly Shortcut InputKey = new(Ctrl | Alt, 0x49);   // I
+    /// The volume of the monitor with the active window, one step up or down. Fixed.
+    public static readonly Shortcut VolumeUpKey = new(Ctrl | Alt, 0x27), VolumeDownKey = new(Ctrl | Alt, 0x25);   // →, ←
+    /// Turns the picture of the monitor with the active window off (USB kept on), or every one Daylit turned off back on. Fixed.
+    public static readonly Shortcut PictureKey = new(Ctrl | Alt, 0x4F);   // O
+    /// Puts every screen to sleep (the PC stays awake; a mouse move or key wakes them). Fixed, always registered.
+    public static readonly Shortcut SleepKey = new(Ctrl | Alt, 0x53);   // S
 
     public string ModsText {
         get {
@@ -834,15 +882,19 @@ static class ShortcutDialog {
                 Children = {
                     new TextBlock { Text = "Click a box and press the new combination.", TextWrapping = TextWrapping.Wrap },
                     new TextBlock { Text = "Brighter and Dimmer change the screen with the active window; hold Shift as well for steps of 1. The third one switches light and dark mode.", TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.75, Margin = new Thickness(0, 4, 0, 8) },
-                    Row("Brighter", upBox), Row("Dimmer", downBox), Row("Light / dark mode", themeBox), error, buttons,
+                    Row("Brighter", upBox), Row("Dimmer", downBox), Row("Light / dark mode", themeBox),
+                    new TextBlock { Text = $"Fixed shortcuts (they cannot be changed): {Shortcut.PictureKey} turns the screen with the active window off, or brings screens back; {Shortcut.SleepKey} puts every screen to sleep (move the mouse or press a key to wake them).", TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.75, Margin = new Thickness(0, 8, 0, 0) },
+                    error, buttons,
                 },
             },
         };
         reset.Click += (_, _) => { newUp = Shortcut.DefaultUp; newDown = Shortcut.DefaultDown; newTheme = Shortcut.DefaultTheme; upBox.Text = newUp.ToString(); downBox.Text = newDown.ToString(); themeBox.Text = newTheme.ToString(); Fail(null); };
         save.Click += (_, _) => {
-            var clash = ShortcutRule.Clash([(newUp.Mods, newUp.Vk), (newDown.Mods, newDown.Vk), (newTheme.Mods, newTheme.Vk), (Shortcut.InputKey.Mods, Shortcut.InputKey.Vk)]);
+            var clash = ShortcutRule.Clash([(newUp.Mods, newUp.Vk), (newDown.Mods, newDown.Vk), (newTheme.Mods, newTheme.Vk), (Shortcut.InputKey.Mods, Shortcut.InputKey.Vk),
+                                            (Shortcut.VolumeUpKey.Mods, Shortcut.VolumeUpKey.Vk), (Shortcut.VolumeDownKey.Mods, Shortcut.VolumeDownKey.Vk), (Shortcut.PictureKey.Mods, Shortcut.PictureKey.Vk), (Shortcut.SleepKey.Mods, Shortcut.SleepKey.Vk)]);
             if (clash is { } c) {
-                string[] names = ["Brighter", "Dimmer", "Light / dark mode", $"Switch input ({Shortcut.InputKey}, fixed)"];
+                string[] names = ["Brighter", "Dimmer", "Light / dark mode", $"Switch input ({Shortcut.InputKey}, fixed)",
+                                  $"Volume up ({Shortcut.VolumeUpKey}, fixed)", $"Volume down ({Shortcut.VolumeDownKey}, fixed)", $"Picture off / on ({Shortcut.PictureKey}, fixed)", $"Sleep screens ({Shortcut.SleepKey}, fixed)"];
                 Fail($"{names[c.Item1]} and {names[c.Item2]} need different combinations.");
                 return;
             }

@@ -199,6 +199,10 @@ struct VisualEffect: View {
         model = m
         StatusController.shared = StatusController(model: m)
         TVMode.shared.model = m
+        ScreenOff.shared.model = m
+        ScreenOff.shared.recover()   // a screen an earlier Daylit left off comes back
+        m.syncPowerHotkey()          // the lock is taken now: the first detection could not judge the shortcut
+        ScreenOff.shared.listenForRequests()
         TVMode.shared.listen()
         VirtualScreens.shared.listen()
         // A second copy started from the binary (not through Launch Services) asks this one to show itself.
@@ -226,6 +230,12 @@ struct VisualEffect: View {
         let me = ProcessInfo.processInfo.processIdentifier
         if !DemoController.enabled, let id = Bundle.main.bundleIdentifier,
            NSRunningApplication.runningApplications(withBundleIdentifier: id).contains(where: { $0.processIdentifier != me }) {
+            DistributedNotificationCenter.default().postNotificationName(AppDelegate.showNote, object: nil, userInfo: nil, deliverImmediately: true)
+            exit(0)
+        }
+        // One Daylit per user, also for an executable started outside the app bundle (which the bundle-identifier check above
+        // cannot see): the loser hands over to the owner and exits, so it never changes the screens beside it.
+        if !DemoController.enabled, !InstanceLock.take() {
             DistributedNotificationCenter.default().postNotificationName(AppDelegate.showNote, object: nil, userInfo: nil, deliverImmediately: true)
             exit(0)
         }

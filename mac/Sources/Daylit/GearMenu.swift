@@ -15,10 +15,26 @@ enum GearEntry {
 @MainActor enum GearMenu {
     /// What the menu holds right now (it depends on the model: TV mode, source, battery).
     static func entries(_ m: Daylit) -> [GearEntry] {
-        var e: [GearEntry] = [.button("Settings…") { SettingsWindow.show(m) }]
+        var e: [GearEntry] = [.button("Settings…") { SettingsWindow.show(m) }, .divider]
+        // Everything about the screens themselves, together: the window, turning pictures off and on, TV mode, then inputs.
+        e.append(.button("Screens…") { ScreensWindow.show() })
+        // Turn a screen's picture off while its USB stays on (ScreenOff.swift): only the screens that may be turned off now,
+        // and "Turn On" for each one Daylit holds off. Daylit turns them all back on when it quits.
+        let power = ScreenOff.shared
+        // The last screen that shows a picture cannot be turned off (the Mac would sleep with the lid closed), so its item says
+        // "Sleep": it puts the screens to sleep instead. Without such an item, "Sleep Screens" is offered once.
+        var sleepShown = false
+        for mon in m.mons {
+            if power.problem(mon.uuid) == nil { e.append(.button("Turn Off \(mon.label) (Keep USB)") { ScreenOff.report(power.turnOff(mon.uuid)) }) }
+            else if power.sleepsInstead(mon.uuid) {
+                sleepShown = true
+                e.append(.button("Sleep \(mon.label)") { ScreenOff.report(DisplaySleep.now()) })
+            }
+        }
+        if !sleepShown { e.append(.button("Sleep Screens") { ScreenOff.report(DisplaySleep.now()) }) }
+        for off in power.list.entries { e.append(.button("Turn On \(off.name)") { ScreenOff.report(power.turnOn(off.key)) }) }
         if m.tvOn { e.append(.button("Turn Off TV Mode") { TVMode.shared.stop("turned off from the menu") }) }
         else { e.append(.button("Turn On TV Mode") { TVMode.shared.turnOnFromMenu() }) }
-        e.append(.button("Screens…") { ScreensWindow.show() })
         // "Switch to HDMI 1" for each monitor with inputs to offer; with several monitors the monitor's name goes first.
         let shown = m.mons.filter { !m.inputChoices($0).isEmpty }
         if !shown.isEmpty {

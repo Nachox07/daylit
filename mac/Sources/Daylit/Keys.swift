@@ -114,6 +114,23 @@ final class Keys {
     /// while some monitor has a `switchTo` that it may be sent to, so it never takes the combination from another app for nothing.
     static let inputCombo = Combo(key: UInt32(kVK_ANSI_I), mods: mods, char: "I")
 
+    /// More fixed shortcuts, each registered only while it can do something (same reason as the input one): monitor
+    /// volume up and down, turning a monitor's picture off or back on, and putting every screen to sleep.
+    struct Fixed {
+        let id: UInt32
+        let combo: Combo
+        let what: String
+        var wanted = false
+        var ref: EventHotKeyRef?
+    }
+    var fixed: [Fixed] = [
+        Fixed(id: 7, combo: Combo(key: UInt32(kVK_RightArrow), mods: mods, char: "→"), what: "volume up"),
+        Fixed(id: 8, combo: Combo(key: UInt32(kVK_LeftArrow), mods: mods, char: "←"), what: "volume down"),
+        Fixed(id: 9, combo: Combo(key: UInt32(kVK_ANSI_O), mods: mods, char: "O"), what: "turn a screen off or on"),
+        Fixed(id: 10, combo: Combo(key: UInt32(kVK_ANSI_S), mods: mods, char: "S"), what: "put the screens to sleep"),
+    ]
+    var fixedAction: ((UInt32) -> Void)?
+
     var up: Combo = load("hotkeyUp") ?? defaultUp
     var down: Combo = load("hotkeyDown") ?? defaultDown
     var theme: Combo = load("hotkeyTheme") ?? defaultTheme
@@ -141,8 +158,8 @@ final class Keys {
     /// "⌃⌥⌘↑ / ↓" when both share modifiers.
     var pairText: String { up.mods == down.mods ? "\(up.text) / \(down.char)" : "\(up.text) / \(down.text)" }
 
-    func start(_ act: @escaping (Bool, Bool) -> Void, theme toggle: @escaping () -> Void, input: @escaping () -> Void) {
-        action = act; themeAction = toggle; inputAction = input
+    func start(_ act: @escaping (Bool, Bool) -> Void, theme toggle: @escaping () -> Void, input: @escaping () -> Void, fixed run: @escaping (UInt32) -> Void) {
+        action = act; themeAction = toggle; inputAction = input; fixedAction = run
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
             var hk = EventHotKeyID()
@@ -150,7 +167,7 @@ final class Keys {
                               MemoryLayout<EventHotKeyID>.size, nil, &hk)
             let id = hk.id
             DispatchQueue.main.async { MainActor.assumeIsolated {
-                if id == 5 { HotKeys.shared.themeAction?() } else if id == 6 { HotKeys.shared.inputAction?() } else { HotKeys.shared.action?(id == 1 || id == 3, id >= 3) }
+                if id == 5 { HotKeys.shared.themeAction?() } else if id == 6 { HotKeys.shared.inputAction?() } else if id >= 7 { HotKeys.shared.fixedAction?(id) } else { HotKeys.shared.action?(id == 1 || id == 3, id >= 3) }
             } }
             return noErr
         }, 1, &spec, nil, &handler)
@@ -162,6 +179,7 @@ final class Keys {
         ok = register(up, down)
         themeOk = registerTheme(theme)
         registerInput(log: log)
+        registerFixed(log: log)
         guard log else { return }
         Log.write("hotkeys: \(pairText)" + (ok ? "" : " are taken by another app"))
         if !themeOk { Log.write("hotkeys: \(theme.text) (light/dark) is taken by another app") }
@@ -195,6 +213,27 @@ final class Keys {
         }
     }
 
+    /// Says whether the fixed shortcut `id` has anything to do; it is registered or released to match.
+    func want(_ id: UInt32, _ on: Bool) {
+        guard let i = fixed.firstIndex(where: { $0.id == id }), fixed[i].wanted != on else { return }
+        fixed[i].wanted = on
+        registerFixed()
+    }
+
+    /// The fixed shortcuts (ids 7 to 10): registered while wanted, otherwise released. Nothing before `start` installs the handler.
+    func registerFixed(log: Bool = true) {
+        guard handler != nil, !editing else { return }
+        for i in fixed.indices {
+            if let r = fixed[i].ref { UnregisterEventHotKey(r); fixed[i].ref = nil }
+            guard fixed[i].wanted else { continue }
+            let c = fixed[i].combo
+            var ref: EventHotKeyRef?
+            let st = RegisterEventHotKey(c.key, c.mods, EventHotKeyID(signature: 0x444C_5954 /* DLYT */, id: fixed[i].id), GetApplicationEventTarget(), 0, &ref)
+            if st == noErr, let ref { fixed[i].ref = ref }
+            else if log { Log.write("hotkeys: \(c.text) (\(fixed[i].what)) is taken by another app") }
+        }
+    }
+
     /// Registers all four; false (and nothing registered) if any is taken or not allowed.
     @discardableResult func register(_ u: Combo, _ d: Combo) -> Bool {
         unregister()
@@ -212,6 +251,7 @@ final class Keys {
         refs.forEach { UnregisterEventHotKey($0) }; refs = []
         if let r = themeRef { UnregisterEventHotKey(r); themeRef = nil }
         if let r = inputRef { UnregisterEventHotKey(r); inputRef = nil }
+        for i in fixed.indices { if let r = fixed[i].ref { UnregisterEventHotKey(r); fixed[i].ref = nil } }
     }
 
     /// Tries new shortcuts live. Returns what is taken ("brightness", "light/dark"); empty means saved.
@@ -221,7 +261,7 @@ final class Keys {
         var taken: [String] = []
         if !register(u, d) { taken.append("brightness") }
         if !registerTheme(t) { taken.append("light/dark") }
-        if taken.isEmpty { up = u; down = d; theme = t; ok = true; themeOk = true; save(); registerInput(); Log.write("hotkeys: \(pairText), \(theme.text) (light/dark)"); return [] }
+        if taken.isEmpty { up = u; down = d; theme = t; ok = true; themeOk = true; save(); registerInput(); registerFixed(); Log.write("hotkeys: \(pairText), \(theme.text) (light/dark)"); return [] }
         unregister()   // the window is still open: re-recording the old combination must record, not fire
         return taken
     }

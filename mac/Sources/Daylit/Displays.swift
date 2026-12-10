@@ -146,6 +146,18 @@ enum DDC {
         guard InputRule.valid.contains(v) else { return false }
         return run(["display", uuid, "set", "input", String(v)]) != nil
     }
+    /// The speaker volume (VCP 0x62) as a percent and the monitor's own scale, or nil when the monitor does not answer a read
+    /// (no speakers, no DDC volume, or another computer on its input): then volume is not offered for it.
+    static func getVolume(_ uuid: String) -> (percent: Int, max: Int)? {
+        guard let raw = run(["display", uuid, "get", "volume"]).flatMap({ Int($0) }) else { return nil }
+        let max = run(["display", uuid, "max", "volume"]).flatMap { Int($0) }.flatMap { $0 > 0 ? $0 : nil } ?? 100
+        guard let p = VolumeRule.percent(raw: raw, max: max) else { return nil }
+        return (p, max)
+    }
+    /// Sets the speaker volume, `percent` on the monitor's own scale `max`. True when the monitor acknowledged the write.
+    static func setVolume(_ uuid: String, percent: Int, max: Int) -> Bool {
+        run(["display", uuid, "set", "volume", String(VolumeRule.raw(percent: percent, max: max))]) != nil
+    }
     /// Contrast (VCP 0x12), 0–100 scaled to the monitor's reported maximum (100 when it reports none),
     /// as on Windows. True when the monitor acknowledged the write.
     static func setContrast(_ uuid: String, _ v: Int) -> Bool {
@@ -271,6 +283,8 @@ struct Mon: Identifiable {
     let ha: MonitorHA?
     var inputs: [InputConfig?] = []  // config: the only inputs offered (macOS cannot read what the monitor lists)
     var switchTo: Int? = nil         // config: where the input hotkey sends this monitor
+    var volume: Int? = nil           // speaker volume in percent; nil = not offered (the monitor did not answer a volume read)
+    var volumeMax = 100              // the monitor's own volume scale
     var contrast: Double? = nil   // config: fixed DDC contrast, written by Daylit.applyContrast
     var nightLights: Double? = nil   // config: the level after sunset with the room lights on (nil: night + the lights boost)
     var contrastSet: Int? = nil   // written since this monitor was (re)detected (ContrastRule)

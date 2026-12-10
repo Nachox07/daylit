@@ -38,7 +38,8 @@ import DaylitCore
         // Made-up layouts: a laptop with two monitors, one of them turned off by Daylit.
         let layoutScreens = [ScreenLayouts.Screen(id: "uuid-0", name: "Built-in Retina Display", builtIn: true, main: true, mirrors: false, off: false, turnOffProblem: .isMain),
                              ScreenLayouts.Screen(id: "uuid-1", name: "LG 27UP850", builtIn: false, main: false, mirrors: false, off: false, turnOffProblem: nil),
-                             ScreenLayouts.Screen(id: "uuid-2", name: "Dell U2723QE", builtIn: false, main: false, mirrors: true, off: true, turnOffProblem: .alreadyOff)]
+                             ScreenLayouts.Screen(id: "uuid-2", name: "Dell U2723QE", builtIn: false, main: false, mirrors: true, off: true, turnOffProblem: .alreadyOff),
+                             ScreenLayouts.Screen(id: "uuid-3", name: "Dell S2725QC", builtIn: false, main: false, mirrors: false, off: false, turnOffProblem: nil, pictureOff: true)]
         func layout(_ name: String, _ n: Int) -> DisplayLayout {
             DisplayLayout(name: name, displays: (0..<n).map { LayoutDisplay(uuid: "uuid-\($0)", name: "Screen", x: $0 * 2560, y: 0, main: $0 == 0, mode: dm(2560, 1440, 60)) })
         }
@@ -54,6 +55,10 @@ import DaylitCore
                 let d = model(three, source: .sun, detail: "Sun · 21.7° above the horizon", sync: true)
                 d.syncOffsets.leave(three[2].uuid)
                 return d
+            }()))),
+            ("panel-one-volume", AnyView(Panel(m: {
+                var v = mon(1, "Dell S2725QC", 60, control: .ddc); v.volume = 35   // a monitor that answered a volume read
+                return model([v], source: .sun, detail: "Sun · 21.7° above the horizon")
             }()))),
             ("panel-one-manual", AnyView(Panel(m: model([mon(1, "LG UltraFine 5K", 60, manual: true)], source: .homeAssistant,
                                                         detail: "Home Assistant · sun 100% · blind 56%")))),
