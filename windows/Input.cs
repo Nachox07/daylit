@@ -164,6 +164,10 @@ static class InputRule {
         }).ToList();
     }
 
+    /// The menus list a monitor's own actions (turn off, inputs) flat only when exactly one monitor is connected: with
+    /// more, every monitor with an action gets a submenu named after it, so no item ever loses its monitor's name.
+    public static bool MenuIsFlat(int monitorCount) => monitorCount == 1;
+
     /// The first problem in a monitor's input settings, or null.
     public static string? Validate(IEnumerable<InputConfig?>? inputs, double? switchTo, string? match) {
         int i = 0;

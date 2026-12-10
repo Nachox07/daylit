@@ -1,7 +1,7 @@
 // Extra virtual screens (macOS only): any size on demand, for screen sharing, recordings or headless setups.
 // Made with the same CGVirtualDisplay wrapper as TV mode (`makeVirtualScreen`). A screen lives as long as
 // its `DLVirtualScreen` object, so every screen vanishes when Daylit quits; nothing is saved or restored.
-// Asked from the Screens window (ScreenWindow.swift) or `Daylit --screen add|list|remove`. Nothing runs while
+// Asked from Settings → Virtual Screens & TV Mode (ScreenWindow.swift) or `Daylit --screen add|list|remove`. Nothing runs while
 // there is no screen: the only listener is a distributed-notification observer, and the display-change
 // observer exists only while a screen does. Decisions: DaylitCore/VirtualScreen.swift.
 import AppKit

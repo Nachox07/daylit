@@ -1,5 +1,5 @@
-// The Screens window and the picture-in-picture window (macOS only). The Screens window makes and removes
-// virtual screens (VirtualScreens.swift) and opens any screen in its own resizable, floating window. The
+// The picture-in-picture window and the virtual-screens form (macOS only). Settings → Screens opens any screen in
+// its own resizable, floating window; Settings → Virtual Screens & TV Mode makes and removes virtual screens (VirtualScreens.swift). The
 // live view is ScreenCaptureKit: it needs the Screen Recording permission, so it is asked for only when the
 // user opens a window, after saying why. A window's stream runs only while the window is open; closing it
 // stops the capture. Nothing is recorded, saved or sent anywhere.
@@ -30,7 +30,7 @@ import SwiftUI
 
     fileprivate static func closed(_ w: PictureWindow) { open.removeAll { $0 === w }; refreshFilters() }
 
-    /// Every stream leaves out every Daylit window (each preview and the Screens window), so a window on the
+    /// Every stream leaves out every Daylit window (each preview and the Settings window), so a window on the
     /// screen it shows never repeats itself. The list is fixed per filter, so it is refreshed when a window
     /// opens or closes.
     static func refreshFilters(except skip: PictureWindow? = nil) {
@@ -39,7 +39,7 @@ import SwiftUI
 
     /// The Daylit windows that are on screen now and should not be captured.
     fileprivate static var ownWindowIDs: Set<CGWindowID> {
-        Set((open.map(\.window) + [ScreensWindow.window].compactMap { $0 }).filter(\.isVisible).map { CGWindowID($0.windowNumber) })
+        Set((open.map(\.window) + [SettingsWindow.window].compactMap { $0 }).filter(\.isVisible).map { CGWindowID($0.windowNumber) })
     }
 }
 
@@ -189,123 +189,75 @@ private final class FrameSink: NSObject, SCStreamOutput, SCStreamDelegate, @unch
     }
 }
 
-// MARK: the Screens window
+// MARK: the virtual screens form
 
-@MainActor enum ScreensWindow {
-    static var window: NSWindow?
-    /// Kept so it can be removed when the window closes: a block observer stays registered until it is.
-    private static var closeObserver: NSObjectProtocol?
-    static func show() {
-        StatusController.shared?.close()
-        if let w = window { AppMenu.opened(w); w.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
-        let w = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        w.title = "Daylit — Screens"; w.isReleasedWhenClosed = false
-        w.contentViewController = NSHostingController(rootView: ScreensView())
-        w.center(); window = w; AppMenu.opened(w)
-        closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
-            Task { @MainActor in
-                window = nil
-                if let t = closeObserver { NotificationCenter.default.removeObserver(t) }
-                closeObserver = nil
-                PictureWindows.refreshFilters()
-            }
-        }
-        NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil)
-        PictureWindows.refreshFilters()   // the open previews leave this window out too
-    }
+/// What the "New virtual screen" form holds. Owned by the Settings window, so a half-typed size survives a switch of pane.
+@MainActor final class VirtualScreenDraft: ObservableObject {
+    @Published var width = "1920"
+    @Published var height = "1080"
+    @Published var refresh = "60"
+    @Published var hiDPI = false
+    @Published var error: String?
+    @Published var making = false
 }
 
-struct ScreensView: View {
+/// The virtual screens sections of Settings → Virtual Screens & TV Mode (put inside that pane's Form).
+struct VirtualScreensForm: View {
     @ObservedObject private var screens = VirtualScreens.shared
-    @State private var width = "1920"
-    @State private var height = "1080"
-    @State private var refresh = "60"
-    @State private var hiDPI = false
-    @State private var error: String?
-    @State private var making = false
-    /// Screens that can be shown in a window; refreshed when the arrangement changes (only while this window is open).
-    @State private var displays: [(id: CGDirectDisplayID, name: String)] = ScreensView.currentDisplays()
-
-    static func currentDisplays() -> [(id: CGDirectDisplayID, name: String)] {
-        NSScreen.screens.compactMap { s in
-            (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID).map { ($0, s.localizedName) }
-        }
-    }
+    @ObservedObject var draft: VirtualScreenDraft
 
     var body: some View {
-        Form {
-            Section {
-                LabeledContent("Size") {
-                    HStack(spacing: 6) {
-                        TextField("Width", text: $width).labelsHidden().multilineTextAlignment(.trailing).frame(width: 64)
-                        Text("×")
-                        TextField("Height", text: $height).labelsHidden().multilineTextAlignment(.trailing).frame(width: 64)
-                        Text("points").foregroundStyle(.secondary)
-                        Menu("Preset") {
-                            ForEach(VirtualScreen.presets, id: \.label) { p in
-                                Button(p.label) { width = String(p.size.width); height = String(p.size.height) }
-                            }
-                        }.fixedSize()
-                    }
+        Section {
+            LabeledContent("Size") {
+                HStack(spacing: 6) {
+                    TextField("Width", text: $draft.width).labelsHidden().multilineTextAlignment(.trailing).frame(width: 64)
+                    Text("×")
+                    TextField("Height", text: $draft.height).labelsHidden().multilineTextAlignment(.trailing).frame(width: 64)
+                    Text("points").foregroundStyle(.secondary)
+                    Menu("Preset") {
+                        ForEach(VirtualScreen.presets, id: \.label) { p in
+                            Button(p.label) { draft.width = String(p.size.width); draft.height = String(p.size.height) }
+                        }
+                    }.fixedSize()
                 }
-                LabeledContent("Refresh rate") {
-                    HStack(spacing: 6) {
-                        TextField("Refresh rate", text: $refresh).labelsHidden().multilineTextAlignment(.trailing).frame(width: 64)
-                        Text("Hz").foregroundStyle(.secondary)
-                    }
-                }
-                Toggle("HiDPI (twice the pixels, sharp text)", isOn: $hiDPI)
-                HStack {
-                    if let error { Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
-                    Spacer()
-                    Button("Add Virtual Screen") { add() }.disabled(making || screens.entries.count >= VirtualScreen.maxScreens)
-                }
-            } header: { Text("New virtual screen") } footer: {
-                Text("For screen sharing, recordings or a Mac with no monitor. Virtual screens disappear when Daylit quits, and Daylit does not bring them back. On a Mac with no monitor attached, macOS may keep a screen online after it is removed until the Mac restarts.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if !screens.entries.isEmpty {
-                Section("Virtual screens") {
-                    ForEach(screens.entries) { e in
-                        LabeledContent(e.name) {
-                            HStack {
-                                Text(e.spec.summary).foregroundStyle(.secondary)
-                                Button("Remove") { if case .failure(let err) = screens.remove(number: e.id) { error = err.message } else { error = nil } }
-                            }
+            LabeledContent("Refresh rate") {
+                HStack(spacing: 6) {
+                    TextField("Refresh rate", text: $draft.refresh).labelsHidden().multilineTextAlignment(.trailing).frame(width: 64)
+                    Text("Hz").foregroundStyle(.secondary)
+                }
+            }
+            Toggle("HiDPI (twice the pixels, sharp text)", isOn: $draft.hiDPI)
+            HStack {
+                if let error = draft.error { Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+                Spacer()
+                Button("Add Virtual Screen") { add() }.disabled(draft.making || screens.entries.count >= VirtualScreen.maxScreens)
+            }
+        } header: { Text("New virtual screen") } footer: {
+            Text("For screen sharing, recordings or a Mac with no monitor. Virtual screens disappear when Daylit quits, and Daylit does not bring them back. On a Mac with no monitor attached, macOS may keep a screen online after it is removed until the Mac restarts. Adding and removing a screen happens right away.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        if !screens.entries.isEmpty {
+            Section("Virtual screens") {
+                ForEach(screens.entries) { e in
+                    LabeledContent(e.name) {
+                        HStack {
+                            Text(e.spec.summary).foregroundStyle(.secondary)
+                            Button("Remove") { if case .failure(let err) = screens.remove(number: e.id) { draft.error = err.message } else { draft.error = nil } }
                         }
                     }
                 }
             }
-            Section {
-                ForEach(displays, id: \.id) { d in
-                    LabeledContent(d.name) {
-                        Button(PictureWindows.open.contains { $0.displayID == d.id } ? "Show Window" : "Open in Window") {
-                            PictureWindows.show(displayID: d.id, name: d.name)
-                        }
-                    }
-                }
-            } header: { Text("Show a screen in a window") } footer: {
-                Text("A resizable window that stays on top and shows the screen live. macOS asks for the Screen Recording permission the first time; Daylit captures only while a window is open.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .formStyle(.grouped)
-        .frame(width: 470)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
-            displays = Self.currentDisplays()
-        }
-        .onReceive(screens.$entries) { _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { displays = Self.currentDisplays() }
         }
     }
 
     private func add() {
         let t = { (s: String) in s.trimmingCharacters(in: .whitespaces) }
-        guard let w = Int(t(width)), let h = Int(t(height)) else { error = "Width and height must be whole numbers."; return }
-        guard let r = Double(t(refresh).replacingOccurrences(of: ",", with: ".")) else { error = "The refresh rate must be a number."; return }
-        let spec = VirtualScreen.Spec(width: w, height: h, refresh: r, hiDPI: hiDPI)
-        if let p = VirtualScreen.problem(spec) { error = p; return }
-        error = nil; making = true
+        guard let w = Int(t(draft.width)), let h = Int(t(draft.height)) else { draft.error = "Width and height must be whole numbers."; return }
+        guard let r = Double(t(draft.refresh).replacingOccurrences(of: ",", with: ".")) else { draft.error = "The refresh rate must be a number."; return }
+        let spec = VirtualScreen.Spec(width: w, height: h, refresh: r, hiDPI: draft.hiDPI)
+        if let p = VirtualScreen.problem(spec) { draft.error = p; return }
+        draft.error = nil; draft.making = true
         Task { @MainActor in
             // No monitor plugged in: say so first (Nacho's call), and add only when the user chooses Add Anyway.
             var force = false
@@ -316,11 +268,11 @@ struct ScreensView: View {
                 a.informativeText = VirtualScreen.noMonitorWarning
                 a.addButton(withTitle: "Add Anyway")
                 a.addButton(withTitle: "Cancel")
-                guard a.runModal() == .alertFirstButtonReturn else { making = false; return }
+                guard a.runModal() == .alertFirstButtonReturn else { draft.making = false; return }
                 force = true
             }
-            if case .failure(let e) = await screens.add(spec, force: force) { error = e.message }
-            making = false
+            if case .failure(let e) = await screens.add(spec, force: force) { draft.error = e.message }
+            draft.making = false
         }
     }
 }

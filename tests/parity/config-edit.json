@@ -1,6 +1,10 @@
 {
   "about": "Saving into config.json (ConfigPatch.apply / Apply, setLevels / SetLevels, hasComments / HasComments). `out` is the saved file as JSON, or {\"error\": true}.",
   "cases": [
+    {"name": "turning the update check off writes false and keeps the other keys", "fn": "setCheckUpdates", "in": {"original": "{\"custom\": 1, \"source\": \"sun\"}", "on": false}, "out": {"custom": 1, "source": "sun", "checkUpdates": false}},
+    {"name": "turning the update check on removes the key", "fn": "setCheckUpdates", "in": {"original": "{\"checkUpdates\": false, \"source\": \"sun\"}", "on": true}, "out": {"source": "sun"}},
+    {"name": "the update check can be set with no file yet", "fn": "setCheckUpdates", "in": {"original": null, "on": false}, "out": {"checkUpdates": false}},
+    {"name": "a file that is not an object is refused", "fn": "setCheckUpdates", "in": {"original": "[1]", "on": false}, "out": {"error": true}},
     {"name": "a level is added for a monitor with no entry", "fn": "setLevels", "in": {"original": null, "display": "Dell AW3821DW", "suggestedMatch": "AW3821DW", "levels": {"day": 60}}, "out": {"monitors": [{"match": "AW3821DW", "day": 60}]}},
     {"name": "an existing entry is updated and keeps its other keys", "fn": "setLevels", "in": {"original": "{\"custom\": 1, \"monitors\": [{\"match\": \"aw3821\", \"label\": \"Left\", \"contrast\": 50, \"night\": 20}]}", "display": "Dell AW3821DW", "suggestedMatch": "AW3821DW", "levels": {"night": 25, "nightLights": 35}}, "out": {"custom": 1, "monitors": [{"match": "aw3821", "label": "Left", "contrast": 50, "night": 25, "nightLights": 35}]}},
     {"name": "a level above 100 is saved as 100", "fn": "setLevels", "in": {"original": null, "display": "Dell AW3821DW", "suggestedMatch": "AW3821DW", "levels": {"night": 150}}, "out": {"monitors": [{"match": "AW3821DW", "night": 100}]}},

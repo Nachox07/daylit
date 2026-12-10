@@ -406,26 +406,45 @@ import DaylitCore
 
 // MARK: the pane
 
-struct LayoutsPane: View {
+/// The Keep / Go Back question of a layout being tried, and the last refusal. Shown on both screen panes, because a
+/// trial changes the screens whichever pane it was started from, and its countdown must stay in view.
+struct LayoutTrialBanner: View {
     @ObservedObject var c: ScreenLayouts
-    @State private var name = ""
-
     var body: some View {
-        Form {
-            if let t = c.trial.trying {
-                Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label("Keep \"\(t.name)\"? Going back in \(c.trial.secondsLeft(now: c.now) ?? 0) s.", systemImage: "timer").font(.callout.weight(.semibold))
-                        HStack {
-                            Button("Keep") { c.keep() }   // not the default button: Return must not confirm by accident
-                            Button("Go Back") { c.goBack() }.keyboardShortcut(.defaultAction)
-                        }
+        if let t = c.trial.trying {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Keep \"\(t.name)\"? Going back in \(c.trial.secondsLeft(now: c.now) ?? 0) s.", systemImage: "timer").font(.callout.weight(.semibold))
+                    HStack {
+                        Button("Keep") { c.keep() }   // not the default button: Return must not confirm by accident
+                        Button("Go Back") { c.goBack() }.keyboardShortcut(.defaultAction)
                     }
                 }
             }
-            if let m = c.message {
-                Section { Label(m, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.callout) }
-            }
+        }
+        if let m = c.message {
+            Section { Label(m, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.callout) }
+        }
+    }
+}
+
+/// Settings → Screens: each connected screen (mirror it, turn it off keeping its USB, bring it back) and a screen shown in a window.
+struct ScreensPane: View {
+    @ObservedObject var c: ScreenLayouts
+    /// Snapshots pass made-up screens; otherwise the screens macOS has now, refreshed when the arrangement changes.
+    var windowChoices: [(id: CGDirectDisplayID, name: String)]? = nil
+    var showVirtual: () -> Void = {}
+    @State private var displays: [(id: CGDirectDisplayID, name: String)] = ScreensPane.currentDisplays()
+
+    static func currentDisplays() -> [(id: CGDirectDisplayID, name: String)] {
+        NSScreen.screens.compactMap { s in
+            (s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID).map { ($0, s.localizedName) }
+        }
+    }
+
+    var body: some View {
+        Form {
+            LayoutTrialBanner(c: c)
             Section {
                 if c.screens.isEmpty {
                     Label("No screens could be read.", systemImage: "display.trianglebadge.exclamationmark").foregroundStyle(.secondary)
@@ -456,6 +475,46 @@ struct LayoutsPane: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
+                ForEach(windowChoices ?? displays, id: \.id) { d in
+                    LabeledContent(d.name) {
+                        Button(PictureWindows.open.contains { $0.displayID == d.id } ? "Show Window" : "Open in Window") {
+                            PictureWindows.show(displayID: d.id, name: d.name)
+                        }
+                    }
+                }
+            } header: { Text("Show a screen in a window") } footer: {
+                Text("A resizable window that stays on top and shows the screen live. macOS asks for the Screen Recording permission the first time; Daylit captures only while a window is open.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                Button("Add a Virtual Screen…", action: showVirtual)
+            } footer: {
+                Text("Virtual screens and TV mode are on the Virtual Screens & TV Mode page.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .onAppear { c.refresh(); displays = Self.currentDisplays() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            c.refresh(); displays = Self.currentDisplays()
+        }
+        .onReceive(VirtualScreens.shared.$entries) { _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { displays = Self.currentDisplays() }
+        }
+    }
+
+    private func status(_ s: ScreenLayouts.Screen) -> String {
+        s.pictureOff ? "Picture off, USB on" : s.off ? "Mirrored by Daylit" : s.mirrors ? "Mirroring" : s.main ? "Main" : ""
+    }
+}
+
+/// Settings → Layouts: the saved layouts.
+struct LayoutsPane: View {
+    @ObservedObject var c: ScreenLayouts
+    @State private var name = ""
+
+    var body: some View {
+        Form {
+            LayoutTrialBanner(c: c)
+            Section {
                 if c.layouts.isEmpty {
                     Text("No layouts yet. Arrange your screens, then save them here.").foregroundStyle(.secondary)
                 }
@@ -474,17 +533,13 @@ struct LayoutsPane: View {
                     TextField("Name", text: $name).onSubmit(save)
                     Button("Save Current Layout", action: save).disabled(DisplayLayouts.cleanName(name) == nil)
                 }
-            } header: { Text("Layouts") } footer: {
+            } header: { Text("Saved layouts") } footer: {
                 Text("A layout holds which screen is main, where each sits, what mirrors what and each screen's resolution and refresh rate, by screen. It applies only when every screen in it is connected, and then changes everything or nothing. It goes back by itself in \(Int(ModeSession.window)) seconds unless you keep it.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
         .onAppear { c.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in c.refresh() }
-    }
-
-    private func status(_ s: ScreenLayouts.Screen) -> String {
-        s.pictureOff ? "Picture off, USB on" : s.off ? "Mirrored by Daylit" : s.mirrors ? "Mirroring" : s.main ? "Main" : ""
     }
 
     private func save() {

@@ -91,7 +91,7 @@ public struct TokenReads: Sendable {
         guard !tried.contains(service) else { return nil }   // this launch already tried and could not read it
         tried.insert(service)
         guard let token = kc.readLegacy(service: service, account: item.account) else {
-            log("token: could not read the keychain item; paste the token again with Home Assistant Token… or restart Daylit")
+            log("token: could not read the keychain item; paste the token again in Settings → Home Assistant or restart Daylit")
             return nil
         }
         switch TokenItems.replace(item, with: token, service: service, in: kc) {

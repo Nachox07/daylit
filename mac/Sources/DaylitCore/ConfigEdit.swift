@@ -274,4 +274,23 @@ extension ConfigPatch {
         if let err = c.validate() { throw ConfigEditError.invalid(err) }
         return out
     }
+
+    /// The file with only `checkUpdates` changed: on removes the key (on is the default), off writes false. Everything else is
+    /// kept; comments are not (the file is written back as plain JSON, as every Settings write does). Throws when the file is
+    /// not a JSON object or the result would not load.
+    public static func setCheckUpdates(_ on: Bool, in original: Data?) throws -> Data {
+        var root: [String: Any] = [:]
+        if let d = original, !d.isEmpty {
+            guard let o = try JSONSerialization.jsonObject(with: ConfigText.relaxed(d)) as? [String: Any] else {
+                throw ConfigEditError.notAnObject
+            }
+            root = o
+        }
+        root["checkUpdates"] = on ? nil : false
+        root = asTyped(root) as? [String: Any] ?? root
+        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        let c = try JSONDecoder().decode(Config.self, from: out)
+        if let err = c.validate() { throw ConfigEditError.invalid(err) }
+        return out
+    }
 }

@@ -392,6 +392,17 @@ static class ConfigPatch {
         return text;
     }
 
+    /// The file with only `checkUpdates` changed: on removes the key (on is the default), off writes false. Everything else is
+    /// kept; comments are not (check HasComments first). Throws when the file is not a JSON object or the result would not load.
+    public static string SetCheckUpdates(bool on, string? original) {
+        var root = string.IsNullOrWhiteSpace(original) ? new JsonObject()
+                 : JsonNode.Parse(original, documentOptions: Read) as JsonObject ?? throw new InvalidDataException("config.json is not a JSON object");
+        if (on) root.Remove("checkUpdates"); else root["checkUpdates"] = false;
+        var text = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+        Check(text);
+        return text;
+    }
+
     /// Throws when the saved text would not load: not JSON for a config, or a value that fails a check. A source it
     /// cannot use yet (Home Assistant mode with no address) still saves; the panel says what is missing (as on macOS).
     static void Check(string text) {
