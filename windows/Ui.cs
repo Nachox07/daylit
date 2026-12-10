@@ -397,12 +397,14 @@ sealed class Flyout : Window {
                 s.IsEnabled = m.Usable;
                 card.Opacity = m.Usable ? 1 : 0.55;
                 note.Cursor = m.Manual ? WI.Cursors.Hand : null;
-                note.ToolTip = m.Manual ? "Set by hand: follows the automatic level this far from it until the sun sets. Click to go back to automatic." : null;
+                note.ToolTip = m.Manual ? "Set by hand: follows the automatic level this far from it until the sun sets. Click to go back to automatic."
+                    : m.D.Hdr ? (m.SdrFailing ? "HDR is on and Windows did not keep the SDR white level Daylit asked for. See daylit.log." : "HDR is on: brightness goes through Windows' SDR content brightness, not DDC/CI.") : null;
                 note.Text = m.Soft ? (m.Manual ? "manual ✕" : "software dimming") : m.Untried ? "level not reported" : m.Reads == ReadState.Silent ? "refused (DDC/CI off?)"
-                          : !m.On ? "no control: turn on HDR, or DDC/CI in its menu" : m.Manual ? "manual ✕" : m.D.Hdr ? "HDR"
+                          : !m.On ? "no control: turn on HDR, or DDC/CI in its menu" : m.Manual ? "manual ✕" : m.D.Hdr ? (m.SdrFailing ? "HDR: change not kept" : "HDR")
                           : m.Reads == ReadState.WriteOnly ? "no readback" : "";
                 if (m.Cur is int c) {
-                    bool held = s.IsMouseCaptureWithin || (DateTime.UtcNow - m.UserTouched).TotalSeconds < 1.5;
+                    // A level from a hotkey glides at once, like the Mac's: only the hand on the slider holds it back.
+                    bool held = s.IsMouseCaptureWithin || (!m.ByKey && (DateTime.UtcNow - m.UserTouched).TotalSeconds < 1.5);
                     if (!held) Glide.To(s, Math.Clamp(c, 0, 100), animate: IsVisible && SystemParameters.ClientAreaAnimation);
                     pct.Text = (held ? (int)Math.Round(s.Value) : c) + "%";
                 } else { pct.Text = "–"; if (m.Untried && !s.IsMouseCaptureWithin) Glide.To(s, 50, animate: false); }
@@ -490,7 +492,9 @@ sealed class Flyout : Window {
 /// The glide runs on an attached value that copies itself into the slider, so the slider's own value is never held
 /// by an animation and the hand can always take it.
 static class Glide {
-    public static readonly TimeSpan Duration = TimeSpan.FromMilliseconds(180);
+    /// The times and the curve are Rules.cs Motion, shared with the Mac (tests/parity/motion.json).
+    public static readonly TimeSpan Duration = TimeSpan.FromSeconds(Motion.GlideSeconds);
+    public static readonly IEasingFunction Ease = new GlideEase();
     static readonly DependencyProperty ShownProperty = DependencyProperty.RegisterAttached("Shown", typeof(double), typeof(Glide),
         new PropertyMetadata(0.0, (d, e) => Copy((Slider)d, (double)e.NewValue)));
     static readonly DependencyProperty TargetProperty = DependencyProperty.RegisterAttached("Target", typeof(double), typeof(Glide),
@@ -505,9 +509,9 @@ static class Glide {
         var target = (double)s.GetValue(TargetProperty);
         s.SetValue(TargetProperty, v);
         if (s.Value == v && !(bool)s.GetValue(RunningProperty)) return;
-        if (!animate || double.IsNaN(target)) { Stop(s); Copy(s, v); return; }
+        if (!animate || double.IsNaN(target) || !Motion.Glides(s.Value, v)) { Stop(s); Copy(s, v); return; }
         if ((bool)s.GetValue(RunningProperty) && target == v) return;   // already on its way there
-        var a = new DoubleAnimation(s.Value, v, Duration) { EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut } };
+        var a = new DoubleAnimation(s.Value, v, Duration) { EasingFunction = Ease };
         a.Completed += (_, _) => s.SetValue(RunningProperty, false);
         s.SetValue(RunningProperty, true);
         s.BeginAnimation(ShownProperty, a);
@@ -523,10 +527,20 @@ static class Glide {
         Copy(s, now);
     }
 
+    /// The glide's in-between values are not whole points: the slider's snap to whole ticks would turn a smooth
+    /// glide into steps, so it is off for the copy and back on for the hand.
     static void Copy(Slider s, double v) {
         Moving = true;
-        try { s.Value = v; } finally { Moving = false; }
+        var snap = s.IsSnapToTickEnabled;
+        try { s.IsSnapToTickEnabled = false; s.Value = v; } finally { s.IsSnapToTickEnabled = snap; Moving = false; }
     }
+}
+
+/// Motion.Ease as a WPF easing function (EaseIn mode: the curve is used as it is, not mirrored).
+sealed class GlideEase : EasingFunctionBase {
+    public GlideEase() { EasingMode = EasingMode.EaseIn; }
+    protected override double EaseInCore(double normalizedTime) => Motion.Ease(normalizedTime);
+    protected override Freezable CreateInstanceCore() => new GlideEase();
 }
 
 sealed class Osd : Window {
@@ -541,7 +555,7 @@ sealed class Osd : Window {
     readonly TextBlock icon = new() { Text = Palette.SunHigh, FontFamily = Palette.Icons, FontSize = 16, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
     readonly Border panel, track = new() { Height = 4, CornerRadius = new CornerRadius(2) }, fill = new() { Height = 4, CornerRadius = new CornerRadius(2) };
     readonly Grid bar = new() { Margin = new Thickness(0, 10, 0, 0) };
-    readonly DispatcherTimer hideT = new() { Interval = TimeSpan.FromMilliseconds(1200) };
+    readonly DispatcherTimer hideT = new() { Interval = TimeSpan.FromSeconds(Motion.HoldSeconds) };
     IntPtr hwnd;
 
     public Osd() {
@@ -568,7 +582,7 @@ sealed class Osd : Window {
         hideT.Tick += (_, _) => {
             hideT.Stop();
             fadingOut = true;
-            var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(300));
+            var fade = new DoubleAnimation(0, TimeSpan.FromSeconds(Motion.FadeOutSeconds)) { EasingFunction = Glide.Ease };
             fade.Completed += (_, _) => { if (!hideT.IsEnabled) Hide(); };
             BeginAnimation(OpacityProperty, fade);
         };
@@ -581,7 +595,7 @@ sealed class Osd : Window {
         var appearing = !IsVisible || fadingOut || gdi != shownOn;
         shownOn = gdi; fadingOut = false;
         Fill(name, v, animate: motion && !appearing);
-        if (appearing && motion) BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(150)));
+        if (appearing && motion) BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromSeconds(Motion.FadeInSeconds)) { EasingFunction = Glide.Ease });
         else { BeginAnimation(OpacityProperty, null); Opacity = 1; }
         if (!IsVisible) Show();
         var b = (WF.Screen.AllScreens.FirstOrDefault(s => s.DeviceName == gdi) ?? WF.Screen.PrimaryScreen!).Bounds;
@@ -598,7 +612,7 @@ sealed class Osd : Window {
         label.Text = name; pct.Text = v + "%";
         if (animate) {
             // No From: a key held down starts each glide where the last one is, so it never jumps back.
-            BeginAnimation(ShownProperty, new DoubleAnimation(v, Glide.Duration) { EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut } });
+            BeginAnimation(ShownProperty, new DoubleAnimation(v, Glide.Duration) { EasingFunction = Glide.Ease });
         } else {
             BeginAnimation(ShownProperty, null);
             Shown = v;

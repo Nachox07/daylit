@@ -837,3 +837,43 @@ public enum ShortcutRule {
         return nil
     }
 }
+
+/// How the panel's sliders and the on-screen indicator move when a level changes from outside the slider (keys,
+/// hotkeys, automatic): the same times and the same curve on both apps (tests/parity/motion.json), so the Windows
+/// glide cannot drift from the Mac one. The platforms only draw it; hardware writes are never animated.
+public enum Motion {
+    /// The bar and the panel slider glide to a new level in this long; a new level mid-way retargets from where it is.
+    public static let glideSeconds = 0.18
+    /// The indicator fades in this long (not when it is already showing), stays this long after the last press, then fades out.
+    public static let fadeInSeconds = 0.15
+    public static let holdSeconds = 1.2
+    public static let fadeOutSeconds = 0.3
+    /// The one curve for every glide and fade: a cubic Bézier from (0,0) to (1,1) with these control points
+    /// (CSS ease-out), as a decelerating movement.
+    public static let curve: (x1: Double, y1: Double, x2: Double, y2: Double) = (0, 0, 0.58, 1)
+
+    /// The share of the way travelled after `t` (0…1) of the time: 0 at the start, 1 at the end, fast at first.
+    public static func ease(_ t: Double) -> Double {
+        guard t.isFinite else { return 1 }
+        let t = min(1, max(0, t))
+        func bezier(_ s: Double, _ a: Double, _ b: Double) -> Double {
+            let u = 1 - s
+            return 3 * u * u * s * a + 3 * u * s * s * b + s * s * s
+        }
+        var lo = 0.0, hi = 1.0
+        for _ in 0..<40 {   // x grows with s, so halve until x(s) = t
+            let mid = (lo + hi) / 2
+            if bezier(mid, curve.x1, curve.x2) < t { lo = mid } else { hi = mid }
+        }
+        return bezier((lo + hi) / 2, curve.y1, curve.y2)
+    }
+
+    /// Whether a change from `from` to `to` is worth a glide: under one point (the hand's own change arriving rounded)
+    /// the level just takes its value.
+    public static func glides(from: Double, to: Double) -> Bool { abs(to - from) >= 1 }
+
+    /// The level shown `elapsed` seconds into a glide from `from` to `to`.
+    public static func shown(from: Double, to: Double, elapsed: Double) -> Double {
+        from + (to - from) * ease(elapsed / glideSeconds)
+    }
+}

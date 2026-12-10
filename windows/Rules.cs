@@ -840,3 +840,64 @@ static class HaCacheRule {
         return parts.All(p => p == "") ? null : string.Join("|", parts);
     }
 }
+
+/// How a display's HDR state and its SDR white level are read and written (Windows only: the macOS twin is the system
+/// brightness API, which needs none of this). The SDR white level is what the Settings "SDR content brightness" slider
+/// sets: raw 1000 is 80 nits and 6000 is 480 nits, so the slider's 0-100 is 1000 + 50 per step.
+static class SdrWhite {
+    public const uint RawMin = 1000, RawMax = 6000, RawPerStep = 50;
+    /// Windows 11 24H2 and later can have wide color (Auto Color Management) on with HDR off, and then the older
+    /// "advanced color enabled" bit is set while there is no HDR at all.
+    public const int ModeSdr = 0, ModeWideColor = 1, ModeHdr = 2;
+
+    /// 0-100 to the raw level Windows takes.
+    public static uint ToRaw(int pct) => RawMin + (uint)Math.Clamp(pct, 0, 100) * RawPerStep;
+    /// The raw level to 0-100; null for a value Windows would not report for a working display. A level above the slider's
+    /// top (another program's boost) reads as 100.
+    public static int? ToPercent(uint raw) => raw < RawMin ? null : (int)Math.Min(100, Math.Round((raw - RawMin) / (double)RawPerStep, MidpointRounding.AwayFromZero));
+    /// Whether the level read back after a write is the one asked for. Windows may round to its own steps, so one step either way counts.
+    public static bool Took(int sent, int? readBack) => readBack is int r && Math.Abs(r - Math.Clamp(sent, 0, 100)) <= 1;
+
+    /// Writes in a row Windows did not keep before DDC/CI is tried instead: one miss can be a display change in progress.
+    public static bool GiveUp(int fails) => fails >= 2;
+
+    /// Whether a display is in HDR. `mode` is the active color mode from the newer query (Windows 11 24H2+), null when the
+    /// system does not answer it; then the older bit says (advanced color enabled, bit 1).
+    public static bool IsHdr(int? mode, uint legacyValue) => mode is int m ? m == ModeHdr : (legacyValue & 2) != 0;
+}
+
+/// How the panel's sliders and the on-screen indicator move when a level changes from outside the slider (keys,
+/// hotkeys, automatic): the same times and the same curve on both apps (tests/parity/motion.json), so the Windows
+/// glide cannot drift from the Mac one. The platforms only draw it; hardware writes are never animated.
+static class Motion {
+    /// The bar and the panel slider glide to a new level in this long; a new level mid-way retargets from where it is.
+    public const double GlideSeconds = 0.18;
+    /// The indicator fades in this long (not when it is already showing), stays this long after the last press, then fades out.
+    public const double FadeInSeconds = 0.15, HoldSeconds = 1.2, FadeOutSeconds = 0.3;
+    /// The one curve for every glide and fade: a cubic Bézier from (0,0) to (1,1) with these control points
+    /// (CSS ease-out), as a decelerating movement.
+    public const double X1 = 0, Y1 = 0, X2 = 0.58, Y2 = 1;
+
+    /// The share of the way travelled after `t` (0…1) of the time: 0 at the start, 1 at the end, fast at first.
+    public static double Ease(double t) {
+        if (!double.IsFinite(t)) return 1;
+        t = Math.Min(1, Math.Max(0, t));
+        static double Bezier(double s, double a, double b) {
+            double u = 1 - s;
+            return 3 * u * u * s * a + 3 * u * s * s * b + s * s * s;
+        }
+        double lo = 0, hi = 1;
+        for (int n = 0; n < 40; n++) {   // x grows with s, so halve until x(s) = t
+            double mid = (lo + hi) / 2;
+            if (Bezier(mid, X1, X2) < t) lo = mid; else hi = mid;
+        }
+        return Bezier((lo + hi) / 2, Y1, Y2);
+    }
+
+    /// Whether a change from `from` to `to` is worth a glide: under one point (the hand's own change arriving rounded)
+    /// the level just takes its value.
+    public static bool Glides(double from, double to) => Math.Abs(to - from) >= 1;
+
+    /// The level shown `elapsed` seconds into a glide from `from` to `to`.
+    public static double Shown(double from, double to, double elapsed) => from + (to - from) * Ease(elapsed / GlideSeconds);
+}

@@ -23,6 +23,7 @@ public class ParityTests {
         ["display-off.json"] = DisplayOffCases,
         ["dim-below.json"] = DimBelowCases,
         ["soft-dim.json"] = SoftDimCases,
+        ["motion.json"] = MotionCases,
     };
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -134,6 +135,25 @@ public class ParityTests {
             case "nextAfterRefusal": return SoftDim.NextAfterRefusal(Num(i["depth"]));
             case "noHardware": return SoftDim.NoHardware(Int(i["failedReads"]), Bool(i["readable"]), Bool(i["writeOnly"]), Bool(i["writeFailing"]), Bool(i["latched"]));
             case "startLevel": return SoftDim.StartLevel(OptInt(i["lastSet"]));
+            default: throw new UnknownFunction(fn);
+        }
+    }
+
+    static JsonNode? MotionCases(string fn, JsonObject i) {
+        static double R6(double v) => Math.Round(v, 6, MidpointRounding.AwayFromZero);
+        switch (fn) {
+            case "constant":
+                switch (Str(i["name"])) {
+                    case "glideSeconds": return Motion.GlideSeconds;
+                    case "fadeInSeconds": return Motion.FadeInSeconds;
+                    case "holdSeconds": return Motion.HoldSeconds;
+                    case "fadeOutSeconds": return Motion.FadeOutSeconds;
+                    case "curve": return new JsonArray(Motion.X1, Motion.Y1, Motion.X2, Motion.Y2);
+                    default: throw new UnknownFunction("constant " + Str(i["name"]));
+                }
+            case "ease": return R6(Motion.Ease(Num(i["t"])));
+            case "glides": return Motion.Glides(Num(i["from"]), Num(i["to"]));
+            case "shown": return R6(Motion.Shown(Num(i["from"]), Num(i["to"]), Num(i["elapsed"])));
             default: throw new UnknownFunction(fn);
         }
     }

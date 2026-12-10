@@ -12,6 +12,7 @@ final class ParityTests: XCTestCase {
         "update.json": update, "ha-numbers.json": haNumbers, "levels.json": levels, "hold.json": hold,
         "config-load.json": config, "config-edit.json": configEdit, "suggest.json": suggest, "ha-cache.json": haCache, "read-state.json": readState,
         "write-commit.json": writeCommitCase, "inputs.json": inputs, "volume.json": volume, "display-off.json": displayOff, "color.json": color, "dim-below.json": dimBelow, "soft-dim.json": softDim,
+        "motion.json": motion,
     ]
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -136,6 +137,25 @@ final class ParityTests: XCTestCase {
         case "noHardware":
             return SoftDim.noHardware(failedReads: int(i["failedReads"]), readable: bool(i["readable"]), writeOnly: bool(i["writeOnly"]), writeFailing: bool(i["writeFailing"]), latched: bool(i["latched"]))
         case "startLevel": return SoftDim.startLevel(lastSet: optInt(i["lastSet"])).map { $0 as Any } ?? NSNull()
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
+
+    static func motion(_ fn: String, _ i: [String: Any]) throws -> Any {
+        func r6(_ v: Double) -> Double { (v * 1_000_000).rounded() / 1_000_000 }
+        switch fn {
+        case "constant":
+            switch str(i["name"]) {
+            case "glideSeconds": return Motion.glideSeconds
+            case "fadeInSeconds": return Motion.fadeInSeconds
+            case "holdSeconds": return Motion.holdSeconds
+            case "fadeOutSeconds": return Motion.fadeOutSeconds
+            case "curve": return [Motion.curve.x1, Motion.curve.y1, Motion.curve.x2, Motion.curve.y2]
+            case let n: throw UnknownFunction(fn: "constant " + n)
+            }
+        case "ease": return r6(Motion.ease(num(i["t"])))
+        case "glides": return Motion.glides(from: num(i["from"]), to: num(i["to"]))
+        case "shown": return r6(Motion.shown(from: num(i["from"]), to: num(i["to"]), elapsed: num(i["elapsed"])))
         default: throw UnknownFunction(fn: fn)
         }
     }
