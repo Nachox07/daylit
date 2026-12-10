@@ -401,6 +401,7 @@ sealed class Mon {
     public double? RemoteValue;                // its value then
     public bool Manual;                        // automatic mode is holding a hand-set value
     public DateTime UserTouched;               // last slider / hotkey change; ticks leave the slider alone just after
+    public bool ByKey;                         // that change came from a hotkey: the open panel glides to it at once instead of waiting out UserTouched
     public ReadState Reads = ReadState.Unknown; // DDC only: does it report its level (Rules.cs)
     public bool WriteFailing;                  // the last automatic write was refused (logged once, retried each tick)
     public int? Applied;                       // DDC: the level the monitor last took (ReadRules.AppliedAfter)

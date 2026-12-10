@@ -363,7 +363,7 @@ sealed partial class Controller {
         var m = Mons.FirstOrDefault(x => x.Usable && x.D.Gdi == gdi) ?? Mons.FirstOrDefault(x => x.On);
         if (m == null) { _ = Tick("hotkey"); return; }   // nothing read yet (e.g. DDC was slow at start): read now
         int v = Math.Clamp((m.Cur ?? 50) + (up ? 1 : -1) * (fine ? 1 : 6), 0, 100);   // 50: a monitor that doesn't report its level
-        UserSet(m, v);
+        UserSet(m, v, byKey: true);
         panel.Sync();
         osd.Flash(m.Label, v, m.D.Gdi);
     }
@@ -451,14 +451,14 @@ sealed partial class Controller {
         RegisterShortcuts();
     }
 
-    public void UserSet(Mon m, int v) {
-        m.Cur = v; m.UserTouched = DateTime.UtcNow; m.Touched = true; m.WriteSoon(v, SliderReverted);
+    public void UserSet(Mon m, int v, bool byKey = false) {
+        m.Cur = v; m.ByKey = byKey; m.UserTouched = DateTime.UtcNow; m.Touched = true; m.WriteSoon(v, SliderReverted);
         if (!Settings.SyncMonitors || Mons.Count < 2) return;
         // Sync: the other monitors follow with the offsets captured when sync was switched on.
         AdoptSync();
         var follow = syncOffsets.Follow(m.Key, v, Mons.Select(x => x.Key));
         foreach (var o in Mons)
-            if (o != m && o.Usable && follow.TryGetValue(o.Key, out var lv) && o.Cur != lv) { o.Cur = lv; o.Touched = true; o.WriteSoon(lv, SliderReverted); }
+            if (o != m && o.Usable && follow.TryGetValue(o.Key, out var lv) && o.Cur != lv) { o.Cur = lv; o.ByKey = byKey; o.Touched = true; o.WriteSoon(lv, SliderReverted); }
         panel.Sync();
     }
 
