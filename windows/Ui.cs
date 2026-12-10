@@ -364,9 +364,10 @@ sealed class Flyout : Window {
                 s.IsEnabled = m.Usable;
                 card.Opacity = m.Usable ? 1 : 0.55;
                 note.Cursor = m.Manual ? WI.Cursors.Hand : null;
-                note.ToolTip = m.Manual ? "Set by hand: follows the automatic level this far from it until the sun sets. Click to go back to automatic." : null;
+                note.ToolTip = m.Manual ? "Set by hand: follows the automatic level this far from it until the sun sets. Click to go back to automatic."
+                    : m.D.Hdr ? (m.SdrFailing ? "HDR is on and Windows did not keep the SDR white level Daylit asked for. See daylit.log." : "HDR is on: brightness goes through Windows' SDR content brightness, not DDC/CI.") : null;
                 note.Text = m.Soft ? (m.Manual ? "manual ✕" : "software dimming") : m.Untried ? "level not reported" : m.Reads == ReadState.Silent ? "refused (DDC/CI off?)"
-                          : !m.On ? "no control: turn on HDR, or DDC/CI in its menu" : m.Manual ? "manual ✕" : m.D.Hdr ? "HDR"
+                          : !m.On ? "no control: turn on HDR, or DDC/CI in its menu" : m.Manual ? "manual ✕" : m.D.Hdr ? (m.SdrFailing ? "HDR: change not kept" : "HDR")
                           : m.Reads == ReadState.WriteOnly ? "no readback" : "";
                 if (m.Cur is int c) {
                     bool held = s.IsMouseCaptureWithin || (DateTime.UtcNow - m.UserTouched).TotalSeconds < 1.5;

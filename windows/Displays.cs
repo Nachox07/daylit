@@ -1,5 +1,6 @@
 // Monitor detection and brightness control.
-//  - HDR on:  Windows "SDR content brightness" (many monitors ignore DDC brightness while HDR is on).
+//  - HDR on:  Windows "SDR content brightness" (many monitors ignore DDC brightness while HDR is on). Every write is
+//             read back; a level Windows did not keep counts as refused (SdrWhite.Took).
 //  - HDR off: DDC/CI brightness (VCP 0x10).
 using System.IO;
 using System.Runtime.InteropServices;
@@ -34,6 +35,8 @@ static class Native {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct SourceName { public Header H; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Gdi; }
     [StructLayout(LayoutKind.Sequential)] struct ColorInfo { public Header H; public uint Value; public int Encoding; public uint Bits; }
+    // DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2 (Windows 11 24H2+): flag bits, encoding, bits per channel, active color mode.
+    [StructLayout(LayoutKind.Sequential)] struct ColorInfo2 { public Header H; public uint Value; public int Encoding; public uint Bits; public int Mode; }
     [StructLayout(LayoutKind.Sequential)] struct WhiteGet { public Header H; public uint Level; }
     [StructLayout(LayoutKind.Sequential)] struct WhiteSet { public Header H; public uint Level; public byte Final; }
 
@@ -42,10 +45,11 @@ static class Native {
     [DllImport("user32", EntryPoint = "DisplayConfigGetDeviceInfo")] static extern int Get(ref TargetName r);
     [DllImport("user32", EntryPoint = "DisplayConfigGetDeviceInfo")] static extern int Get(ref SourceName r);
     [DllImport("user32", EntryPoint = "DisplayConfigGetDeviceInfo")] static extern int Get(ref ColorInfo r);
+    [DllImport("user32", EntryPoint = "DisplayConfigGetDeviceInfo")] static extern int Get(ref ColorInfo2 r);
     [DllImport("user32", EntryPoint = "DisplayConfigGetDeviceInfo")] static extern int Get(ref WhiteGet r);
     [DllImport("user32", EntryPoint = "DisplayConfigSetDeviceInfo")] static extern int Set(ref WhiteSet r);
 
-    const int GET_SOURCE_NAME = 1, GET_TARGET_NAME = 2, GET_ADVANCED_COLOR = 9, GET_SDR_WHITE = 11;
+    const int GET_SOURCE_NAME = 1, GET_TARGET_NAME = 2, GET_ADVANCED_COLOR = 9, GET_SDR_WHITE = 11, GET_ADVANCED_COLOR_2 = 15;
     const int SET_SDR_WHITE = unchecked((int)0xFFFFFFEE);   // undocumented; what the Settings slider uses
     // Output technologies of built-in panels: INTERNAL, DISPLAYPORT_EMBEDDED, UDI_EMBEDDED.
     static bool IsInternal(int tech) => tech == unchecked((int)0x80000000) || tech == 11 || tech == 13;
@@ -65,22 +69,42 @@ static class Native {
             if (Get(ref tn) != 0 || Get(ref sn) != 0) continue;
             list.Add(new Display { Friendly = DisplayName.Label(tn.Friendly, list.Count), Gdi = sn.Gdi ?? "", DevicePath = tn.Path ?? "", Adapter = p.Tgt.Adapter, TargetId = p.Tgt.Id,
                                    Internal = IsInternal(p.Tgt.Tech) || IsInternal(tn.Tech),
-                                   Hdr = Get(ref ci) == 0 && (ci.Value & 2) != 0 });
+                                   Hdr = IsHdr(p.Tgt.Adapter, p.Tgt.Id, ref ci) });
         }
         foreach (var d in list) d.SharedGdi = list.Count(x => x.Gdi == d.Gdi) > 1;
         return list;
     }
 
-    // SDR content brightness: level 1000..6000 (80..480 nits) = Settings slider 0..100.
+    /// HDR is on when the active color mode (Windows 11 24H2+) says so. Older systems do not answer that query, and then the
+    /// "advanced color enabled" bit does: on 24H2 that bit is also set for wide color with HDR off, so it is not asked first.
+    static bool IsHdr(LUID adapter, uint id, ref ColorInfo legacy) {
+        var c2 = new ColorInfo2 { H = H<ColorInfo2>(GET_ADVANCED_COLOR_2, adapter, id) };
+        int? mode = null;
+        try { if (Get(ref c2) == 0 && c2.Mode is >= 0 and <= 2) mode = c2.Mode; } catch { }   // an old Windows: no such request
+        if (mode != null) return SdrWhite.IsHdr(mode, 0);
+        return Get(ref legacy) == 0 && SdrWhite.IsHdr(null, legacy.Value);
+    }
+
+    // SDR content brightness: level 1000..6000 (80..480 nits) = Settings slider 0..100 (SdrWhite).
     public static int? GetSdr(Display d) {
         var w = new WhiteGet { H = H<WhiteGet>(GET_SDR_WHITE, d.Adapter, d.TargetId) };
-        if (Get(ref w) != 0 || w.Level < 1000) return null;
-        return (int)Math.Round((w.Level - 1000) / 50.0, MidpointRounding.AwayFromZero);
+        return Get(ref w) != 0 ? null : SdrWhite.ToPercent(w.Level);
     }
-    /// True when Windows accepted the change.
+    /// True when Windows accepted the change and, read back, holds it: the request can return success and change nothing.
     public static bool SetSdr(Display d, int v) {
-        var w = new WhiteSet { H = H<WhiteSet>(SET_SDR_WHITE, d.Adapter, d.TargetId), Level = (uint)(1000 + Math.Clamp(v, 0, 100) * 50), Final = 1 };
-        return Set(ref w) == 0;
+        var w = new WhiteSet { H = H<WhiteSet>(SET_SDR_WHITE, d.Adapter, d.TargetId), Level = SdrWhite.ToRaw(v), Final = 1 };
+        if (Set(ref w) != 0) return Failed(d, $"Windows refused SDR white level {w.Level}");
+        var now = GetSdr(d);
+        if (SdrWhite.Took(v, now)) { sdrFailed.TryRemove(d.Key, out _); return true; }
+        return Failed(d, $"it kept SDR white level {now?.ToString() ?? "unknown"}% after a request for {Math.Clamp(v, 0, 100)}%");
+    }
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> sdrFailed = new();
+    /// Logged once per monitor and reason, not at every tick or slider step.
+    static bool Failed(Display d, string why) {
+        if (sdrFailed.TryGetValue(d.Key, out var was) && was == why) return false;
+        sdrFailed[d.Key] = why;
+        Log.Write($"hdr: {d.Friendly}: {why}; brightness has no effect there");
+        return false;
     }
 }
 
@@ -473,7 +497,7 @@ sealed class Mon {
     /// DDC came back (or software brightness was turned off): the hand-set bookkeeping on the software scale is void.
     public volatile bool ControlChanged;
     /// Config reload: nothing of software brightness is carried over (the ramp itself is restored by the caller).
-    public void ResetSoft() { softActive = false; softWant = null; softStarted = false; noDdc = false; readFails = 0; }
+    public void ResetSoft() { HdrViaDdc = false; sdrFails = 0; SdrFailing = false; softActive = false; softWant = null; softStarted = false; noDdc = false; readFails = 0; }
     /// Software dimming in force for this monitor: below the monitor's lowest level (DimBelow), or all of the scale
     /// when it is Soft (SoftDim.MaxDepth). The config value, 0 in HDR (gamma ramps do nothing there), and less once
     /// Windows has refused a ramp that dark.
@@ -494,7 +518,7 @@ sealed class Mon {
 
     /// The monitor's level as a position on its scale: DDC or SDR white level, with the picture factor in force.
     public int? Read() {
-        if (D.Hdr) { noDdc = false; LeaveSoft(); return Native.GetSdr(D); }
+        if (D.Hdr) { noDdc = false; LeaveSoft(); return HdrViaDdc ? Ddc.Get(D.Gdi) : Native.GetSdr(D); }
         if (Gamma.Applied(D) < 1) Gamma.Verify(D);   // another program may have replaced the ramp
         if (Ddc.Get(D.Gdi) is int h) { noDdc = false; readFails = 0; LeaveSoft(); return DimBelow.Scale(h, Gamma.Applied(D), Dim); }
         readFails++;
@@ -517,7 +541,27 @@ sealed class Mon {
         Log.Write($"display: {Label} no longer uses software brightness");
     }
     /// An automatic level; false when the monitor did not take it.
-    public bool Write(int v) => D.Hdr ? Native.SetSdr(D, v) : Soft ? WriteSoft(v) : WriteScale(v);
+    public bool Write(int v) => D.Hdr ? WriteHdr(v) : Soft ? WriteSoft(v) : WriteScale(v);
+    /// The SDR white level was asked for and Windows did not keep it (the panel says so).
+    public volatile bool SdrFailing;
+    /// With HDR on, DDC/CI is used because Windows kept none of the SDR white levels asked for (see WriteHdr).
+    public volatile bool HdrViaDdc;
+    int sdrFails;
+    /// The control brightness goes through now, as the log and `--list-monitors` name it.
+    public string Control => D.Hdr ? (HdrViaDdc ? "ddc" : "sdr-white-level") : Soft ? "software" : "ddc";
+    /// HDR on: the SDR white level, read back after each write. When Windows keeps none of two levels in a row, the
+    /// monitor is tried over DDC/CI instead (some accept it in HDR) and the log says so; a display change, HDR toggle or reload tries the SDR level again.
+    bool WriteHdr(int v) {
+        if (!HdrViaDdc) {
+            if (Native.SetSdr(D, v)) { sdrFails = 0; SdrFailing = false; return true; }
+            if (!SdrWhite.GiveUp(++sdrFails)) { SdrFailing = true; return false; }
+            HdrViaDdc = true;
+            Log.Write($"hdr: {Label} did not keep the SDR white level twice in a row; trying DDC/CI instead until the next display change or reload");
+        }
+        bool ok = Ddc.Set(D.Gdi, v);
+        SdrFailing = !ok;
+        return ok;
+    }
     /// Software brightness: only the picture changes. A refused ramp is a failed write (and the depth shrinks, see Refused).
     bool WriteSoft(int v) {
         if (Gamma.IsStopped(D)) return true;   // off for this display on purpose (see Gamma.Verify): not a failed write
@@ -554,7 +598,7 @@ sealed class Mon {
     /// for it and only the newest waiting value is sent.
     public void WriteSoon(int v, Action? reverted = null) {
         var d = D;
-        if (d.Hdr) { Native.SetSdr(d, v); return; }
+        if (d.Hdr) { if (!WriteHdr(v)) { Cur = Native.GetSdr(d) ?? Cur; UserTouched = default; reverted?.Invoke(); } return; }
         if (Soft) {   // a ramp is instant: no worker. A refused one puts the slider back where the picture really is.
             if (!WriteSoft(v)) { Cur = SoftDim.Scale(Gamma.Applied(D), Dim); UserTouched = default; Log.Write($"display: {Label} did not take software brightness {v}%; the slider is back at {Cur}%"); reverted?.Invoke(); }
             return;
