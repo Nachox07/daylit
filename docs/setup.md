@@ -250,7 +250,7 @@ The Settings window's *Home Assistant* pane has the field and shows what the sen
   Accessibility permission; the built-in screen keeps working as usual). `⌃⌥⌘↑/↓` work without that
   permission. Add `⇧` for steps of 1.
 - Windows: `Ctrl+Alt+PgUp/PgDn`, plus `Shift` for steps of 1. A keyboard with its own brightness keys (the standard
-  HID *brightness up/down* keys, often on `Fn`) works too, also with `Shift`, with no setup. Windows may still show its own
+  HID *brightness up/down* keys, often on `Fn`) works too, also with `Shift`, with no setup; held down, they repeat at the system keyboard delay and speed (Settings → Accessibility → Keyboard), like the shortcuts. Windows may still show its own
   brightness flyout, but it leaves external monitors alone. Keys that only work through the keyboard maker's
   software can't be seen.
 - Both: `⌃⌥⌘D` (macOS) / `Ctrl+Alt+D` (Windows) switch between light and dark mode, as the gear menu item does.
