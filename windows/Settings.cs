@@ -97,8 +97,10 @@ sealed class SettingsWindow : Window {
         void ShowNames(string[] names) {
             if (!Current() || names.Length == 0) return;
             var choices = names.Select(n => (n, n));
-            Fill(cb.Profile, choices, spec?.ColorProfile, "(not installed)");
-            Fill(cb.ProfileDark, choices, spec?.ColorProfileDark, "(not installed)");
+            FillClean(() => {
+                Fill(cb.Profile, choices, spec?.ColorProfile, "(not installed)");
+                Fill(cb.ProfileDark, choices, spec?.ColorProfileDark, "(not installed)");
+            });
             cb.ProfileShown = true;
             ColorLayout(cb); Refresh();
         }
@@ -106,8 +108,10 @@ sealed class SettingsWindow : Window {
         void ShowPresets(List<int>? presets) {
             if (!Current() || presets == null || presets.Count == 0) return;
             var list = presets.Select(v => (v.ToString(), ColorRule.PresetName(v))).ToList();
-            Fill(cb.Preset, list, spec?.ColorPreset?.ToString(), "(not listed)");
-            Fill(cb.PresetDark, list, spec?.ColorPresetDark?.ToString(), "(not listed)");
+            FillClean(() => {
+                Fill(cb.Preset, list, spec?.ColorPreset?.ToString(), "(not listed)");
+                Fill(cb.PresetDark, list, spec?.ColorPresetDark?.ToString(), "(not listed)");
+            });
             cb.PresetShown = true;
             ColorLayout(cb); Refresh();
         }
@@ -191,7 +195,7 @@ sealed class SettingsWindow : Window {
         // The chart's "right now" follows each tick while the window is open.
         void ShowLive() => (dayCurve.Content as BrightnessChart)?.Update();
         app.LiveChanged += ShowLive;
-        Activated += (_, _) => ShowTokenState(tokenName);   // the tray's token dialog may have saved one meanwhile
+        Activated += (_, _) => ShowTokenState(tokenName);   // the token dialog may have saved one meanwhile
         Closed += (_, _) => app.LiveChanged -= ShowLive;
         var look = new CheckBox { Content = "Light or dark mode from daylight", IsChecked = Settings.AutoLook, Margin = new Thickness(0, 2, 0, 2) };
         look.Click += (_, _) => app.SetLook(look.IsChecked == true);
@@ -273,14 +277,25 @@ sealed class SettingsWindow : Window {
     /// Everything typed in the window, as one text: it differs from what Load left when there is something to save.
     string DraftSignature() => string.Join("|", new[] { SourceTag, lat.Text, lon.Text, haUrl.Text, cover.Text, lights.Text, autoSwitch.Text, sun.Text, daylightSensor.Text,
         pushBox.IsChecked.ToString(), roomBox.IsChecked.ToString(), string.Join(",", tuneRows.OrderBy(r => r.Key).Select(r => r.Key + "=" + r.Value.box.Text)),
-        string.Join(";", rows.Select(r => string.Join("/", r.label.Text, r.day.Value, r.blind.Value, r.night.Value, r.contrast?.Text, r.nightLights.Text, r.dim?.Text, r.soft?.IsChecked))) });
+        string.Join(";", rows.Select(r => string.Join("/", r.label.Text, r.day.Value, r.blind.Value, r.night.Value, r.contrast?.Text, r.nightLights.Text, r.dim?.Text, r.soft?.IsChecked))),
+        // the color pickers too: Save writes them, so a change there is an unsaved edit
+        string.Join(";", colors.OrderBy(c => c.Key).Select(c => string.Join("/", Pick(c.Value.Profile), Pick(c.Value.ProfileDark), Pick(c.Value.Preset), Pick(c.Value.PresetDark), c.Value.ByAppearance.IsChecked))) });
+
+    /// The color pickers fill in after the window opens (profiles and presets are read in the background): that is not an edit,
+    /// so when the window was clean before, it is clean after.
+    void FillClean(Action fill) {
+        bool clean = loadedSignature == "" || loadedSignature == DraftSignature();
+        fill();
+        if (clean && loadedSignature != "") loadedSignature = DraftSignature();
+        UpdateFooter();
+    }
 
     /// On General nothing waits for Save: the footer says so and only offers Close, unless another page has edits that would be lost.
     void UpdateFooter() {
         bool atOnce = (nav.SelectedItem as ListBoxItem)?.Tag as string == "general";
         bool dirty = loadedSignature != "" && DraftSignature() != loadedSignature;
         saveButton.Visibility = atOnce && !dirty ? Visibility.Collapsed : Visibility.Visible;
-        saveButton.IsDefault = saveButton.Visibility == Visibility.Visible;
+        saveButton.IsDefault = !atOnce;   // on an at-once page Return must not save and close
         cancelButton.Content = atOnce ? "Close" : "Cancel";
         if (status.Text == ImmediateNote || status.Text == "") {
             status.Text = atOnce ? (dirty ? "This page applies right away. Other pages have unsaved changes." : ImmediateNote) : "";
@@ -293,6 +308,12 @@ sealed class SettingsWindow : Window {
         try {
             string? now = File.Exists(path) ? File.ReadAllText(path) : null;
             if (now != opened) { checkUpdatesBox.IsChecked = !on; Say("config.json changed while this window was open. Reload config shows the new file.", true); return; }
+            // Comments cannot be kept by a rewrite: refuse, as Save would warn, and say how to do it by hand.
+            if (now != null && ConfigPatch.HasComments(now)) {
+                checkUpdatesBox.IsChecked = !on;
+                Say("config.json has comments, which this change would remove. Set \"checkUpdates\" with Open config file instead, or remove the comments.", true);
+                return;
+            }
             var text = ConfigPatch.SetCheckUpdates(on, now);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             string tmp = path + ".tmp";
@@ -301,7 +322,7 @@ sealed class SettingsWindow : Window {
             opened = text;
             Log.Write($"settings: checkUpdates {(on ? "on" : "off")}");
             Say("", false);
-            app.Reload();
+            app.Reload(askToken: false);   // a change to this switch must not open the token dialog
             UpdateFooter();
         } catch (Exception e) {
             checkUpdatesBox.IsChecked = !on;

@@ -21,7 +21,7 @@ public enum UpdateCheck {
 
     public static func userAgent(version: String?) -> String { "Daylit/" + (isDevBuild(version) ? "dev" : version!) }
 
-    /// What Settings → App shows as the installed version: "Daylit 1.9.0", or a local build's own line.
+    /// What Settings → General shows as the installed version: "Daylit 1.9.0", or a local build's own line.
     public static func versionLine(_ version: String?) -> String {
         isDevBuild(version) ? "Daylit (local build)" : "Daylit " + bare(version!)
     }

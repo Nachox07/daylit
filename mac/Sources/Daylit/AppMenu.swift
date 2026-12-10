@@ -48,7 +48,7 @@ import DaylitCore
         }
     }
 
-    /// The standard About panel, with the version as Settings → App → About shows it and a link to its release notes.
+    /// The standard About panel, with the version as Settings → General → About shows it and a link to its release notes.
     static func about() {
         let v = Daylit.appVersion
         let page = UpdateCheck.releasePage(v) ?? "https://github.com/Nachox07/daylit"

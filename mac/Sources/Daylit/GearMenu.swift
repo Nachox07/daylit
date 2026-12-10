@@ -35,7 +35,7 @@ indirect enum GearEntry {
             return (mon.label, items)
         }
         let labels = InputRule.menuLabels(actions.map(\.name))
-        if InputRule.menuIsFlat(monitorCount: m.mons.count) {
+        if InputRule.menuIsFlat(monitorCount: m.mons.count + power.list.entries.count) {   // a screen held off is still a screen
             e += actions.flatMap(\.items)
         } else {
             for (n, a) in actions.enumerated() where !a.items.isEmpty { e.append(.submenu(labels[n], a.items)) }
@@ -43,6 +43,7 @@ indirect enum GearEntry {
         // A screen Daylit holds off comes back from here, not from a submenu: it is not in the monitor list while it is off.
         for off in power.list.entries { e.append(.button("Turn On \(off.name)") { ScreenOff.report(power.turnOn(off.key)) }) }
         if !sleepShown { e.append(.button("Sleep Screens") { ScreenOff.report(DisplaySleep.now()) }) }
+        if !e.isEmpty { e.append(.divider) }
         if m.tvOn { e.append(.button("Turn Off TV Mode") { TVMode.shared.stop("turned off from the menu") }) }
         else { e.append(.button("Turn On TV Mode") { TVMode.shared.turnOnFromMenu() }) }
         e.append(.button("Screens…") { SettingsWindow.show(m, pane: .screens) })

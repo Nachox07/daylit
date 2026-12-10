@@ -1,7 +1,8 @@
 {
   "about": "Switching a monitor's input (InputRule / Input.cs): reading VCP 0x60 from a capabilities string (null: unreadable), which inputs may be offered and sent, and what the hotkey may send. `listed` null means the monitor's list cannot be checked (macOS: m1ddc cannot read it); a monitor with no configured inputs offers none either way.",
   "cases": [
-    {"name": "one monitor connected: its actions are listed flat", "fn": "menuIsFlat", "in": {"monitorCount": 1}, "out": true},
+    {"name": "two monitors with one of them held off by Daylit: still two screens, so submenus", "fn": "menuIsFlat", "in": {"monitorCount": 2}, "out": false},
+    {"name": "one monitor connected and nothing held off: its actions are listed flat", "fn": "menuIsFlat", "in": {"monitorCount": 1}, "out": true},
     {"name": "two monitors: each one with an action gets a submenu", "fn": "menuIsFlat", "in": {"monitorCount": 2}, "out": false},
     {"name": "no monitor: nothing flat to list", "fn": "menuIsFlat", "in": {"monitorCount": 0}, "out": false},
     {"name": "the inputs of a typical capabilities string in the monitor's order", "fn": "capabilities", "in": {"text": "(prot(monitor)type(LCD)model(AW3821DW)cmds(01 02 03)vcp(02 04 10 12 14(05 08 0B) 60(11 0F 12) DC DF)mccs_ver(2.2))"}, "out": [17, 15, 18]},

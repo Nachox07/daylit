@@ -311,7 +311,7 @@ struct SettingsView: View {
                 // Nothing on this page waits for Save. Edits typed on another page still do, so Close never drops them silently.
                 Text(dirty ? "This page applies right away. Other pages have unsaved changes." : "Changes apply right away.").font(.callout).foregroundStyle(.secondary)
                 Button("Close", action: close).keyboardShortcut(.cancelAction)
-                if dirty { Button("Save", action: save).keyboardShortcut(.defaultAction) }
+                if dirty { Button("Save", action: save) }   // no default action: Return answers a Keep / Go Back question on the screen pages
             } else {
                 Button("Cancel", action: close).keyboardShortcut(.cancelAction)
                 Button("Save", action: save).keyboardShortcut(.defaultAction)
@@ -365,6 +365,7 @@ struct SettingsView: View {
                                 Text("%").foregroundStyle(.secondary).frame(width: 16, alignment: .leading)
                             }
                         } label: { Row("Lights on", "lightbulb") }
+                        Text(Self.nightLightsHelp).font(.caption).foregroundStyle(.secondary)
                     }
                     if d.softwareApplies {
                         Toggle(isOn: $d.softwareDim) { Row("Software brightness", "sun.min") }
@@ -381,6 +382,7 @@ struct SettingsView: View {
                                         Text("%").foregroundStyle(.secondary).frame(width: 16, alignment: .leading)
                                     }
                                 } label: { Row("Contrast", "circle.lefthalf.filled") }
+                                Text("0 to 100; empty leaves it to the monitor").font(.caption).foregroundStyle(.secondary)
                             }
                             if !d.colorNames.isEmpty { colorRows($d) }
                             if d.dimApplies {
@@ -392,6 +394,7 @@ struct SettingsView: View {
                                         Text("%").foregroundStyle(.secondary).frame(width: 16, alignment: .leading)
                                     }
                                 } label: { Row("Dim below minimum", "light.min") }
+                                Text("0 to 90: how far the picture may go darker than the monitor's own lowest level; empty is off").font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -551,6 +554,11 @@ struct SettingsView: View {
         let now = ConfigLocation.open(at: p)
         if let why = now.blockedReason { error = why + "; nothing was changed"; return }
         if now != opened { error = "config.json changed while this window was open. Reload Config shows the new file."; return }
+        // Comments cannot be kept by a rewrite: refuse (the switch stays as it was) and say how to do it by hand.
+        if now.data.map(ConfigText.hasComments) == true {
+            error = "config.json has comments, which this change would remove. Set \"checkUpdates\" with Open Config File instead, or remove the comments."
+            return
+        }
         do {
             let out = try ConfigPatch.setCheckUpdates(on, in: now.data)
             try FileManager.default.createDirectory(at: p.deletingLastPathComponent(), withIntermediateDirectories: true)

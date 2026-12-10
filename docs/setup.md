@@ -129,7 +129,7 @@ in the same place. On macOS Daylit also notices the change within a few seconds.
 | `location` | `latitude` and `longitude` (city level is enough). Needed for `sun`; with Home Assistant it is the fallback. |
 | `monitors` | Per-monitor overrides, matched by `match` (any case-insensitive part of the monitor's name). `label`, the levels `day`, `blindDown`, `night` (0–100, defaults 70/40/20; a value outside that range is a config problem, and a Home Assistant value above 100 counts as 100), an optional `nightLights` (0–100, [Lights on level](#lights-on-level)), an optional fixed `contrast` (0–100, [details](#contrast)), optional `inputs` and `switchTo` ([input switching](#switching-the-monitors-input)), an optional `dimBelow` (0–90, [details](#dim-below-minimum)), the color keys `colorProfile`, `colorProfileDark`, `colorPreset`, `colorPresetDark` and `colorByAppearance` ([details](#color-profile-and-color-preset)), an optional `softwareDim` (`true`: [software brightness](#software-brightness) for a monitor with no brightness control) and, on macOS, `control` (`native` or `ddc`). |
 | `homeAssistant` | `url`, `tokenName` (default `daylit-home-assistant`) and the entities `autoSwitch`, `sun`, `cover`, `lights` and `light` (a daylight sensor, see [Clouds](#clouds-a-daylight-sensor)), each optional. |
-| `checkUpdates` | `false` stops the daily check for a newer version and its line in the panel (default `true`; also Settings → App, [details](#updates)). |
+| `checkUpdates` | `false` stops the daily check for a newer version and its line in the panel (default `true`; also Settings → General, [details](#updates)). |
 | `pauseOnBattery` | Starting value of *Pause on battery* in Settings → General (default `true`); the app remembers your choice. |
 | `ddcTool` | macOS only: path to `m1ddc` (Apple silicon only). Only Homebrew's `m1ddc` is run: `/opt/homebrew/bin/m1ddc` or `/usr/local/bin/m1ddc`, or the place one of those links points to under the Homebrew `Cellar`. Any other value (a bare `m1ddc` too: the app started at login has a shorter `PATH` than a terminal) is ignored, with a note in the panel, in `--check-config` and in the log. |
 | `builtIn` | macOS only: `false` hides the built-in screen's slider (shown while the lid is open; manual only, automatic mode never changes it). |
@@ -236,7 +236,7 @@ The Settings window's *Home Assistant* pane has the field and shows what the sen
   **Use** approves it on this Mac; **Not now** keeps waiting and asks again in an hour. Meanwhile
   the sun stands in, as when Home Assistant is down (with a `location`), and push updates stay off.
   A URL typed in this Mac's Settings window is approved at once, and so is the address shown in
-  *Home Assistant token…* when you paste a token there. A token stored before any address was
+  *Token…* in Settings → Home Assistant when you paste a token there. A token stored before any address was
   approved on this Mac (added from Terminal, or kept from a version without this check) is asked
   about once: "Send this Mac's Home Assistant token to *address*?" Windows has no synced config and
   doesn't ask.

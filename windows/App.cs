@@ -176,14 +176,15 @@ sealed partial class Controller {
 
     static string? LevelsKey(MonitorHa? h) => HaCacheRule.LevelsKey(h?.Day, h?.BlindDown, h?.Night, h?.NightLights);
 
-    public void Reload() {
+    /// `askToken: false` for a change that has nothing to do with Home Assistant (the update-check switch in Settings).
+    public void Reload(bool askToken = true) {
         Load();
         RefreshUpdateLine();   // checkUpdates turned off hides the line
         panel.Rebuild();
         forcePush = true;   // a reload rebuilds the entity list and resubscribes (StartTimers → SyncPush, once)
         StartTimers();
         _ = Tick("reload");
-        if (Source == Source.HomeAssistant && HAClient.Token == null) AskToken();
+        if (askToken && Source == Source.HomeAssistant && HAClient.Token == null) AskToken();
     }
 
     public void OpenConfig() {
@@ -386,7 +387,7 @@ sealed partial class Controller {
         }
         var turnOn = off.Select(e => ($"Turn on {e.Name}", (Action)(() => TurnOnPicture(e.Key)))).ToList();
         if (!sleepShown) turnOn.Add(("Sleep screens", SleepScreens));   // once, at the top level, when no monitor's own item sleeps
-        return new MonitorMenus(groups, InputRule.MenuIsFlat(Mons.Count), turnOn);
+        return new MonitorMenus(groups, InputRule.MenuIsFlat(Mons.Count + off.Count), turnOn);   // a screen held off is still a screen
     }
 
     /// The tray menu: Open Daylit; the monitors' items; light and dark mode; Settings…, Keyboard shortcuts…, Check for updates…; Quit.

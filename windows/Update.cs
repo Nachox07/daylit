@@ -20,7 +20,7 @@ static class UpdateCheck {
 
     public static string UserAgent(string? version) => "Daylit/" + (IsDevBuild(version) ? "dev" : version);
 
-    /// What Settings → App shows as the installed version: "Daylit 1.9.0", or a local build's own line.
+    /// What Settings → General shows as the installed version: "Daylit 1.9.0", or a local build's own line.
     public static string VersionLine(string? version) => IsDevBuild(version) ? "Daylit (local build)" : "Daylit " + Bare(version!);
 
     /// The release page of the installed version, for its notes; null for a local build.
