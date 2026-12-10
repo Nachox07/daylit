@@ -53,23 +53,23 @@ struct Tile: View {
 }
 
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case displays, automatic, homeAssistant, appearance, app
+    case displays, resolution, layouts, automatic, homeAssistant, appearance, app
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .displays: "Displays"; case .automatic: "Automatic"; case .homeAssistant: "Home Assistant"
+        case .displays: "Displays"; case .resolution: "Resolution"; case .layouts: "Layouts"; case .automatic: "Automatic"; case .homeAssistant: "Home Assistant"
         case .appearance: "Appearance"; case .app: "App"
         }
     }
     var color: Color {
         switch self {
-        case .displays: .blue; case .automatic: .orange; case .homeAssistant: HALogo.blue
+        case .displays: .blue; case .resolution: .teal; case .layouts: .purple; case .automatic: .orange; case .homeAssistant: HALogo.blue
         case .appearance: .indigo; case .app: .gray
         }
     }
     var icon: String {
         switch self {
-        case .displays: "display"; case .automatic: "sun.max"; case .homeAssistant: "ha"
+        case .displays: "display"; case .resolution: "rectangle.expand.vertical"; case .layouts: "rectangle.3.group"; case .automatic: "sun.max"; case .homeAssistant: "ha"
         case .appearance: "circle.lefthalf.filled"; case .app: "gearshape"
         }
     }
@@ -138,6 +138,14 @@ struct MonitorDraft: Identifiable {
     let dimApplies: Bool           // the monitor has a brightness control: "Dim below minimum" is shown
     var dimBelow = ""              // empty = not set (off)
     var dimBelowLoaded = ""
+    let softwareApplies: Bool      // no hardware control and no HDR: "Software brightness" is shown
+    var softwareDim = false
+    var softwareDimLoaded = false
+    var colorNames: [String] = []  // display profiles to pick from; empty: no pickers, and the file's color keys are kept
+    var colorProfile: String? = nil, colorProfileDark: String? = nil   // nil = leave the profile alone
+    var colorByAppearance = false  // one profile for light mode and one for dark
+    var colorShared = false        // another monitor shown here uses the same config entry: its color choices are saved for the first only
+    var colorPreset: Int? = nil, colorPresetDark: Int? = nil   // kept as loaded: color presets are set on Windows only
 }
 
 struct SettingsView: View {
@@ -172,6 +180,8 @@ struct SettingsView: View {
     @State private var locating = false
     let close: () -> Void
     var file: URL? = nil                     // snapshots pass a made-up file
+    var screens: ScreenModes? = nil          // snapshots pass made-up displays
+    var layoutScreens: ScreenLayouts? = nil  // and made-up layouts
     /// Read each time: turning iCloud Drive on or off moves the file while the window is open.
     var path: URL { file ?? Config.path }
     var height: CGFloat = 600
@@ -222,6 +232,8 @@ struct SettingsView: View {
     @ViewBuilder var detail: some View {
         switch current {
         case .displays: displaysPane
+        case .resolution: ResolutionPane(c: screens ?? .shared)
+        case .layouts: LayoutsPane(c: layoutScreens ?? .shared)
         case .automatic: automaticPane
         case .homeAssistant: homeAssistantPane
         case .appearance: appearancePane
@@ -234,12 +246,38 @@ struct SettingsView: View {
             if let error { Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.callout).lineLimit(2) }
             else if let note { Text(note).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
             Spacer()
-            Button("Cancel", action: close).keyboardShortcut(.cancelAction)
-            Button("Save", action: save).keyboardShortcut(.defaultAction)
+            if current == .resolution || current == .layouts {
+                // Screen changes apply at once and have their own Keep / Go Back: nothing here to save.
+                Text("Changes apply right away.").font(.callout).foregroundStyle(.secondary)
+                Button("Close", action: close).keyboardShortcut(.cancelAction)
+            } else {
+                Button("Cancel", action: close).keyboardShortcut(.cancelAction)
+                Button("Save", action: save).keyboardShortcut(.defaultAction)
+            }
         }
         .padding(.horizontal, 20).padding(.vertical, 12)
         .background(.bar)
         .overlay(alignment: .top) { Divider() }
+    }
+
+    /// The profile pickers of a display: one, or a light and a dark one when it follows the appearance.
+    @ViewBuilder func colorRows(_ d: Binding<MonitorDraft>) -> some View {
+        colorPicker(d.colorByAppearance.wrappedValue ? "Light mode profile" : "Color profile", d.colorProfile, d.wrappedValue.colorNames)
+        Toggle(isOn: d.colorByAppearance) { Row("Switch with light and dark mode", "circle.lefthalf.filled") }
+        if d.colorByAppearance.wrappedValue { colorPicker("Dark mode profile", d.colorProfileDark, d.wrappedValue.colorNames) }
+    }
+
+    func colorPicker(_ title: String, _ choice: Binding<String?>, _ names: [String]) -> some View {
+        // A profile named in the file that is not installed here stays pickable, so opening Settings never drops it.
+        let all = names + (choice.wrappedValue.map { c in names.contains { ColorRule.same($0, c) } ? [] : [c] } ?? [])
+        // The file's name may differ from the listed one in case: the matching listed name is the one shown as picked.
+        let shown = Binding<String?>(
+            get: { choice.wrappedValue.map { c in names.first { ColorRule.same($0, c) } ?? c } },
+            set: { choice.wrappedValue = $0 })
+        return Picker(selection: shown) {
+            Text("Don't change").tag(String?.none)
+            ForEach(all, id: \.self) { n in Text(names.contains(n) ? n : n + " (not installed)").tag(String?.some(n)) }
+        } label: { Row(title, "paintpalette") }
     }
 
     var displaysPane: some View {
@@ -275,6 +313,7 @@ struct SettingsView: View {
                             }
                         } label: { Row("Contrast", "circle.lefthalf.filled") }
                     }
+                    if !d.colorNames.isEmpty { colorRows($d) }
                     if d.dimApplies {
                         LabeledContent {
                             HStack(spacing: 6) {
@@ -284,6 +323,10 @@ struct SettingsView: View {
                                 Text("%").foregroundStyle(.secondary).frame(width: 16, alignment: .leading)
                             }
                         } label: { Row("Dim below minimum", "light.min") }
+                    }
+                    if d.softwareApplies {
+                        Toggle(isOn: $d.softwareDim) { Row("Software brightness", "sun.min") }
+                            .help(Self.softwareDimHelp)
                     }
                     if let now = rightNow(d) {
                         LabeledContent("Right now") {
@@ -632,6 +675,8 @@ struct SettingsView: View {
 
     static let dimBelowHelp = "How far the picture may go darker than the monitor's own lowest level, 0 to 90. 60 lets it fall to 40% of that light. Empty is off."
 
+    static let softwareDimHelp = "This monitor has no brightness control Daylit can use. Dim the picture itself instead: 100 is the full picture, 0 keeps 10% of its light. Off while the display is in HDR."
+
     func caption(_ d: MonitorDraft) -> String {
         var s = coords == nil ? "Set a location to see the level right now."
             : previewLive == nil ? "Right now is a preview with the blind open; nothing changes until you save."
@@ -639,7 +684,10 @@ struct SettingsView: View {
         if showsNightLights { s += " Lights on: after sunset with the room lights on; empty keeps Night plus the room-lights boost." }
         if d.haLevels { s += " Home Assistant helpers set these levels; these apply only when it cannot be reached." }
         if d.contrastApplies { s += " Contrast is set when the monitor is detected; empty leaves it to the monitor." }
+        if d.colorShared { s += " Another monitor with the same name uses the same entry in config.json, so color choices are saved for the first one only." }
+        if !d.colorNames.isEmpty { s += " A color profile is set when you save and at each switch between light and dark mode; one you pick yourself stays until the next switch." }
         if d.dimApplies { s += " With Dim below minimum on, the levels above are positions on one scale that continues below the monitor's lowest level; it is off while the display is in HDR." }
+        if d.softwareApplies { s += " With Software brightness on, the levels above dim the picture (100 is the full picture, 0 keeps 10% of its light); it is off while the display is in HDR." }
         return s
     }
 
@@ -660,8 +708,12 @@ struct SettingsView: View {
         tvLoaded = tvNumbers.compactMapValues { $0 }.mapValues { abs($0) < 1e9 ? Self.fmt($0) : String($0) }   // fmt traps on a huge value
         tvText = tvLoaded
         tvHiDPILoaded = c.tv?.hiDPI; tvHiDPI = c.tv?.hiDPI ?? true
+        var entryKeys = Set<String>()   // the config entry each monitor saves into (ConfigPatch gives it to the first one only)
+        let matches = c.monitors?.map(\.match) ?? []
         monitors = m.mons.map { mon in
             let cfg = c.monitor(for: mon.name)
+            let entry = MonitorMatch.best(name: mon.name, matches: matches).map { "entry \($0)" } ?? "new " + CLI.suggestMatch(mon.name).lowercased()
+            let shared = !entryKeys.insert(entry).inserted
             let ha = cfg?.homeAssistant
             return MonitorDraft(id: mon.uuid, name: mon.name, label: cfg?.label ?? mon.name,
                                 day: cfg?.day ?? 70, blindDown: cfg?.blindDown ?? 40, night: cfg?.night ?? 20,
@@ -670,11 +722,32 @@ struct SettingsView: View {
                                 contrastLoaded: cfg?.contrast.map { Self.fmt($0) } ?? "",
                                 nightLights: cfg?.nightLights.map { Self.fmt($0) } ?? "",
                                 nightLightsLoaded: cfg?.nightLights.map { Self.fmt($0) } ?? "",
-                                dimApplies: mon.control != .none, dimBelow: cfg?.dimBelow.map { Self.fmt($0) } ?? "",
-                                dimBelowLoaded: cfg?.dimBelow.map { Self.fmt($0) } ?? "")
+                                dimApplies: mon.control == .native || mon.control == .ddc, dimBelow: cfg?.dimBelow.map { Self.fmt($0) } ?? "",
+                                dimBelowLoaded: cfg?.dimBelow.map { Self.fmt($0) } ?? "",
+                                softwareApplies: mon.softwareCapable || mon.control == .software,
+                                softwareDim: cfg?.softwareDim == true, softwareDimLoaded: cfg?.softwareDim == true,
+                                colorNames: shared ? [] : ColorProfiles.fixedNames ?? [], colorProfile: cfg?.colorProfile, colorProfileDark: cfg?.colorProfileDark,
+                                colorByAppearance: cfg?.colorByAppearance ?? false, colorShared: shared, colorPreset: cfg?.colorPreset, colorPresetDark: cfg?.colorPresetDark)
         }
+        if ColorProfiles.fixedNames == nil { loadColorNames() }
         error = opened.blockedReason   // an evicted or unreadable file shows defaults here; save() refuses until it reads
         note = opened.data.map(ConfigText.hasComments) == true ? "Saving removes the comments in config.json." : nil
+    }
+
+    /// Fills the profile pickers once the installed profiles are read: one scan for every monitor, off the main thread
+    /// (it opens each profile file). Until then the pickers are not shown and the file's color keys are kept.
+    func loadColorNames() {
+        let ids = monitors.map(\.id)
+        Task { @MainActor in
+            let installed: [ColorProfiles.Option]
+            if let known = ColorProfiles.cached() { installed = known } else {
+                installed = await Task.detached(priority: .userInitiated) { ColorProfiles.installed() }.value
+            }
+            guard monitors.map(\.id) == ids else { return }   // the window was reloaded meanwhile
+            for i in monitors.indices where !monitors[i].colorShared {
+                monitors[i].colorNames = ColorProfiles.names(for: monitors[i].id, installed: installed)
+            }
+        }
     }
 
     func edit() -> SettingsEdit? {
@@ -704,12 +777,16 @@ struct SettingsView: View {
                 if !ok { error = "Dim below minimum for \(d.label) is 0 to \(Int(DimBelow.maxDim)), or empty for off."; return nil }
                 me.dimBelowEditable = !keep; me.dimBelow = v
             }
+            if d.softwareApplies { me.softwareDimEditable = d.softwareDim != d.softwareDimLoaded; me.softwareDim = d.softwareDim }
             if showsNightLights {
                 // The same rule as contrast: 0 to 100, or empty for none.
                 let (ok, v, keep) = ContrastRule.parseField(d.nightLights, unchangedFrom: d.nightLightsLoaded)
                 if !ok { error = "Lights on for \(d.label) is 0 to 100, or empty to keep Night plus the room-lights boost."; return nil }
                 me.nightLightsEditable = !keep; me.nightLights = v
             }
+            me.colorEditable = !d.colorNames.isEmpty
+            me.colorProfile = d.colorProfile; me.colorProfileDark = d.colorProfileDark; me.colorByAppearance = d.colorByAppearance
+            me.colorPreset = d.colorPreset; me.colorPresetDark = d.colorPresetDark
             mons.append(me)
         }
         var e = SettingsEdit(source: source, latitude: coords?.0, longitude: coords?.1,

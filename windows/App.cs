@@ -119,11 +119,23 @@ sealed partial class Controller {
         menu.Items.Add("Check for updates…", null, (_, _) => { ShowPanel(); _ = CheckForUpdates(manual: true); });
         menu.Items.Add(new WF.ToolStripSeparator());
         menu.Items.Add("Quit", null, (_, _) => Quit());
-        menu.Opening += (_, _) => token.Visible = Source == Source.HomeAssistant;
+        var inputItems = new List<WF.ToolStripItem>();
+        menu.Opening += (_, _) => {
+            token.Visible = Source == Source.HomeAssistant;
+            foreach (var old in inputItems) menu.Items.Remove(old);
+            inputItems.Clear();
+            int at = 2;   // after Open Daylit and Settings…; the separator that was there follows the inputs
+            var actions = InputActions();
+            if (actions.Count > 0) { var sep = new WF.ToolStripSeparator(); inputItems.Add(sep); menu.Items.Insert(at++, sep); }
+            foreach (var (text, run) in actions) {
+                var item = new WF.ToolStripMenuItem(text, null, (_, _) => run());
+                inputItems.Add(item); menu.Items.Insert(at++, item);
+            }
+        };
         tray = new WF.NotifyIcon { Icon = Theme.SunIcon(), Text = "Daylit", Visible = true, ContextMenuStrip = menu };
         tray.MouseClick += (_, e) => { if (e.Button == WF.MouseButtons.Left) TogglePanel(); };
 
-        keys = new HotkeyWindow(Hotkey, ToggleDark);
+        keys = new HotkeyWindow(Hotkey, ToggleDark, InputHotkey);
         RegisterShortcuts();
 
         timer.Tick += (_, _) => _ = Tick("timer");
@@ -166,9 +178,9 @@ sealed partial class Controller {
         suggestDirty = true; stepCache.Clear(); notNumber.Clear(); suggestEpoch++; Suggestion = null; SuggestError = null;
         foreach (var m in Mons) {
             var before = m.Spec?.HomeAssistant;
-            m.Spec = Mon.Match(m.D, Cfg.Monitors); m.LastSet = m.LastTarget = m.Published = null; m.ContrastSet = null;
+            m.Spec = Mon.Match(m.D, Cfg.Monitors); m.LastSet = m.LastTarget = m.Published = null; m.ContrastSet = null; m.FailedProfile = m.FailedPreset = null; m.RestoreFailed = false;
             // The scale means something else with another dimBelow; the old picture factor goes with it (the next write sets the right one).
-            Gamma.Restore(m.D.Gdi);
+            Gamma.Restore(m.D); Gamma.Resume(m.D); m.ResetSoft();
             m.RestoreBoost(); m.ResetBoost();   // any reload (a level held by hand stays held): the plain level first; the tick boosts again if the new config still wants it
             var after = m.Spec?.HomeAssistant;
             // Another "set" helper, or another Home Assistant: its current value is not a command (HaCacheRule).
@@ -176,6 +188,8 @@ sealed partial class Controller {
             // The old helpers' row must not stand in for the new ones during an outage.
             if (HaCacheRule.Stale(was?.Url, now?.Url, LevelsKey(before), LevelsKey(after))) m.HaLevels = null;
         }
+        foreach (var m in Mons) WantInputs(m);
+        UpdateInputKey(force: true);
         Log.Write($"config: source {Source}" + (ConfigError != null ? $" — {ConfigError}" : ""));
     }
 
@@ -308,11 +322,19 @@ sealed partial class Controller {
     void OnDisplays(object? s, EventArgs e) => ui.BeginInvoke(() => _ = Later(1500, "displays changed", ForgetContrast));
     /// The configured contrast is written again on the next tick. Called when the delayed tick after a
     /// display change or wake runs, so a tick in between can't use up the write before DDC is ready.
-    void ForgetContrast() { foreach (var m in Mons) m.ContrastSet = null; Gamma.Reapply(); }   // a wake or display change may have reset the gamma ramps
+    void ForgetContrast() { foreach (var m in Mons) { m.ContrastSet = null; m.FailedProfile = m.FailedPreset = null; m.RestoreFailed = false; } _ = ReapplyGamma(); }
+    /// A wake or display change may have reset the gamma ramps, or moved the DISPLAYn names: enumerate first (which also
+    /// says what is in HDR), then put the dimming back on the same device paths only.
+    async Task ReapplyGamma() {
+        var found = await Task.Run(Native.ActiveDisplays);
+        Gamma.Reapply(found.Where(d => !d.Internal).ToList());
+    }
     void OnPrefs(object? s, UserPreferenceChangedEventArgs e) => ui.BeginInvoke(() => {
         if (e.Category is UserPreferenceCategory.General or UserPreferenceCategory.Color or UserPreferenceCategory.VisualStyle) {
             tray.Icon = Theme.SunIcon();
             panel.ApplyTheme();
+            // A color profile or preset that follows light / dark mode switches now, also with no source (no timer then).
+            if (Mons.Any(m => m.Spec?.ColorByAppearance == true)) _ = Later(600, "appearance changed");   // the registry settles just after the event
         }
     });
     async Task Later(int ms, string why, Action? first = null) { await Task.Delay(ms); first?.Invoke(); await Tick(why); }
@@ -344,9 +366,64 @@ sealed partial class Controller {
         var m = Mons.FirstOrDefault(x => x.Usable && x.D.Gdi == gdi) ?? Mons.FirstOrDefault(x => x.On);
         if (m == null) { _ = Tick("hotkey"); return; }   // nothing read yet (e.g. DDC was slow at start): read now
         int v = Math.Clamp((m.Cur ?? 50) + (up ? 1 : -1) * (fine ? 1 : 6), 0, 100);   // 50: a monitor that doesn't report its level
-        UserSet(m, v);
+        UserSet(m, v, byKey: true);
         panel.Sync();
         osd.Flash(m.Label, v, m.D.Gdi);
+    }
+
+    /// Asks the monitor for the inputs it lists when its config wants input switching (see Mon.EnsureInputs).
+    void WantInputs(Mon m) => m.EnsureInputs(() => UpdateInputKey(), () => Mons.Contains(m));
+
+    /// "Switch to HDMI 1" for each monitor with inputs to offer; with several monitors the monitor's name goes first
+    /// (and a place number when two have the same name).
+    public List<(string Text, Action Run)> InputActions() {
+        var shown = Mons.Where(m => m.Inputs.Count > 0).ToList();
+        var labels = InputRule.MenuLabels(shown.Select(m => m.Label).ToList());
+        return shown.SelectMany((m, n) => m.Inputs.Select(c => ((shown.Count > 1 ? $"{labels[n]}: " : "") + $"Switch to {c.Name}",
+            (Action)(() => SwitchInput(m, c.Value))))).ToList();
+    }
+
+    /// Sends the monitor to `value` over DDC, only when it is one of its choices. Off the UI thread: DDC is slow. The
+    /// write finds the monitor again by its device path inside the DDC lock (Ddc.SetInput), so a screen name that moved
+    /// to another monitor since the click, or one that is gone or shares its name, gets nothing.
+    public void SwitchInput(Mon m, int value) {
+        if (m.Inputs.FirstOrDefault(c => c.Value == value) is not { Name: { } name }) return;
+        var key = m.Key; var label = m.Label;
+        _ = Task.Run(() => {
+            bool ok; try { ok = Ddc.SetInput(key, value); } catch { ok = false; }
+            Log.Write(ok ? $"input: {label} switched to {name} ({value})" : $"input: {label} did not take {name} ({value}), or it is not the same single monitor any more");
+        });
+    }
+
+    /// The input hotkey: the monitor with the active window (else the first with a target) goes to its `switchTo`.
+    void InputHotkey() {
+        int? Target(Mon x) => InputRule.Target(x.Spec?.SwitchToNumber, x.Inputs);
+        var gdi = Win.ForegroundScreen();
+        var m = Mons.FirstOrDefault(x => x.D.Gdi == gdi && Target(x) != null) ?? Mons.FirstOrDefault(x => Target(x) != null);
+        if (m != null && Target(m) is int v) SwitchInput(m, v);
+    }
+
+    enum InputKeyState { Off, On, Taken }
+    InputKeyState inputKey;
+    bool editingShortcuts;
+    /// Registers the input hotkey while some monitor has a `switchTo` it may be sent to, and releases it otherwise,
+    /// so it never takes the combination from another app for nothing. A combination another app owns is logged
+    /// once and tried again only on `force` (start, config reload, a display change, the shortcuts dialog closing).
+    /// Not while the shortcuts dialog is open: every hotkey is released then so pressing one records it.
+    void UpdateInputKey(bool force = false) {
+        if (editingShortcuts || keys is null) return;
+        bool want = Mons.Any(x => InputRule.Target(x.Spec?.SwitchToNumber, x.Inputs) != null);
+        if (want == (inputKey != InputKeyState.Off) && !force) return;
+        var before = inputKey;
+        keys.UnregisterInput(); inputKey = InputKeyState.Off;
+        if (!want) return;
+        if (keys.RegisterInput(Shortcut.InputKey)) inputKey = InputKeyState.On;
+        else {
+            inputKey = InputKeyState.Taken;
+            var mine = Shortcut.InputKey == Settings.Up || Shortcut.InputKey == Settings.Down ? "your brightness shortcut"
+                     : Shortcut.InputKey == Settings.ThemeKey ? "your light/dark shortcut" : null;
+            if (before != InputKeyState.Taken) Log.Write($"hotkeys: {Shortcut.InputKey} (switch input) is " + (mine != null ? $"used by {mine}" : "taken by another app"));
+        }
     }
 
     void RegisterShortcuts() {
@@ -355,11 +432,13 @@ sealed partial class Controller {
         ThemeKeyOk = keys.RegisterTheme(Settings.ThemeKey);
         Log.Write($"hotkeys: {Shortcut.Pair(Settings.Up, Settings.Down)}" + (HotkeysOk ? "" : " are taken by another app"));
         if (!ThemeKeyOk) Log.Write($"hotkeys: {Settings.ThemeKey} (light/dark) is taken by another app");
+        UpdateInputKey(force: true);
     }
 
     /// The dialog tries each choice live; Cancel (or a failed try) puts the saved keys back.
     public void EditShortcuts() {
         panel.Hide();
+        editingShortcuts = true;
         keys.Unregister();   // so pressing the current keys in the dialog records them instead of firing
         ShortcutDialog.Edit(Settings.Up, Settings.Down, Settings.ThemeKey, (up, down, theme) => {
             bool brightnessOk = keys.Register(up, down);
@@ -371,17 +450,18 @@ sealed partial class Controller {
             Settings.Up = up; Settings.Down = down; Settings.ThemeKey = theme;
             return null;
         });
+        editingShortcuts = false;
         RegisterShortcuts();
     }
 
-    public void UserSet(Mon m, int v) {
-        m.Cur = v; m.UserTouched = DateTime.UtcNow; m.Touched = true; m.WriteSoon(v, SliderReverted);
+    public void UserSet(Mon m, int v, bool byKey = false) {
+        m.Cur = v; m.ByKey = byKey; m.UserTouched = DateTime.UtcNow; m.Touched = true; m.WriteSoon(v, SliderReverted);
         if (!Settings.SyncMonitors || Mons.Count < 2) return;
         // Sync: the other monitors follow with the offsets captured when sync was switched on.
         AdoptSync();
         var follow = syncOffsets.Follow(m.Key, v, Mons.Select(x => x.Key));
         foreach (var o in Mons)
-            if (o != m && o.Usable && follow.TryGetValue(o.Key, out var lv) && o.Cur != lv) { o.Cur = lv; o.Touched = true; o.WriteSoon(lv, SliderReverted); }
+            if (o != m && o.Usable && follow.TryGetValue(o.Key, out var lv) && o.Cur != lv) { o.Cur = lv; o.ByKey = byKey; o.Touched = true; o.WriteSoon(lv, SliderReverted); }
         panel.Sync();
     }
 
@@ -462,6 +542,7 @@ sealed partial class Controller {
             Log.Write($"tick ({why}): {e}");
         } finally {
             busy = false;
+            UpdateInputKey();   // a monitor that turned silent no longer takes input commands
             SyncPush();   // Automatic (also from Home Assistant) and the monitors may have changed
             var on = Mons.Where(m => m.On).Select(m => $"{m.Label} {m.Cur}%");
             var tip = "Daylit · " + (on.Any() ? string.Join(" · ", on) : "no external monitor");
@@ -473,6 +554,7 @@ sealed partial class Controller {
     void RefreshDisplays(List<Display> found) {
         var ext = found.Where(d => !d.Internal).ToList();
         BoostRecord.RetryPending(ext);
+        bool moved = false;
         var next = ext.Select(d => {
             var m = Mons.FirstOrDefault(x => x.Key == d.Key);
             if (m == null) {
@@ -487,10 +569,11 @@ sealed partial class Controller {
                 m.ContrastSet = null;   // back on DDC: write the configured contrast again
                 m.Reads = ReadState.Unknown;   // a DDC refusal says nothing about the other control (as on macOS)
                 m.Applied = null;              // nor does the level the other control last took
-                Gamma.Restore(d.Gdi);          // gamma ramps do nothing in HDR, and the scale is the SDR level there
+                Gamma.Restore(d);              // gamma ramps do nothing in HDR, and the scale is the SDR level there
+                m.ResetSoft();
             }
-            // The same monitor under another device name (or a new dimBelow below): the ramp of the old one goes back.
-            if (m.D.Gdi != d.Gdi) { Gamma.Restore(m.D.Gdi); m.LastSet = null; }
+            // The same monitor under another device name: its ramp is on the old name; put it on the new one (by device path).
+            if (m.D.Gdi != d.Gdi) { moved = true; m.LastSet = null; }
             bool hdrChanged = m.D.Hdr != d.Hdr, gdiChanged = m.D.Gdi != d.Gdi;
             if (hdrChanged || gdiChanged) m.RestoreBoost();   // with the old display; the boost is not carried across an HDR toggle
             m.D = d; m.Spec = Mon.Match(d, Cfg.Monitors);
@@ -499,11 +582,14 @@ sealed partial class Controller {
         }).ToList();
         bool changed = next.Count != Mons.Count || next.Where((m, i) => !ReferenceEquals(m, Mons[i])).Any();
         if (changed) foreach (var m in next) m.ResetBoost();   // a display change: ask again what was refused or unknown
-        foreach (var gone in Mons.Where(m => !next.Contains(m))) { Gamma.Restore(gone.D.Gdi); BoostRecord.Unplugged(gone.Key); }   // a boosted monitor that left keeps its record until it is put right on return   // an unplugged monitor's ramp must not stay for the next one on that name
+        foreach (var gone in Mons.Where(m => !next.Contains(m))) { Gamma.Detach(gone.D.Key, ext); BoostRecord.Unplugged(gone.Key); }   // an unplugged monitor's ramp must not stay for the next one on that name
+        if (changed || moved) Gamma.Reapply(ext);
         Mons = next;
+        foreach (var m in next) WantInputs(m);
+        UpdateInputKey(force: changed);
         foreach (var k in recorder.Pending.Keys.Where(k => !next.Any(m => m.Key == k)).ToList()) recorder.Drop(k);   // an unplugged monitor's change did not hold
         if (changed) {
-            Log.Write("monitors: " + (ext.Count == 0 ? "none" : string.Join(", ", ext.Select(d => $"{d.Friendly} [{d.Gdi}{(d.Hdr ? ", HDR" : "")}]"))));
+            Log.Write("monitors: " + (ext.Count == 0 ? "none" : string.Join(", ", ext.Select(d => $"{d.Friendly} [{d.Gdi}{(d.Hdr ? ", HDR, SDR white level" : "")}]"))));
             panel.Rebuild();
         }
     }
@@ -650,22 +736,109 @@ sealed partial class Controller {
         }
     }
 
+    /// The color profile and DDC color preset each monitor should have now (ColorRule): written when its choice is new
+    /// for this stretch of light or dark mode, never over a change made by hand in the same stretch. What was settled is
+    /// kept by device path for the whole run (Mon.Color), so a monitor plugged back in the same stretch is not written
+    /// over. A monitor whose screen name another display shares (Duplicate mode, a laptop panel too) is left alone: the
+    /// name no longer says which one is meant. The profile is local to this PC; the preset goes over DDC, so an idle PC
+    /// leaves it for when the user is back (the monitor may be showing another computer), HDR monitors have none, and
+    /// only a value the monitor lists in its capabilities is ever sent. Both run with no source and on battery too.
+    async Task ApplyColor(Mon[] mons) {
+        // A config that did not parse has no monitors: that is not the user clearing their choices, so nothing is touched (no
+        // restore, no bookkeeping) until a file parses again.
+        if (Config.IsUnreadable(ConfigError)) return;
+        bool dark = Theme.Dark;
+        bool idle = Win.IdleSeconds() >= Cfg.Tuned.IdleSeconds;
+        foreach (var m in mons) {
+            var spec = m.Spec;
+            bool by = spec?.ColorByAppearance == true;
+            var choice = spec == null ? new ColorRule.Choice(null, null)
+                : ColorRule.ChoiceFor(spec.ColorProfile, spec.ColorPreset, spec.ColorProfileDark, spec.ColorPresetDark, by, dark);
+            bool period = ColorRule.Period(by, dark);
+            var mem = m.Color;
+            mem.Profile = ColorRule.SettledAfterEmpty(choice.Profile, mem.Profile, period);
+            mem.Preset = ColorRule.SettledAfterEmpty(choice.Preset?.ToString(), mem.Preset, period);
+            var d = m.D;
+            // Not offered and not changed: a shared screen name does not say which monitor is meant, and a display in HDR ignores
+            // (and may be broken by) a changed default profile.
+            if (d.SharedGdi || d.Hdr) continue;
+
+            // No profile chosen any more (cleared in Settings or the file; a dark profile counts only with the switch on): put back what Daylit changed, nothing else.
+            if (!m.RestoreFailed && ColorRule.ProfileCleared(spec?.ColorProfile, spec?.ColorProfileDark, by) && ColorProfiles.AnyChanges) {
+                var undone = await Task.Run(() => { try { return ColorProfiles.HasChanges(d) ? ColorProfiles.Restore(d) : null; } catch (Exception e) { return e.Message; } });
+                if (undone != null) { m.RestoreFailed = true; Log.Write($"color: {m.Label} could not put its profile back: {undone}"); }
+            }
+
+            if (choice.Profile is string profile && ColorRule.IsFresh(profile, mem.Profile, period)) {
+                var settled = new ColorRule.Seen(period, profile);
+                if (!Equals(m.FailedProfile, settled)) {
+                    var seen = mem.Profile;
+                    var (action, why) = await Task.Run(() => {
+                        try {
+                            var a = ColorRule.Decide(profile, ColorProfiles.Current(d), seen, period);
+                            return (a, a == ColorRule.Action.Write ? ColorProfiles.Set(d, profile) : null);
+                        } catch (Exception e) { return (ColorRule.Action.Write, e.Message); }
+                    });
+                    if (action != ColorRule.Action.Skip && why == null) {
+                        mem.Profile = settled;
+                        if (action == ColorRule.Action.Write) Log.Write($"color: {m.Label} set to \"{profile}\"" + (by ? $" ({(dark ? "dark" : "light")} mode)" : ""));
+                    } else if (why != null) {
+                        m.FailedProfile = settled;
+                        Log.Write($"color: {m.Label} did not take \"{profile}\": {why}");
+                    }
+                }
+            }
+
+            if (choice.Preset is int preset && !d.Hdr && ColorRule.IsFresh(preset.ToString(), mem.Preset, period)) {
+                var settled = new ColorRule.Seen(period, preset.ToString());
+                if (Equals(m.FailedPreset, settled)) continue;
+                if (idle) {   // the idle watcher ticks when the user is back; the new stretch still starts afresh now
+                    mem.Preset = ColorRule.EnteredStretch(mem.Preset, period);
+                    idleWatch.Start();
+                    continue;
+                }
+                var key = m.Key;
+                var seen = mem.Preset;
+                var (action, sent, reason) = await Task.Run(() => {
+                    try {
+                        // Only a value the monitor was seen to list; nothing when the list was not read or the value is not on it.
+                        if (ColorRule.PresetToSend(preset, ColorPresets.For(d)) is not int send) return (ColorRule.Action.Write, false, "the monitor does not list it (or its capabilities could not be read)");
+                        var a = ColorRule.Decide(send.ToString(), Ddc.GetRaw(key, Ddc.ColorPreset)?.ToString(), seen, period);
+                        return (a, a != ColorRule.Action.Write || Ddc.SetRaw(key, Ddc.ColorPreset, send), "the monitor refused it");
+                    } catch { return (ColorRule.Action.Write, false, "the monitor did not answer"); }
+                });
+                if (action != ColorRule.Action.Skip && sent) {
+                    mem.Preset = settled;
+                    if (action == ColorRule.Action.Write) Log.Write($"color: {m.Label} preset set to {ColorRule.PresetName(preset)}" + (by ? $" ({(dark ? "dark" : "light")} mode)" : ""));
+                } else if (!sent) {
+                    m.FailedPreset = settled;
+                    Log.Write($"display: {m.Label} did not take color preset {ColorRule.PresetName(preset)}: {reason}; trying again after the next display change, wake or reload");
+                }
+            }
+        }
+    }
+
     async Task TickOnce() {
         lastTick = DateTime.UtcNow;
         int gen = generation;
         RefreshDisplays(await Task.Run(Native.ActiveDisplays));
         var mons = Mons.ToArray();
         await ApplyContrast(mons);
+        await ApplyColor(mons);
         var beforeRead = mons.Select(m => m.Cur).ToArray();
         var cur = await Task.Run(() => mons.Select(m => { try { return m.Read(); } catch { return (int?)null; } }).ToArray());
         for (int i = 0; i < mons.Length; i++) {
             var r = cur[i];
-            if (!mons[i].D.Hdr) {
+            if (!mons[i].D.Hdr && !mons[i].Soft) {
                 mons[i].Reads = mons[i].Reads.AfterRead(r != null);
                 r = mons[i].Reads.Current(r, mons[i].Cur ?? 50);   // write-only: the slider is the record of its level
             }
             // A slider drag or key press during the read (or just before it, while the monitor may still show the old level) is newer than the reading.
             mons[i].Cur = Rules.LevelToDecideOn(r, beforeRead[i], mons[i].Cur, mons[i].Dragging || (DateTime.UtcNow - mons[i].UserTouched).TotalSeconds < 1.5);
+            if (mons[i].ControlChanged) {   // back on hardware control: nothing held on the software scale means anything
+                mons[i].ControlChanged = false;
+                mons[i].LastSet = mons[i].LastTarget = mons[i].Published = null; mons[i].Offset = null; mons[i].OffsetSun = null; mons[i].OffsetAt = null; mons[i].Applied = null;
+            }
             if (mons[i].CapChanged) { mons[i].CapChanged = false; mons[i].LastSet = null; }   // Windows took less dimming: what was held on the old scale is void
         }
         Error = ConfigError;
@@ -786,7 +959,7 @@ sealed partial class Controller {
             if (!dragging) m.Touched = false;
             bool remote = step.Remote != null;
             if (remote && !m.WriteFailing) Log.Write($"remote: {m.Label} {c}% → {step.Remote}% from Home Assistant");
-            else if (step.Write is int w && !m.WriteFailing) Log.Write($"auto: {m.Label} {c}% → {w}%");
+            else if (step.Write is int w && !m.WriteFailing) Log.Write($"auto: {m.Label} {c}% → {w}% ({m.Control})");
             bool ok = true;
             // HDR boost (Rules.cs HdrBoost): above the slider's top only in automatic mode, never on a hand-set level
             // (slider, keys or a Home Assistant "set" hold it until the automatic target changes), and never on a guess:
@@ -799,7 +972,7 @@ sealed partial class Controller {
                 bool needBlind = Source == Source.HomeAssistant && !string.IsNullOrWhiteSpace(Cfg.HomeAssistant?.Cover);
                 bool needSky = Source == Source.HomeAssistant && Cfg.HomeAssistant?.Light is { } le && Config.IsEntityId(le) && Cfg.Location != null;
                 double strength = HdrBoost.Strength(s.Elev, ha && blindFresh ? s.Pos : null, needBlind, ha ? s.LightRatio : null, needSky);
-                boostAsk = Math.Min(HdrBoost.ExtraRaw(peakNits, m.Spec.HdrBoost, 100, Math.Round(strength * 10) / 10), Native.MaxExtraRaw);   // the same ceiling Mon.Write applies
+                boostAsk = Math.Min(HdrBoost.ExtraRaw(peakNits, m.Spec.HdrBoost, 100, Math.Round(strength * 10) / 10), SdrWhite.MaxExtraRaw);   // the same ceiling Mon.Write applies
             }
             if (step.Write is int v) {
                 ok = await Task.Run(() => m.Write(v, boostAsk));

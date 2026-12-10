@@ -34,6 +34,22 @@ final class TVTests: XCTestCase {
         XCTAssertEqual(TV.mirrorTargets(active: [22], virtual: 22), [])
     }
 
+    func testDoesNotMirrorTheExtraVirtualScreens() {
+        XCTAssertEqual(TV.mirrorTargets(active: [2, 22, 5, 7, 8], virtual: 22, excluding: [7, 8]), [2, 5])
+        XCTAssertEqual(TV.mirrorTargets(active: [2, 22], virtual: 22, excluding: [9]), [2])
+    }
+
+    func testOnlyUuidLikeRequestIdsBecomeFileNames() {
+        XCTAssertTrue(TV.isSafeRequestID("3F2504E0-4F89-41D3-9A0C-0305E82C3301"))
+        XCTAssertFalse(TV.isSafeRequestID(""))
+        XCTAssertFalse(TV.isSafeRequestID("../../etc/passwd"))
+        XCTAssertFalse(TV.isSafeRequestID("a/b"))
+        XCTAssertFalse(TV.isSafeRequestID("a.json"))
+        XCTAssertFalse(TV.isSafeRequestID(String(repeating: "a", count: 65)))
+        XCTAssertNil(TV.Request(["id": "../x", "command": "on"]))
+        XCTAssertNil(VirtualScreen.Request(["id": "a/b", "action": "list"]))
+    }
+
     func testTheModeMustBeTheOneAskedFor() {
         let want = TV.Mode.tv
         XCTAssertTrue(TV.modeIsRight(width: 1920, height: 1080, pixelWidth: 3840, pixelHeight: 2160, refresh: 60, want: want))

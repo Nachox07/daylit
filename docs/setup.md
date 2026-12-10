@@ -127,7 +127,7 @@ in the same menu. On macOS Daylit also notices the change within a few seconds.
 |---|---|
 | `source` | `off`, `sun` or `homeAssistant`. Default: `homeAssistant` when a `homeAssistant.url` is set, else `sun` when a `location` is set, else `off`. |
 | `location` | `latitude` and `longitude` (city level is enough). Needed for `sun`; with Home Assistant it is the fallback. |
-| `monitors` | Per-monitor overrides, matched by `match` (any case-insensitive part of the monitor's name). `label`, the levels `day`, `blindDown`, `night` (0–100, defaults 70/40/20; a value outside that range is a config problem, and a Home Assistant value above 100 counts as 100), an optional `nightLights` (0–100, [Lights on level](#lights-on-level)), an optional fixed `contrast` (0–100, [details](#contrast)), an optional `dimBelow` (0–90, [details](#dim-below-minimum)), an optional `hdrBoost` (0–100, Windows only, [details](#hdr-boost-windows)) and, on macOS, `control` (`native` or `ddc`). |
+| `monitors` | Per-monitor overrides, matched by `match` (any case-insensitive part of the monitor's name). `label`, the levels `day`, `blindDown`, `night` (0–100, defaults 70/40/20; a value outside that range is a config problem, and a Home Assistant value above 100 counts as 100), an optional `nightLights` (0–100, [Lights on level](#lights-on-level)), an optional fixed `contrast` (0–100, [details](#contrast)), optional `inputs` and `switchTo` ([input switching](#switching-the-monitors-input)), an optional `dimBelow` (0–90, [details](#dim-below-minimum)), the color keys `colorProfile`, `colorProfileDark`, `colorPreset`, `colorPresetDark` and `colorByAppearance` ([details](#color-profile-and-color-preset)), an optional `hdrBoost` (0–100, Windows only, [details](#hdr-boost-windows)), an optional `softwareDim` (`true`: [software brightness](#software-brightness) for a monitor with no brightness control) and, on macOS, `control` (`native` or `ddc`). |
 | `homeAssistant` | `url`, `tokenName` (default `daylit-home-assistant`) and the entities `autoSwitch`, `sun`, `cover`, `lights` and `light` (a daylight sensor, see [Clouds](#clouds-a-daylight-sensor)), each optional. |
 | `checkUpdates` | `false` stops the daily check for a newer version and its line in the panel (default `true`; also Settings → App, [details](#updates)). |
 | `pauseOnBattery` | Starting value of *Pause on battery* in the gear menu (default `true`); the menu remembers your choice. |
@@ -295,6 +295,107 @@ over DDC/CI; leaving it empty removes the key.
 - An idle computer leaves it for when you are back, like brightness, in case the monitor is showing
   another computer. A monitor that refuses it is noted in the log (`display: … did not take contrast`).
 
+## Color profile and color preset
+
+Optional and per monitor, under Settings → Displays. Daylit sets them when *you* choose them; it never picks a
+profile for you, and "Don't change" (an empty key) leaves the monitor as it is.
+
+| Key | What it is |
+|---|---|
+| `colorProfile` | The ICC profile to use. macOS: its name in ColorSync (`"Display P3"`; the picker lists the display profiles installed on the Mac plus the display's own). Windows: the file name in the Windows color folder (`"sRGB Color Space Profile.icm"`). |
+| `colorPreset` | Windows only: the monitor's DDC color preset (VCP `0x14`), a number 0–255 (1 sRGB, 2 native, 5 6500 K, 8 9300 K, 11 User 1, …). The picker offers only the presets the monitor lists in its capabilities, and nothing at all when it lists none or has HDR on. |
+| `colorByAppearance` | `true`: `colorProfile` and `colorPreset` are for light mode and `colorProfileDark` and `colorPresetDark` for dark mode, and Daylit switches when the appearance does (the system's, the gear menu or shortcut switch, or *Light or dark mode from daylight*). Default `false`: one choice, always. |
+
+When it writes, and when it holds back (the same on both apps, `tests/parity/color.json`):
+
+- A choice is written **once per stretch**: the whole run for a single choice, or one stretch of light or dark
+  mode with `colorByAppearance`. It is written at start, after saving Settings, and at each switch of the appearance.
+- Inside a stretch, a profile or preset that differs from your choice was changed by you (System Settings, Windows
+  display settings or the monitor's own menu). Daylit leaves it alone: a wake, a display change or a config
+  reload does not write it again. The next switch of light and dark mode writes the choice for the new mode.
+- Choosing something else in Settings, or editing the file, is a new choice and is written once.
+- A missing dark value means "don't change" in dark mode; it does not fall back to the light one.
+- A write the display refuses is logged (`color: … did not take …`) and tried again after the next display change, wake or reload.
+- Daylit applies your saved choice once each time it starts. A profile you changed by hand while it was not running is set back then.
+- The preset goes over DDC, so an idle computer leaves it for when you are back, like contrast. Daylit sends only a
+  value the monitor lists in its capabilities: when the list cannot be read, or the value is not on it (a typo such as
+  256), nothing is sent and the log says so.
+- What Daylit has settled is remembered per monitor for as long as it runs, so a monitor you unplug and plug back in during
+  the same stretch is not written over a change you made by hand.
+- Two monitors of the same model share one entry in `config.json` (the entry is found by name), so Settings shows the color
+  pickers for the first one only and says so; both get that entry's choice. Give them different `match` text in the file to
+  set them apart.
+- Windows: a monitor whose screen name another display shares (Duplicate mode, or a laptop panel) gets no color pickers and is
+  not changed, because the name no longer says which monitor is meant. The profile is set for your user (per-user color
+  profiles are turned on for that monitor if they were off). If Windows refuses a step, what Daylit had already changed is put back.
+- **Putting a profile back.** Choosing "Don't change" again (and, with the light and dark switch on, for both modes; the dark
+  choice is not kept while the switch is off) puts back what was there before Daylit's first write, on both apps:
+  - macOS: the custom profile you had set before (none: the display's own profile comes back).
+  - Windows: the default profile you had before, the per-user setting, and removes only the associations Daylit added. When
+    per-user profiles were off before, nothing is written into your user scope: Daylit turns them off again, which brings the
+    system default back.
+  - Ownership is checked by file on macOS (the display's custom profile must still be the file Daylit set, not just one with the
+    same description) and by file name on Windows.
+  - A config file that does not parse is not "cleared": until it parses again Daylit changes and restores nothing, and keeps
+    its record. The same goes for a profile it cannot read right now: the record stays and it asks again later.
+  - It happens only while the display still has the profile Daylit set. If you picked another one by hand since, that one stays
+    (Daylit then only drops what it remembers, and on Windows keeps an association you made your default).
+  - What Daylit remembers is kept on disk (macOS: in the app's preferences, by display; Windows:
+    `%LOCALAPPDATA%\Daylit\color-undo.json`, by monitor), so a quit, a crash or a restart does not lose it.
+- Windows: while a display is in HDR it gets no color profile or preset (no pickers, nothing written, nothing restored).
+  A color preset left for later by an idle computer is written when you are back, and a switch of light and dark mode while
+  idle still counts as a new stretch.
+- Reading the monitor's capabilities for presets takes a few seconds, is done once per monitor and run, and is not repeated for
+  5 minutes after a failure.
+
+On macOS only the profile is supported: `m1ddc`, which Daylit uses for DDC, can neither read a monitor's capabilities nor
+write the color preset code. `colorPreset` keys in the file are kept and ignored there.
+
+
+## Switching the monitor's input
+
+For a monitor two computers share. Daylit sends the monitor to another input over DDC/CI (VCP code `0x60`).
+It is opt-in per monitor: a monitor gets this only when its entry in the config has `inputs`.
+
+```json
+"monitors": [
+  { "match": "AW3821DW",
+    "inputs": [ { "value": 15, "name": "Work PC" }, { "value": 17, "name": "Mac" } ],
+    "switchTo": 15 }
+]
+```
+
+- `inputs`: each entry is the input's VCP value (1–255) and an optional `name`. Usual values: 15 DisplayPort 1,
+  16 DisplayPort 2, 17 HDMI 1, 18 HDMI 2, 27 USB-C. Without a `name` the menu uses that usual name, or `Input <value>`.
+  An entry without a valid value (including `null`) is a config problem.
+- `switchTo`: the value the hotkey sends this monitor to, normally the input of the *other* computer. It must be one of
+  the monitor's `inputs`, otherwise it is a config problem.
+- Menu: the gear menu gets one item per input (`Switch to Mac`; with several monitors the monitor's name comes first,
+  `Left monitor: Switch to Mac`, and two monitors with the same name get `(1)` and `(2)`). On Windows the tray menu has
+  them too. A monitor that refused DDC for brightness gets none.
+- Hotkey: `⌃⌥⌘I` (macOS) / `Ctrl+Alt+I` (Windows; the same as AltGr+I on some layouts). It sends the monitor holding the
+  focused window, else the first monitor with a `switchTo`, to that input. It is registered only while some monitor has
+  a `switchTo` it may send, and it is fixed: the shortcuts window will not let another action take that combination.
+  If another app owns it the log says so once; it is tried again after a config reload or a display change.
+- **Daylit never sends a value the monitor did not list.**
+  - Windows asks the monitor for its capabilities string (in the background, a few seconds after it is seen, once per
+    monitor per session once it worked; a failed read is tried again by its own timer after 10 s, 60 s, then every 5
+    minutes, also with Automatic off). The reply takes seconds and holds Daylit's DDC lock meanwhile, so a brightness
+    change can wait that long, once and offers only the entries of `inputs` that the monitor
+    also lists for `0x60`, named from the config. Until the string has been read, and if it never can be, **nothing**
+    is offered for that monitor. The log says `display: <monitor> lists inputs …`.
+  - macOS cannot read the list: `m1ddc` has no command for the capabilities string. The entries of `inputs` are trusted,
+    so write only values your monitor supports (its manual, or the Windows log line above). It needs `m1ddc`, so Apple silicon.
+- On Windows the monitor is identified by its device path, and the check and the DDC call happen together inside the
+  DDC lock: the path is looked up again, and if another display (a laptop panel too) shares its screen name, or it is
+  more than one physical monitor (Duplicate mode), nothing is read or sent. So in Duplicate mode neither monitor
+  gets input switching.
+- It changes only the input. Both computers keep their own Daylit; the one that is not showing sets brightness as
+  before (an idle computer leaves it alone).
+- The monitor must accept DDC/CI while showing the other input; some monitors ignore DDC from an input that is not
+  active, in which case switching *back* from the computer that lost the screen does not work from that computer.
+  LG monitors that address the input differently (m1ddc's `input-alt`) are not supported yet.
+- The log shows `input: <monitor> switched to <name> (<value>)` or why it did not.
 ## Dim below minimum
 
 Some monitors are still too bright at night with their own brightness at 0. `"dimBelow": 60` in a monitor's
@@ -320,9 +421,50 @@ the brightest setting down to darker than the hardware allows. Without the key n
   value, and when Windows refuses it takes 50 and then 5 less each time, logging each step
   (`display: … refused software dimming`), down to off. A refused write counts as not applied. The ramp is put back
   on quit and at every other exit; a copy of it is kept in `%LOCALAPPDATA%\Daylit\gamma.json` while it is dimmed, so a Daylit
-  that was killed puts it back at the next start (until then a sign-out or restart also resets it). No box and no dimming while the display is in HDR.
+  that was killed puts it back at the next start (until then a sign-out or restart also resets it). The copy and the dimming
+  are tied to the monitor's device path, not to `DISPLAY2` and the like, so a dock that renumbers the displays never puts one
+  monitor's ramp on another; a copy whose monitor is not connected stays in the file until it is, and a copy is never
+  replaced by a ramp that is already dimmed. Every ramp is read back after it is set: Windows can report success
+  without installing it, and that counts as a refusal. No box and no dimming while the display is in HDR.
 - A display or program that sets its own colour tables (a colour profile loader, night-light features
   on some systems) may undo it; a display change or a wake applies the dimming again.
+
+## Software brightness
+
+A monitor that Daylit cannot control at all has no brightness to change: on macOS control `none` (for example
+a monitor that only answers brightness in HDR, with HDR off, and no DDC), on Windows a monitor that never
+answers DDC/CI, with HDR off. `"softwareDim": true` in its entry (or the *Software brightness* box in Settings →
+Displays, which appears only for such a monitor; unticked is off) lets Daylit dim the picture itself instead.
+Without the key nothing changes. It is not the same as `dimBelow`, which adds dimming below a monitor's
+hardware range: here there is no hardware range, and the whole scale is the picture.
+
+- **The scale.** It is the light of the picture: 100 is the full picture and 0 keeps 10 % of its light, in a straight
+  line (position 50 is 55 %). A display's light is about its signal to the power 2.2, so the colour table is scaled by the
+  2.2th root of that (position 45 is half the light with the table at 0.73, position 0 is a table at 0.35). The slider, the keys, `day` / `blindDown` / `night` and the Home Assistant levels are
+  positions on it; the picture is never black. Both apps use the same floor.
+- **Only when it makes sense.** Not while the display is in HDR (colour tables do nothing there, and a monitor
+  that does have a control in HDR uses it). Switching HDR on puts the colour table back at once, and a
+  monitor that gets a hardware control (DDC turned on, HDR on) goes back to using it: the picture is restored
+  first, and the jump is not taken as a level set by hand. A DDC monitor counts as having no control after 3
+  reads in a row fail, and only if it never answered one (one that did is showing another computer) and, when it
+  accepts writes without reporting its level, only once its writes fail too. On the Mac the same rule lets
+  a monitor with `m1ddc` installed but no DDC answer fall back to software. That decision is kept (on both apps) until a
+  DDC read works again, HDR changes, or the config no longer asks for it; a reload with the same entry keeps it. Settings shows the box
+  on both apps once the monitor has failed those reads.
+- **The floor differs a little on Windows.** Windows refuses a ramp that darkens the picture by much more than half, so
+  there the scale usually bottoms out near 22 % of the light instead of 10 % (unless the `GdiIcmGammaRange` policy below is
+  set). Daylit steps straight to the next depth Windows takes, with no flash of full light, and logs it; macOS goes to 10 %.
+- **Other programs.** If a profile loader or night shift replaces the colour table, Daylit takes the new table as the
+  display's original once and dims on top of it (logged). If it changes again within 10 minutes, Daylit stops dimming that
+  display until a display change or config reload, rather than fight, and says so in the log.
+- **macOS and Windows** use the same table and ramp as [Dim below minimum](#dim-below-minimum): the curve in force is saved
+  and put back on quit, on a display change or wake (then dimmed again), when the switch is turned off, and
+  on Windows after a crash from `gamma.json`. Windows may refuse a ramp this dark (see above): Daylit then
+  goes to 78 % depth (about 22 % of the light) and then 5 less each time, logging each step, and the scale shrinks to what it took.
+- A level set by hand is kept at its distance from the automatic one, as with any monitor. After a restart the
+  picture is put back at the level last set (otherwise it would read as a change by hand).
+- If another program replaces the colour table (a profile loader, night shift), Daylit notices at the next regular
+  check, after a display change or wake, and sets its own again; if that fails the monitor shows its full picture.
 
 ## HDR boost (Windows)
 
@@ -343,8 +485,11 @@ reports. There is no box in Settings; it is a config key only.
 - **Never by hand.** The slider, the keys, a link and a Home Assistant `set` stay within the slider's own range,
   and a level set that way is held without boost until the automatic target changes, even when its offset from
   the automatic level has cleared. The reading never goes above 100.
-- **Refusal.** If Windows refuses a boosted level, Daylit writes the plain top level, logs it once and does not
-  try the boost again for that monitor until a display change, an HDR toggle or a config reload.
+- **Refusal.** A boosted level goes through the same write and read-back as any SDR white level: Daylit asks
+  Windows for it, reads the level back and compares. If Windows refuses it or keeps another level (some drivers
+  clamp to the slider's top), Daylit logs it once, writes the plain top level and does not try the boost again for
+  that monitor until a display change, an HDR toggle or a config reload. A refused boost never sends the monitor to
+  DDC/CI; only a plain level Windows does not keep, twice in a row, does that.
 - **After a start.** A level set by hand before Daylit started cannot be told from an automatic one, so a monitor
   Daylit has just found gets no boost until its automatic target changes (a config reload does not reset a hold).
 - **Put back.** Daylit reads the raw SDR white level every tick. Above the slider's top (raw 6000) with no boost
@@ -359,15 +504,15 @@ reports. There is no box in Settings; it is a config key only.
 - **Which display.** DXGI names an output by its GDI source, so a display that shares its source with another
   active one (clone mode) gets no boost. A failed peak lookup is tried again after a display change, an HDR
   toggle or a reload.
-- **Log.** `hdr boost: … reports a peak of N nits`, and a line with the level Daylit actually asks for (after
+- **Log.** `hdr boost: … reports a peak of N nits`, `hdr boost: … did not keep SDR white level N` (once), and a line with the level Daylit actually asks for (after
   clamping) whenever the boost changes.
 - **macOS: not supported.** macOS has no public way to raise an external display's SDR brightness into its
   EDR headroom: the headroom is only for apps that draw HDR content themselves, and the system brightness API
   stays within 0–1. Getting around that needs an overlay or colour-table trick that is fragile, so
   the key is accepted and ignored there.
 - **Not tested on real hardware yet.** The Windows request that sets the SDR level is undocumented, and
-  whether it takes a level above the slider's own maximum depends on the driver and display. If it
-  refuses, the monitor simply stays at the top of the slider and the log shows the refused write.
+  whether it keeps a level above the slider's own maximum depends on the driver and display. If it does not,
+  the monitor stays at the top of the slider and the log shows `Windows did not keep SDR white level N`.
 
 ## Light and dark mode
 
@@ -509,6 +654,49 @@ is also always signed with the same Daylit certificate: `codesign -dv Daylit.app
 (today `Authority=Daylit Signing`). Neither replaces Apple notarization or a Windows code signature, which
 Daylit does not have; building from source is the way to trust only what you have read.
 
+## Resolution, sharp text and refresh rate (macOS)
+
+Settings → *Resolution* has, for each external monitor: a slider over the sizes macOS offers for it
+(*Looks like 2560 × 1440*), a *Sharp text* switch (double-density modes, where macOS lists any), and
+the refresh rates that size offers. The slider applies when you let go.
+
+- Every change starts as a trial: it is applied for Daylit only, so macOS puts the old mode back by itself
+  if Daylit quits or crashes. The pane shows *Keep* and *Go Back*; with no answer in 15 seconds the screen
+  goes back on its own (the case of a mode that leaves no picture), also while the menu is open or the slider
+  is held. Going back is for Daylit only, so it never changes the saved setting; *Keep* saves it, and
+  *Undo Last Change* steps back through the kept ones (10 per monitor, until Daylit quits). Only one monitor
+  can wait for *Keep* at a time, because keeping one saves the whole layout. If a monitor drops out during
+  the countdown, the trial goes on; a revert that macOS refuses stays queued and is retried every second and at each screen change until it works, you choose something else on that monitor, or Daylit quits. If the monitor is gone the queued revert is dropped (the change was for Daylit only, so macOS restores it itself). A change is refused when the monitor's current mode is not one macOS lists, because it could not be undone. *Go Back*, not *Keep*, answers Return. Other monitors cannot change meanwhile. Going back and *Undo* only use the exact saved mode, never a near one.
+- Only modes macOS lists are offered. A monitor with no double-density mode shows the switch off: making
+  one needs a virtual screen, which Daylit does not create for a real monitor. Rotation is not offered
+  (macOS has no public API for it). The built-in screen is not listed.
+- Nothing is written to `config.json`; macOS remembers the mode itself.
+
+## Display layouts and turning a display off (macOS)
+
+Settings → *Layouts* saves the arrangement of your screens under a name and puts it back later. A layout
+holds, for every connected screen: which one is main, where each sits, what mirrors what, and its
+resolution, sharp text and refresh rate. Screens are told apart by their macOS display ID, so a layout
+stays right when cables move. It is kept on this Mac in `~/Library/Application Support/Daylit/layouts.json`
+(not in `config.json`, not in iCloud). There are at most 20, and saving under an existing name replaces it.
+
+- A layout applies only when it can be applied in full: every screen in it is connected, every connected
+  screen is in it, each screen still lists the exact saved mode, the mirrors make sense, one unmirrored
+  screen is main, no two screens overlap (rotated screens are measured as they sit) and every screen touches another. Otherwise the pane says why and **nothing changes**. The
+  change itself is one CoreGraphics configuration; a refusal at any step cancels all of it.
+- Applying works like a resolution change: it is applied for Daylit only, the pane shows *Keep* and
+  *Go Back*, and with no answer in 15 seconds the screens go back to how they were. *Keep* closes the trial before saving, so it cannot revert mid-save; after applying, Daylit reads the screens back, and if macOS moved any, *Keep* saves what it did. If the screens change again during the countdown (a move in System Settings, a plug), *Keep* is refused and everything goes back. A screen whose original resolution is not listed is never unmirrored or put back at the wrong one: it stays turned off, or the rollback stays pending, and Daylit tries again. If a monitor is plugged or unplugged during the trial, the screens still connected are put back and the pane says the rest stays until Daylit quits. macOS also undoes it
+  if Daylit quits or crashes before you keep it. *Keep* saves it for good. Layouts and resolution changes
+  wait for each other, and a layout is not applied while TV mode is on.
+- *Turn Off* (per screen, in the same pane) mirrors that screen into the main one. This is public
+  macOS API and fully reversible, but it is not a power-off: the monitor stays lit and shows a copy of the
+  main screen, while windows and the pointer leave it and it stops being a desktop (and a monitor Daylit
+  dims). It is for Daylit only, so every turned-off screen comes back when Daylit quits or crashes, with
+  *Turn On* (which restores its own and the main screen's resolution and its place; if the main screen changed meanwhile it goes at the right of the rightmost screen), or when it is unplugged. Daylit watches screen changes for as long as a screen is turned off, with or without the pane open. Resolution changes and TV mode wait while a screen is turned off or a layout waits for *Keep*, and the other way round. The main screen and the last active screen cannot be turned off, nor
+  a screen another one mirrors, nor the built-in screen from here. While a screen is turned off, saving or
+  applying a layout is refused, so a layout never keeps a screen Daylit turned off.
+- A real disconnect needs a private macOS call (`CGSConfigureDisplayEnabled`), which Daylit does not use.
+
 ## TV mode for streaming (macOS)
 
 For streaming the Mac to a 16:9 TV (for example with Sunshine) when its monitor is not 16:9.
@@ -570,6 +758,63 @@ The pixels (twice the points with `hiDPI`) stay within 7680x4320. A value outsid
 to the config applies the next time TV mode turns on, not while it is on. Not every size is one the
 streaming client or the TV can show: if `--tv on` fails with "no ... mode", pick a size the TV supports.
 
+## Extra screens and picture in picture (macOS)
+
+Gear menu → *Screens…* opens one window with two jobs. It is built on the virtual screen code TV mode uses.
+
+**Virtual screens.** Pick a width and height in points (320x240 up to 7680x4320; with HiDPI the pixels are
+doubled, so up to 3840x2160 points), a refresh rate (24–240 Hz) and whether to double the pixels for sharp text, then
+*Add Virtual Screen*. It appears in System Settings → Displays like a monitor named "Daylit Screen 1", ready for
+screen sharing, a recording or a Mac with no monitor attached. Up to four at a time. **They vanish when
+Daylit quits** (that is how macOS virtual screens work) and Daylit does not bring them back, so the window says so.
+Virtual screens get no brightness slider.
+
+The command line asks the running app (starting it for `add`), like `--tv`:
+
+```sh
+~/Applications/Daylit.app/Contents/MacOS/Daylit --screen add 1920x1080 --hidpi --refresh 60 [--force]
+~/Applications/Daylit.app/Contents/MacOS/Daylit --screen list      # number, name, size, display id; or "No virtual screens."
+~/Applications/Daylit.app/Contents/MacOS/Daylit --screen remove 1
+```
+
+With no monitor plugged in (every online display is a virtual one), `add` refuses with "No monitor is plugged in. macOS may keep
+this screen until you restart, even after you remove it or quit Daylit." and exit 1 unless you pass `--force`; the Screens window
+asks the same with *Add Anyway* / *Cancel*. With a monitor attached nothing changes. Daylit tells a real monitor from a virtual one
+by the vendor it reports (none or "unknown" means virtual, and so does a Daylit screen), so a monitor without EDID data can trigger the
+warning too; `--force` or *Add Anyway* gets past it.
+
+`add` prints the new screen's line and exits 1 with the reason if macOS refuses (size out of range, no virtual
+screen support, the screen did not come up). Starting Daylit has its own wait; after that it waits up to 15 seconds for the
+answer. Each command carries one request id and Daylit ignores an id it has seen, so a repeated request never makes a
+second screen; if the command gave up, the screen may still exist (`--screen list`, and the log says so). While TV mode
+is on, `add` and `remove` (and the Screens window's buttons) are refused with a message: TV mode owns the arrangement, and it
+does not mirror the extra screens.
+
+The command line reads Daylit's answer from a file, not from the notification (any program can post one): Daylit writes
+it to `~/Library/Application Support/Daylit/answers/<request id>.json` (folder 0700, file 0600) and the command refuses a file that is
+not its own user's or is readable by others. This also applies to `--tv`. The threat model is other users and careless
+programs; a program running as you can already do whatever the command can.
+
+**Ending, and a Mac with no monitor.** Quitting Daylit, or ending it with `kill` (SIGTERM, SIGINT or SIGHUP, which Daylit turns
+into a normal quit), releases every screen and waits a moment until macOS has removed it. A force kill (`kill -9`) or a crash
+cannot do that: macOS drops the screens when the process dies, except, as live tests found, on a Mac with no monitor attached
+(macOS shows a placeholder "Display 1" until a virtual screen exists): there every virtual screen stayed online after its
+owner exited or released it, also for a bare test program that uses none of Daylit's code. The log then says "STILL ONLINE"
+after a release (and "offline after the release" when it worked). Daylit
+cannot remove a screen it no longer owns, and a new screen picks a serial number the leftover one does not hold (a failed
+creation is logged with the settings tried and the reason macOS gave); if the log (`~/Library/Logs/Daylit/daylit.log`) says at start that displays "from an
+earlier Daylit are still online", log out or restart the Mac. On such a Mac, a virtual screen can become the only real display,
+so keep one around only while you need it. Virtual screens never get a brightness slider and are not listed by `--list-monitors`.
+
+**A screen in a window.** *Open in Window* next to any screen shows it live in a resizable window that stays above
+other windows. It uses ScreenCaptureKit, so macOS needs the **Screen Recording** permission: Daylit explains this and
+asks only when you open the first window. After you allow it in System Settings → Privacy & Security → Screen
+Recording, open the window again (macOS may ask you to quit and reopen Daylit first). Every Daylit window (each preview and the
+Screens window) is left out of the picture, so a window on the screen it shows does not repeat itself. Frames are never saved or sent anywhere.
+
+Nothing runs while there is no virtual screen and no window: no timers, no capture. Closing a window stops its
+capture; removing a screen closes the windows showing it.
+
 ## Permissions (macOS)
 
 | Permission | Asked when | Needed for |
@@ -577,8 +822,9 @@ streaming client or the TV can show: if `--tv on` fails with "no ... mode", pick
 | Accessibility | first start | the keyboard's brightness keys |
 | Local Network | first contact with Home Assistant | reaching Home Assistant on your network |
 | Automation (System Events) | first light/dark switch | light/dark mode |
+| Screen Recording | opening a screen in a window (Screens…) | the live picture in the window; nothing else records |
 
-All three are in System Settings → Privacy & Security. Without Local Network access Daylit cannot
+All of them are in System Settings → Privacy & Security. Without Local Network access Daylit cannot
 reach Home Assistant; it holds the current levels for a minute, then uses the sun if a location is
 set.
 

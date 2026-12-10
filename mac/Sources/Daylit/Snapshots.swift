@@ -26,6 +26,23 @@ import DaylitCore
             if sync { d.syncOffsets = SyncOffsets(levels: mons.map { (key: $0.uuid, level: Int($0.level)) }) }
             return d
         }
+        // Made-up displays for the Resolution pane: one with sharp modes, one without.
+        func dm(_ w: Int, _ h: Int, hi: Bool = false, _ hz: Double = 60) -> DisplayMode {
+            DisplayMode(id: Int32(w + h), width: w, height: h, pixelWidth: hi ? w * 2 : w, pixelHeight: hi ? h * 2 : h, refresh: hz)
+        }
+        let lgModes = [dm(3840, 2160, 60), dm(2560, 1440, 60), dm(1920, 1080, 60), dm(1920, 1080, 30),
+                       dm(1920, 1080, hi: true, 60), dm(1600, 900, hi: true, 60), dm(1280, 720, hi: true, 60)]
+        let dellModes = [dm(2560, 1440, 75), dm(2560, 1440, 60), dm(1920, 1080, 75), dm(1920, 1080, 60), dm(1600, 900, 60)]
+        let screenEntries = [ScreenModes.Entry(id: "uuid-1", displayID: 1, name: "LG 27UP850", modes: lgModes, current: dm(1920, 1080, hi: true, 60)),
+                             ScreenModes.Entry(id: "uuid-2", displayID: 2, name: "Dell U2723QE", modes: dellModes, current: dm(2560, 1440, 75))]
+        // Made-up layouts: a laptop with two monitors, one of them turned off by Daylit.
+        let layoutScreens = [ScreenLayouts.Screen(id: "uuid-0", name: "Built-in Retina Display", builtIn: true, main: true, mirrors: false, off: false, turnOffProblem: .isMain),
+                             ScreenLayouts.Screen(id: "uuid-1", name: "LG 27UP850", builtIn: false, main: false, mirrors: false, off: false, turnOffProblem: nil),
+                             ScreenLayouts.Screen(id: "uuid-2", name: "Dell U2723QE", builtIn: false, main: false, mirrors: true, off: true, turnOffProblem: .alreadyOff)]
+        func layout(_ name: String, _ n: Int) -> DisplayLayout {
+            DisplayLayout(name: name, displays: (0..<n).map { LayoutDisplay(uuid: "uuid-\($0)", name: "Screen", x: $0 * 2560, y: 0, main: $0 == 0, mode: dm(2560, 1440, 60)) })
+        }
+        let savedLayouts = [layout("Desk", 3), layout("Couch", 2)]
         let two = [mon(1, "LG 27UP850", 72), mon(2, "Dell U2723QE", 48)]
         let three = two + [mon(3, "LG 27UK850", 60)]
         let settingsMons = [mon(1, "LG 27UP850", 72), mon(2, "Dell U2723QE", 48, control: .ddc)]   // the Dell over DDC: its contrast box shows
@@ -67,6 +84,10 @@ import DaylitCore
             ("settings-automatic", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .automatic))),
             ("settings-homeassistant", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .homeAssistant))),
             ("settings-appearance", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .appearance))),
+            ("settings-resolution", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), screens: ScreenModes(preview: screenEntries), locator: Locator(), initialPane: .resolution))),
+            ("settings-resolution-keep", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), screens: ScreenModes(preview: screenEntries, waiting: "uuid-1"), locator: Locator(), initialPane: .resolution))),
+            ("settings-layouts", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), layoutScreens: ScreenLayouts(preview: layoutScreens, layouts: savedLayouts), locator: Locator(), initialPane: .layouts))),
+            ("settings-layouts-keep", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), layoutScreens: ScreenLayouts(preview: layoutScreens, layouts: savedLayouts, waiting: "Desk"), locator: Locator(), initialPane: .layouts))),
             ("settings-app", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .app))),
         ] + chartScenes()
     }
@@ -156,7 +177,8 @@ import DaylitCore
         { "source": "homeAssistant", "location": { "latitude": 51.48, "longitude": 0.00 },
           "homeAssistant": { "url": "http://homeassistant.local:8123", "cover": "cover.office_blind", "lights": "light.office" },
           "monitors": [ { "match": "27UP850", "day": 75, "blindDown": 45, "night": 25 },
-                        { "match": "U2723QE", "contrast": 60, "homeAssistant": { "day": "input_number.dell_day" } } ],
+                        { "match": "U2723QE", "contrast": 60, "colorProfile": "sRGB IEC61966-2.1", "colorProfileDark": "Display P3", "colorByAppearance": true,
+                          "homeAssistant": { "day": "input_number.dell_day" } } ],
           "tuning": { "brightness": { "sunDay": 15 }, "theme": { "lightSunAbove": 6 } } }
         """.utf8).write(to: u)
         return u
@@ -165,6 +187,7 @@ import DaylitCore
     static func render(to dir: URL) -> Int32 {
         PanelBackground.plain = true
         SettingsView.fixedTokenStored = true
+        ColorProfiles.fixedNames = ["Adobe RGB (1998)", "Display P3", "sRGB IEC61966-2.1"]   // not what this Mac has installed
         SettingsView.fixedNow = Date(timeIntervalSince1970: 1_781_870_400)   // 2026-06-19 12:00 UTC
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         for (name, view) in scenes() {

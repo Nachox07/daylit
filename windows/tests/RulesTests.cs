@@ -534,7 +534,8 @@ public class ConfigTests {
         var (c, err) = Config.Load(Path.Combine(AppContext.BaseDirectory, "config.example.json"));
         Assert.Null(err);
         Assert.Equal(Source.HomeAssistant, c.Effective);
-        Assert.Equal(2, c.Monitors!.Length);
+        Assert.Equal(3, c.Monitors!.Length);
+        Assert.True(c.Monitors![2].SoftwareDim);
         Assert.NotNull(c.Location);
         Assert.Equal(60, c.Monitors![0].Contrast);
         Assert.Null(c.Monitors![1].Contrast);
@@ -883,6 +884,25 @@ public class ConfigPatchTests {
         // No box (unchanged text, or HDR): the file's value stays, a decimal included.
         m = Json(ConfigPatch.Apply(new SettingsEdit("off", null, null, [Dell]), """{ "monitors": [ { "match": "U2723QE", "dimBelow": 42.5 } ] }"""))["monitors"]![0]!;
         Assert.Equal(42.5, (double)m["dimBelow"]!);
+    }
+
+    [Fact]
+    public void SoftwareDimBoxWritesAndRemovesTheKeyAndKeepsTheRest() {
+        const string original = """{ "monitors": [ { "match": "U2723QE", "softwareDim": true, "future": 1 } ] }""";
+        var m = Json(ConfigPatch.Apply(new SettingsEdit("off", null, null, [Dell with { SoftwareDim = true, SoftwareDimEditable = true }]), """{ "monitors": [ { "match": "U2723QE", "future": 1 } ] }"""))["monitors"]![0]!;
+        Assert.True((bool)m["softwareDim"]!); Assert.Equal(1, (int)m["future"]!);
+        m = Json(ConfigPatch.Apply(new SettingsEdit("off", null, null, [Dell with { SoftwareDim = false, SoftwareDimEditable = true }]), original))["monitors"]![0]!;
+        Assert.Null(m["softwareDim"]);   // an unticked box removes the key
+        // The box was not touched (or is not shown): the file keeps its value.
+        m = Json(ConfigPatch.Apply(new SettingsEdit("off", null, null, [Dell]), original))["monitors"]![0]!;
+        Assert.True((bool)m["softwareDim"]!);
+    }
+
+    [Fact]
+    public void SoftwareDimIsReadFromAMonitorEntry() {
+        var p = Path.Combine(Path.GetTempPath(), $"daylit-test-{Guid.NewGuid()}.json");
+        File.WriteAllText(p, "{\"monitors\":[{\"match\":\"U2723QE\",\"softwareDim\":true}]}");
+        Assert.True(Config.Load(p).cfg.Monitors![0].SoftwareDim == true);
     }
 
     [Fact]
@@ -1318,5 +1338,46 @@ public class DimBelowTests {
         Assert.Equal(50, DimBelow.NextAfterRefusal(60));
         Assert.Equal(45, DimBelow.NextAfterRefusal(50));
         Assert.Equal(0, DimBelow.NextAfterRefusal(3));
+    }
+}
+
+public class SdrWhiteTests {
+    [Theory] [InlineData(0, 1000u)] [InlineData(50, 3500u)] [InlineData(100, 6000u)] [InlineData(-5, 1000u)] [InlineData(150, 6000u)]
+    public void TheSliderMapsToTheRawLevelInEightyNitSteps(int pct, uint raw) => Assert.Equal(raw, SdrWhite.ToRaw(pct));
+    [Theory] [InlineData(1000u, 0)] [InlineData(3500u, 50)] [InlineData(6000u, 100)] [InlineData(3525u, 51)]
+    public void TheRawLevelMapsBack(uint raw, int pct) => Assert.Equal(pct, SdrWhite.ToPercent(raw));
+    [Fact] public void ALevelAboveTheSlidersTopReadsAsTheTop() => Assert.Equal(100, SdrWhite.ToPercent(9000));
+    [Fact] public void ALevelBelowTheRangeIsNotAReading() { Assert.Null(SdrWhite.ToPercent(0)); Assert.Null(SdrWhite.ToPercent(999)); }
+    [Fact] public void EveryStepSurvivesTheRoundTrip() { for (int p = 0; p <= 100; p++) Assert.Equal(p, SdrWhite.ToPercent(SdrWhite.ToRaw(p))); }
+    [Fact] public void AWriteIsTakenWhenTheReadBackMatchesWithinOneStep() {
+        Assert.True(SdrWhite.Took(40, 40));
+        Assert.True(SdrWhite.Took(40, 41));
+        Assert.False(SdrWhite.Took(40, 60));
+        Assert.False(SdrWhite.Took(40, null));
+    }
+    [Fact] public void ABoostGoesAboveTheTopOnlyForTheTopLevel() {
+        Assert.Equal(9000u, SdrWhite.ToRaw(100, 3000));
+        Assert.Equal(SdrWhite.ToRaw(99), SdrWhite.ToRaw(99, 3000));
+        Assert.Equal(SdrWhite.ToRaw(100) + (uint)SdrWhite.MaxExtraRaw, SdrWhite.ToRaw(100, 999999));
+        Assert.Equal(6000u, SdrWhite.ToRaw(100, -5));
+    }
+    [Fact] public void TheBoostIsWhatIsAboveTheTopOfTheSlider() { Assert.Equal(0, SdrWhite.ExtraOf(6000)); Assert.Equal(0, SdrWhite.ExtraOf(1000)); Assert.Equal(3000, SdrWhite.ExtraOf(9000)); }
+    [Fact] public void ABoostWindowsClampedOrIgnoredIsNotTaken() {
+        Assert.True(SdrWhite.TookRaw(9000, 9000));
+        Assert.True(SdrWhite.TookRaw(9000, 9040));
+        Assert.False(SdrWhite.TookRaw(9000, 6000));   // clamped to the slider's top
+        Assert.False(SdrWhite.TookRaw(9000, null));
+    }
+    [Fact] public void DdcIsTriedOnlyAfterTwoMissesInARow() { Assert.False(SdrWhite.GiveUp(1)); Assert.True(SdrWhite.GiveUp(2)); }
+    [Fact] public void ARequestOutsideTheRangeIsComparedAsClamped() { Assert.True(SdrWhite.Took(150, 100)); Assert.True(SdrWhite.Took(-3, 0)); }
+    [Fact] public void TheActiveColorModeDecidesWhenWindowsAnswersIt() {
+        Assert.True(SdrWhite.IsHdr(SdrWhite.ModeHdr, 0));
+        Assert.False(SdrWhite.IsHdr(SdrWhite.ModeWideColor, 2));   // wide color with HDR off sets the older bit too
+        Assert.False(SdrWhite.IsHdr(SdrWhite.ModeSdr, 2));
+    }
+    [Fact] public void WithoutTheColorModeTheOlderEnabledBitDecides() {
+        Assert.True(SdrWhite.IsHdr(null, 3));
+        Assert.False(SdrWhite.IsHdr(null, 1));   // supported, not enabled
+        Assert.False(SdrWhite.IsHdr(null, 0));
     }
 }

@@ -106,7 +106,7 @@ An optional `tuning` block holds every threshold (sun elevations, light/dark swi
 see [docs/setup.md → Tuning](docs/setup.md#tuning). Leave it out unless the user asks for a change.
 
 Per monitor: `match`, optional `label`, local levels `day` / `blindDown` / `night` (0–100), an optional `nightLights` (0–100: the level after sunset with the room lights on; only with a Home Assistant lights entity), an
-optional fixed `contrast` (0–100, DDC monitors only, set at start and after a display change), an optional `dimBelow` (0–90: software dimming below the monitor's lowest level, one scale per monitor; off while a display is in HDR; docs/setup.md → Dim below minimum), an optional `hdrBoost` (0–100, Windows only: the share of the display's reported HDR headroom automatic mode may use above the slider's top on the brightest days; docs/setup.md → HDR boost), and with
+optional fixed `contrast` (0–100, DDC monitors only, set at start and after a display change), optional `inputs` (`[{ "value": 17, "name": "Mac" }]`, VCP 0x60 values: a monitor gets input switching only with these) and `switchTo` (one of them; the value the `⌃⌥⌘I` / `Ctrl+Alt+I` hotkey sends the monitor to; [docs/setup.md → input switching](docs/setup.md#switching-the-monitors-input)), an optional `dimBelow` (0–90: software dimming below the monitor's lowest level, one scale per monitor; off while a display is in HDR; docs/setup.md → Dim below minimum), an optional `hdrBoost` (0–100, Windows only: the share of the display's reported HDR headroom automatic mode may use above the slider's top on the brightest days; docs/setup.md → HDR boost), an optional `softwareDim` (`true`: a monitor with no brightness control is dimmed in software, 100 = full picture down to 10 % of its light, off in HDR; docs/setup.md → Software brightness), an optional color profile and (Windows) DDC color preset, each optionally per light and dark mode (`colorProfile`, `colorProfileDark`, `colorPreset`, `colorPresetDark`, `colorByAppearance`; [docs/setup.md → Color profile and color preset](docs/setup.md#color-profile-and-color-preset)), and with
 Home Assistant a `homeAssistant` block naming three `input_number` entities (a fourth, `nightLights`, is optional), an optional `sensor`
 to publish and an optional `set` helper (change it in HA to set the monitor now, even when idle or Automatic is off). HA-wide entities (`autoSwitch`, `sun`, `cover`, `lights`, and `light`: a daylight sensor such as solar panel power, which needs `location`) are all optional.
 `homeAssistant.push` (on unless `false`) makes Home Assistant tell Daylit when one of those entities changes ([docs/setup.md → Push updates](docs/setup.md#push-updates-from-home-assistant); also Settings → Home Assistant → *Instant updates*); leave it on unless the user asks, or their proxy does not pass WebSockets.
@@ -150,10 +150,17 @@ computer right now, or no token stored yet) and which config entry matched which
   shows the installed version; `--version` prints it.
 - macOS only: `--tv on|off|status` is TV mode for streaming to a 16:9 TV ([docs/setup.md → TV mode](docs/setup.md#tv-mode-for-streaming-macos)).
   It takes over the screens, so run it only when the user asks, never during their stream.
+- macOS only: Settings → *Layouts* saves and applies screen arrangements (main screen, positions, mirroring, each mode) by display ID, with the 15-second *Keep* / *Go Back*, and has *Turn Off* per screen ([docs/setup.md → Display layouts](docs/setup.md#display-layouts-and-turning-a-display-off-macos)). Turn Off mirrors the screen into the main one, for Daylit only; it is not a power-off. These change the user's real screens: never drive them from a script or test, only ask the user to try them.
+- macOS only: gear menu → *Screens…* makes extra virtual screens and opens any screen in a floating window;
+  `--screen add <width>x<height> [--hidpi] [--refresh <Hz>] [--force]`, `--screen list`, `--screen remove <number>` do the screens
+  from a script ([docs/setup.md → Extra screens](docs/setup.md#extra-screens-and-picture-in-picture-macos)). Virtual screens vanish when
+  Daylit quits. Run `add` only when the user asks: it changes their display arrangement. With no monitor plugged in it refuses
+  unless `--force` (macOS may keep the screen until a restart): do not pass `--force` without telling the user why. Never open a window or start a
+  capture yourself: it needs the user's Screen Recording permission.
 - On macOS, right-click or control-click on the menu-bar icon shows the gear menu's items (one list in
   `GearMenu.swift` feeds both); a left click opens the panel.
 - The gear menu's *Settings…* window lets the user change the source, location, levels, contrast (DDC
-  monitors), dim below minimum and Home Assistant entities later without editing JSON; it keeps every other key in the file.
+  monitors), dim below minimum, software brightness and Home Assistant entities later without editing JSON; it keeps every other key in the file.
 - "Open at sign-in" / "Open at login", *Pause on battery* and *Light or dark mode from daylight* are
   in the panel's gear menu; the panel itself only has the monitor sliders, the link (sync) button
   and *Automatic*. A level set by hand keeps its distance from the

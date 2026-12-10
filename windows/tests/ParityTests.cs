@@ -17,7 +17,12 @@ public class ParityTests {
         ["ha-cache.json"] = HaCache,
         ["read-state.json"] = ReadStateCases,
         ["write-commit.json"] = WriteCommitCases,
-        ["dim-below.json"] = DimBelowCases, ["hdr-boost.json"] = DimBelowCases,
+        ["color.json"] = ColorCases,
+        ["inputs.json"] = Inputs,
+        ["dim-below.json"] = DimBelowCases,
+        ["soft-dim.json"] = SoftDimCases,
+        ["motion.json"] = MotionCases,
+        ["hdr-boost.json"] = DimBelowCases,
     };
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -124,6 +129,38 @@ public class ParityTests {
         }
     }
 
+    static JsonNode? SoftDimCases(string fn, JsonObject i) {
+        switch (fn) {
+            case "factor": return SoftDim.Factor(Num(i["scale"]), Num(i["depth"]));
+            case "scale": return SoftDim.Scale(Num(i["factor"]), Num(i["depth"]));
+            case "roundTrip":
+                return Nums(i["depths"]).All(d => Enumerable.Range(0, 101).All(s => SoftDim.Scale(SoftDim.Factor(s, d), d) == s));
+            case "nextAfterRefusal": return SoftDim.NextAfterRefusal(Num(i["depth"]));
+            case "noHardware": return SoftDim.NoHardware(Int(i["failedReads"]), Bool(i["readable"]), Bool(i["writeOnly"]), Bool(i["writeFailing"]), Bool(i["latched"]));
+            case "startLevel": return SoftDim.StartLevel(OptInt(i["lastSet"]));
+            default: throw new UnknownFunction(fn);
+        }
+    }
+
+    static JsonNode? MotionCases(string fn, JsonObject i) {
+        static double R6(double v) => Math.Round(v, 6, MidpointRounding.AwayFromZero);
+        switch (fn) {
+            case "constant":
+                switch (Str(i["name"])) {
+                    case "glideSeconds": return Motion.GlideSeconds;
+                    case "fadeInSeconds": return Motion.FadeInSeconds;
+                    case "holdSeconds": return Motion.HoldSeconds;
+                    case "fadeOutSeconds": return Motion.FadeOutSeconds;
+                    case "curve": return new JsonArray(Motion.X1, Motion.Y1, Motion.X2, Motion.Y2);
+                    default: throw new UnknownFunction("constant " + Str(i["name"]));
+                }
+            case "ease": return R6(Motion.Ease(Num(i["t"])));
+            case "glides": return Motion.Glides(Num(i["from"]), Num(i["to"]));
+            case "shown": return R6(Motion.Shown(Num(i["from"]), Num(i["to"]), Num(i["elapsed"])));
+            default: throw new UnknownFunction(fn);
+        }
+    }
+
     static Hold HoldIn(JsonNode? n) {
         var s = n as JsonObject ?? new JsonObject();
         return new Hold(OptNum(s["remoteSeen"]), OptInt(s["lastSet"]), OptInt(s["lastTarget"]), OptInt(s["offset"]), OptNum(s["offsetSun"]),
@@ -163,6 +200,20 @@ public class ParityTests {
         return new JsonObject { ["state"] = HoldOut(c.State), ["level"] = c.Level };
     }
 
+    static JsonNode? Inputs(string fn, JsonObject i) {
+        var configured = (i["configured"]?.AsArray() ?? new JsonArray())
+            .Select(c => c is JsonObject o ? new InputConfig { Value = OptNum(o["value"]), Name = OptStr(o["name"]) } : null).ToList();
+        List<int>? listed = IsNull(i["listed"]) ? null : i["listed"]!.AsArray().Select(Int).ToList();
+        JsonNode Out(List<InputChoice> l) => new JsonArray(l.Select(c => (JsonNode)new JsonObject { ["value"] = c.Value, ["name"] = c.Name }).ToArray());
+        switch (fn) {
+            case "capabilities": return InputRule.Capabilities(Str(i["text"])) is { } l ? new JsonArray(l.Select(n => (JsonNode)n).ToArray()) : null;
+            case "menuLabels": return new JsonArray(InputRule.MenuLabels((i["labels"]?.AsArray() ?? new JsonArray()).Select(Str).ToList()).Select(l => (JsonNode)l).ToArray());
+            case "choices": return Out(InputRule.Choices(listed, configured));
+            case "target": return InputRule.Target(OptInt(i["switchTo"]), InputRule.Choices(listed, configured));
+            default: throw new UnknownFunction(fn);
+        }
+    }
+
     static JsonNode? ConfigCases(string fn, JsonObject i) {
         if (fn != "parse") throw new UnknownFunction(fn);
         var (cfg, _, problem) = Config.Parse(Str(i["text"]));
@@ -185,11 +236,53 @@ public class ParityTests {
             case "apply":
                 var e = i["edit"]!.AsObject();
                 var monitors = (e["monitors"]?.AsArray() ?? new JsonArray()).Select(x => x!.AsObject()).Select(m =>
-                    new SettingsEdit.Monitor(Str(m["name"]), Str(m["suggestedMatch"]), Str(m["label"]), Int(m["day"]), Int(m["blindDown"]), Int(m["night"]))).ToList();
+                    new SettingsEdit.Monitor(Str(m["name"]), Str(m["suggestedMatch"]), Str(m["label"]), Int(m["day"]), Int(m["blindDown"]), Int(m["night"])) {
+                        ColorEditable = Bool(m["colorEditable"]), ColorProfile = OptStr(m["colorProfile"]), ColorProfileDark = OptStr(m["colorProfileDark"]),
+                        ColorPreset = OptInt(m["colorPreset"]), ColorPresetDark = OptInt(m["colorPresetDark"]), ColorByAppearance = Bool(m["colorByAppearance"]),
+                    }).ToList();
                 var edit = new SettingsEdit(Str(e["source"]), OptNum(e["latitude"]), OptNum(e["longitude"]), monitors, OptStr(e["haURL"]) ?? "",
                                             OptStr(e["autoSwitch"]) ?? "", OptStr(e["sun"]) ?? "", OptStr(e["cover"]) ?? "", OptStr(e["lights"]) ?? "");
                 return Saved(() => ConfigPatch.Apply(edit, original));
             case "hasComments": return ConfigPatch.HasComments(Str(i["text"]));
+            default: throw new UnknownFunction(fn);
+        }
+    }
+
+    static JsonNode? ColorCases(string fn, JsonObject i) {
+        switch (fn) {
+            case "choice":
+                var c = ColorRule.ChoiceFor(OptStr(i["profile"]), OptInt(i["preset"]), OptStr(i["darkProfile"]), OptInt(i["darkPreset"]), Bool(i["byAppearance"]), Bool(i["dark"]));
+                return new JsonObject { ["profile"] = c.Profile, ["preset"] = c.Preset };
+            case "decide":
+                bool? sp = IsNull(i["seenPeriod"]) ? null : Bool(i["seenPeriod"]);
+                return ColorRule.Decide(OptStr(i["target"]), OptStr(i["current"]), new ColorRule.Seen(sp, OptStr(i["seenTarget"])), Bool(i["period"])).ToString().ToLowerInvariant();
+            case "timeline":
+                // One display over several passes: a pass is an appearance switch, a wake, a reload or a display change.
+                string? display = OptStr(i["display"]);
+                var seen = new ColorRule.Seen();
+                var shown = new JsonArray();
+                foreach (var step in (i["steps"]?.AsArray() ?? new JsonArray()).Select(x => x!.AsObject())) {
+                    if (OptStr(step["hand"]) is string hand) display = hand;
+                    bool dark = Bool(step["dark"]), by = Bool(i["byAppearance"]);
+                    var target = ColorRule.ChoiceFor(OptStr(i["profile"]), null, OptStr(i["darkProfile"]), null, by, dark).Profile;
+                    bool period = ColorRule.Period(by, dark);
+                    seen = ColorRule.SettledAfterEmpty(target, seen, period);
+                    if (Bool(step["idle"])) { seen = ColorRule.EnteredStretch(seen, period); shown.Add(display); continue; }
+                    switch (ColorRule.Decide(target, display, seen, period)) {
+                        case ColorRule.Action.Record: seen = new ColorRule.Seen(period, target); break;
+                        case ColorRule.Action.Write when !Bool(step["refuse"]): display = target; seen = new ColorRule.Seen(period, target); break;
+                    }
+                    shown.Add(display);
+                }
+                return shown;
+            case "shouldRestore": return ColorRule.ShouldRestore(OptStr(i["lastWritten"]), OptStr(i["current"]));
+            case "profileCleared": return ColorRule.ProfileCleared(OptStr(i["profile"]), OptStr(i["darkProfile"]), Bool(i["byAppearance"]));
+            case "presets": return ColorRule.PresetsFromCapabilities(Str(i["caps"])) is { } list ? new JsonArray(list.Select(n => (JsonNode)n).ToArray()) : null;
+            case "presetToSend":
+                int[]? listed = IsNull(i["listed"]) ? null : Nums(i["listed"]).Select(n => (int)n).ToArray();
+                return ColorRule.PresetToSend(OptInt(i["value"]), listed);
+            case "presetName": return ColorRule.PresetName(Int(i["v"]));
+            case "isDisplayProfile": return ColorRule.IsDisplayProfile(Convert.FromHexString(Str(i["header"])));
             default: throw new UnknownFunction(fn);
         }
     }

@@ -608,6 +608,114 @@ public enum ContrastRule {
     }
 }
 
+/// Color profile and DDC color preset per display, optionally one choice for light mode and another for dark.
+/// Changing either is the user's choice, so Daylit writes only when its rule says so (`decide`) and never
+/// fights a change made by hand:
+///  - A choice is written once per "period": the whole run for a fixed choice, or one stretch of light (or dark)
+///    mode when the choice follows the appearance. Inside a period a display that differs from the choice was
+///    changed by hand (or by the monitor's own menu) and stays as it is: a wake, a display change or a config
+///    reload never writes it again. The next switch of the appearance writes the new period's choice, as asked.
+///  - Changing the choice itself (Settings, or the file) is a new target, so it is written once.
+///  - A write the display refused is not recorded, so it is tried again at the next display change, wake or reload.
+public enum ColorRule {
+    public struct Choice: Equatable {
+        public var profile: String?, preset: Int?
+        public init(profile: String? = nil, preset: Int? = nil) { self.profile = profile; self.preset = preset }
+    }
+    /// What Daylit last settled for one property of one display: the period and the target.
+    public struct Seen: Equatable {
+        public var period: Bool?, target: String?
+        public init(period: Bool? = nil, target: String? = nil) { self.period = period; self.target = target }
+    }
+    public enum Action: String { case skip, record, write }
+
+    /// The choice that applies now. Without `byAppearance` the light values are the one choice. A missing
+    /// value means "leave it as it is", also for dark mode: it does not fall back to the light one.
+    public static func choice(profile: String?, preset: Int?, darkProfile: String?, darkPreset: Int?,
+                              byAppearance: Bool, dark: Bool) -> Choice {
+        let useDark = byAppearance && dark
+        return Choice(profile: clean(useDark ? darkProfile : profile), preset: useDark ? darkPreset : preset)
+    }
+    /// Which stretch of time a choice belongs to: always the same for a fixed choice, else light or dark.
+    public static func period(byAppearance: Bool, dark: Bool) -> Bool { byAppearance && dark }
+
+    /// A profile name with spaces trimmed; empty means none.
+    static func clean(_ s: String?) -> String? {
+        guard let t = s?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+        return t
+    }
+    /// Names (profile) or numbers (preset, as text) are the same when they only differ in case or spaces.
+    public static func same(_ a: String?, _ b: String?) -> Bool {
+        guard let a = clean(a), let b = clean(b) else { return clean(a) == nil && clean(b) == nil }
+        return a.caseInsensitiveCompare(b) == .orderedSame
+    }
+    /// True when the target has not been settled yet for this period: nothing to look at otherwise, so the
+    /// display need not even be read.
+    public static func isFresh(target: String?, seen: Seen, period: Bool) -> Bool {
+        guard clean(target) != nil else { return false }
+        return seen.period != period || !same(seen.target, target)
+    }
+    /// What to do about one property: `write` it, `record` that it is already right (so a later change by hand is
+    /// held), or `skip`. `current` nil (unreadable) counts as different.
+    public static func decide(target: String?, current: String?, seen: Seen, period: Bool) -> Action {
+        guard isFresh(target: target, seen: seen, period: period) else { return .skip }
+        return clean(current) != nil && same(current, target) ? .record : .write
+    }
+
+    /// Clearing a profile choice puts back what was there before Daylit's first write, but only while the display still has
+    /// the profile Daylit set: a different one was picked by hand since, and stays.
+    public static func shouldRestore(lastWritten: String?, current: String?) -> Bool {
+        clean(lastWritten) != nil && clean(current) != nil && same(lastWritten, current)
+    }
+    /// The whole profile choice is "Don't change": no profile, and, when it follows the appearance, no dark profile either.
+    /// A dark profile in the file is ignored while the switch is off.
+    public static func profileCleared(profile: String?, darkProfile: String?, byAppearance: Bool) -> Bool {
+        clean(profile) == nil && (!byAppearance || clean(darkProfile) == nil)
+    }
+
+    /// Entering a new stretch of light or dark mode starts it afresh even when nothing can be written yet (an idle PC leaves a
+    /// DDC preset for later): what was settled in the stretch before no longer counts as settled in this one.
+    public static func enteredStretch(seen: Seen, period: Bool) -> Seen {
+        seen.period == period ? seen : Seen(period: period, target: nil)
+    }
+
+    /// A DDC color preset (VCP 0x14) value is one byte.
+    public static func validPreset(_ v: Int) -> Bool { (0...255).contains(v) }
+
+    /// The values a monitor lists for color preset (VCP 0x14) in its capabilities string, in its order, like
+    /// `(prot(monitor)vcp(02 10 14(01 05 0B) 16)mccs_ver(2.2))` gives [1, 5, 11]. nil when the string cannot be read; an empty
+    /// list when it reads fine but lists no preset values (so nothing may be sent). It is the parser of the input feature
+    /// (`InputRule.capabilities`, VCP 0x60) asked for feature 0x14: one parser for every feature.
+    public static func presets(fromCapabilities text: String) -> [Int]? { InputRule.capabilities(text, feature: 0x14) }
+
+    /// The preset to send: `value` only when the monitor was seen to list it. No list (not read, or it failed), an
+    /// empty one, or a value outside it (256, 0, a typo in the config) sends nothing.
+    public static func presetToSend(_ value: Int?, listed: [Int]?) -> Int? {
+        guard let v = value, validPreset(v), let listed, listed.contains(v) else { return nil }
+        return v
+    }
+
+    /// After a pass with no target for this property, the record of the previous stretch is forgotten, so coming back to a
+    /// stretch with a target settles it again (a dark mode with "Don't change" must not leave light mode's record behind).
+    public static func settledAfterEmpty(target: String?, seen: Seen, period: Bool) -> Seen {
+        guard clean(target) == nil else { return seen }
+        return seen.period == period && seen.target == nil ? seen : Seen(period: period, target: nil)
+    }
+
+    /// The MCCS names for color preset values; anything else is shown by its number.
+    public static func presetName(_ v: Int) -> String {
+        let named: [Int: String] = [1: "sRGB", 2: "Native", 3: "4000 K", 4: "5000 K", 5: "6500 K", 6: "7500 K", 7: "8200 K",
+                                    8: "9300 K", 9: "10000 K", 10: "11500 K", 11: "User 1", 12: "User 2", 13: "User 3"]
+        return named[v] ?? "Preset \(v)"
+    }
+    /// An ICC profile header (the first 40 bytes are enough) of an RGB display profile: class `mntr`, color space `RGB `,
+    /// signature `acsp`. Printer, scanner, gray and other profiles are not offered for a display.
+    public static func isDisplayProfile(header: [UInt8]) -> Bool {
+        header.count >= 40 && Array(header[36..<40]) == Array("acsp".utf8) && Array(header[12..<16]) == Array("mntr".utf8)
+            && Array(header[16..<20]) == Array("RGB ".utf8)
+    }
+}
+
 /// Dimming below the monitor's own lowest level (config `dimBelow`, 0–90, default 0 = off). One scale per
 /// monitor, 0–100 as the slider and the automatic levels already use it, that continues below hardware 0:
 /// the scale covers `dimBelow` extra points of software dimming, then the 100 points of hardware level.
@@ -665,6 +773,111 @@ public enum DimBelow {
     }
 }
 
+/// Software brightness for a monitor with no hardware control (config `softwareDim`, on a monitor Daylit cannot
+/// change any other way, with HDR off). The whole 0–100 scale is the light of the picture:
+///   light  = 1 - (100 - scale) * depth / 10000        (100 = the full picture, 0 = `depth` percent less light)
+///   factor = light ^ (1 / 2.2)                         (what the colour table is multiplied by)
+/// The table holds encoded values and a display's light is about the signal to the power 2.2, so the table is scaled by
+/// the 2.2th root of the light: half the light is a table at 0.73, not 0.5. `depth` is `maxDepth` (90): the picture
+/// never goes below 10 % of its light, so it is never black. Windows may refuse a ramp that dark; it then uses less
+/// depth (SoftDim.nextAfterRefusal). Whole positions survive the round trip scale → factor → scale.
+public enum SoftDim {
+    /// The deepest dimming: 10 % of the light is left at scale 0.
+    public static let maxDepth: Double = DimBelow.maxDim
+    /// How a display turns a signal into light.
+    public static let gamma: Double = 2.2
+    static func depthOf(_ depth: Double) -> Double { depth.isFinite ? min(maxDepth, max(0, depth)) : 0 }
+    static func round6(_ x: Double) -> Double { (x * 1_000_000).rounded(.toNearestOrAwayFromZero) / 1_000_000 }
+    /// The table factor for a scale position (1 = untouched).
+    public static func factor(scale: Double, depth: Double) -> Double {
+        let d = depthOf(depth)
+        let s = scale.isFinite ? min(100, max(0, scale)) : 0
+        let light = 1 - (100 - s) * d / 10000
+        return round6(pow(light, 1 / gamma))
+    }
+    /// The scale position for the table factor in force (1 = none).
+    public static func scale(factor: Double, depth: Double) -> Int {
+        let d = depthOf(depth)
+        if d == 0 || !factor.isFinite { return 100 }
+        let light = pow(min(1, max(0, factor)), gamma)
+        let s = 100 - (1 - light) * 10000 / d
+        return Int(min(100, max(0, s)).rounded(.toNearestOrAwayFromZero))
+    }
+    /// Windows refuses a ramp whose values fall below about half (unless GdiIcmGammaRange is set), which here is about 22 %
+    /// of the light, a depth of 78: the next depth to try after a refused ramp. Above 78 → 78, then 5 less each time, down to 0.
+    public static func nextAfterRefusal(_ depth: Double) -> Double {
+        let d = depthOf(depth)
+        return d > 78 ? 78 : max(0, d - 5)
+    }
+    /// Reads in a row that must fail before a monitor counts as having no hardware control: one missed read is a blip.
+    public static let readsToGiveUp = 3
+    /// Whether a DDC monitor has no hardware control to speak of, so software brightness may take over: its reads have
+    /// failed `readsToGiveUp` times in a row, it never answered one (a monitor that did and now stays quiet is showing
+    /// another computer), and, if it is write-only, its writes have started failing too.
+    /// Once decided it stays decided (`latched`) until a config reload or a DDC read that works: a software write that
+    /// succeeds must not undo it, or a write-only monitor would flap between the two controls.
+    public static func noHardware(failedReads: Int, readable: Bool, writeOnly: Bool, writeFailing: Bool, latched: Bool) -> Bool {
+        latched || (failedReads >= readsToGiveUp && !readable && (!writeOnly || writeFailing))
+    }
+    /// After a restart the picture is at full light but the saved hand-set state remembers the level Daylit last set:
+    /// the level to put back at start (nil: nothing to put back), so the first reading is not taken as a change by hand.
+    public static func startLevel(lastSet: Int?) -> Int? {
+        guard let l = lastSet, l < 100 else { return nil }
+        return max(0, l)
+    }
+}
+
+/// Keyboard shortcuts that would fight over the same keys.
+public enum ShortcutRule {
+    /// Indices of the first two combinations with the same key and modifiers, or nil.
+    public static func clash(_ combos: [(key: UInt32, mods: UInt32)]) -> (first: Int, second: Int)? {
+        for i in combos.indices {
+            for j in combos.indices where j > i && combos[i].key == combos[j].key && combos[i].mods == combos[j].mods { return (i, j) }
+        }
+        return nil
+    }
+}
+
+/// How the panel's sliders and the on-screen indicator move when a level changes from outside the slider (keys,
+/// hotkeys, automatic): the same times and the same curve on both apps (tests/parity/motion.json), so the Windows
+/// glide cannot drift from the Mac one. The platforms only draw it; hardware writes are never animated.
+public enum Motion {
+    /// The bar and the panel slider glide to a new level in this long; a new level mid-way retargets from where it is.
+    public static let glideSeconds = 0.18
+    /// The indicator fades in this long (not when it is already showing), stays this long after the last press, then fades out.
+    public static let fadeInSeconds = 0.15
+    public static let holdSeconds = 1.2
+    public static let fadeOutSeconds = 0.3
+    /// The one curve for every glide and fade: a cubic Bézier from (0,0) to (1,1) with these control points
+    /// (CSS ease-out), as a decelerating movement.
+    public static let curve: (x1: Double, y1: Double, x2: Double, y2: Double) = (0, 0, 0.58, 1)
+
+    /// The share of the way travelled after `t` (0…1) of the time: 0 at the start, 1 at the end, fast at first.
+    public static func ease(_ t: Double) -> Double {
+        guard t.isFinite else { return 1 }
+        let t = min(1, max(0, t))
+        func bezier(_ s: Double, _ a: Double, _ b: Double) -> Double {
+            let u = 1 - s
+            return 3 * u * u * s * a + 3 * u * s * s * b + s * s * s
+        }
+        var lo = 0.0, hi = 1.0
+        for _ in 0..<40 {   // x grows with s, so halve until x(s) = t
+            let mid = (lo + hi) / 2
+            if bezier(mid, curve.x1, curve.x2) < t { lo = mid } else { hi = mid }
+        }
+        return bezier((lo + hi) / 2, curve.y1, curve.y2)
+    }
+
+    /// Whether a change from `from` to `to` is worth a glide: under one point (the hand's own change arriving rounded)
+    /// the level just takes its value.
+    public static func glides(from: Double, to: Double) -> Bool { abs(to - from) >= 1 }
+
+    /// The level shown `elapsed` seconds into a glide from `from` to `to`.
+    public static func shown(from: Double, to: Double, elapsed: Double) -> Double {
+        from + (to - from) * ease(elapsed / glideSeconds)
+    }
+}
+
 /// HDR brightness boost (config `hdrBoost`, 0–100, default 0 = off): on a display that reports more peak light than
 /// the SDR slider reaches, the level may go above the slider's top on the brightest days. `hdrBoost` is the share of
 /// the display's reported headroom (its peak nits above the slider's top, 480) Daylit may use.
@@ -708,16 +921,5 @@ public enum HdrBoost {
         guard headroom >= sliderTopNits * 0.1 else { return 0 }
         let nits = headroom * effective(cap) / 100 * min(1, max(0, strength))
         return Int((nits / 80 * 1000).rounded(.toNearestOrAwayFromZero))
-    }
-}
-
-/// Keyboard shortcuts that would fight over the same keys.
-public enum ShortcutRule {
-    /// Indices of the first two combinations with the same key and modifiers, or nil.
-    public static func clash(_ combos: [(key: UInt32, mods: UInt32)]) -> (first: Int, second: Int)? {
-        for i in combos.indices {
-            for j in combos.indices where j > i && combos[i].key == combos[j].key && combos[i].mods == combos[j].mods { return (i, j) }
-        }
-        return nil
     }
 }

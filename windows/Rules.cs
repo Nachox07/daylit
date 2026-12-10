@@ -558,6 +558,91 @@ static class ContrastRule {
     }
 }
 
+/// Color profile and DDC color preset per display, optionally one choice for light mode and another for dark.
+/// Same rule as mac/ (DaylitCore/Rules.swift, ColorRule). Changing either is the user's choice, so Daylit writes
+/// only when `Decide` says so and never fights a change made by hand:
+///  - A choice is written once per "period": the whole run for a fixed choice, or one stretch of light (or dark)
+///    mode when the choice follows the appearance. Inside a period a display that differs from the choice was
+///    changed by hand (or by the monitor's own menu) and stays as it is: a wake, a display change or a config
+///    reload never writes it again. The next switch of the appearance writes the new period's choice, as asked.
+///  - Changing the choice itself (Settings, or the file) is a new target, so it is written once.
+///  - A write the display refused is not recorded, so it is tried again at the next display change, wake or reload.
+static class ColorRule {
+    public sealed record Choice(string? Profile, int? Preset);
+    /// What Daylit last settled for one property of one display: the period and the target.
+    public sealed record Seen(bool? Period = null, string? Target = null);
+    public enum Action { Skip, Record, Write }
+
+    /// The choice that applies now. Without `byAppearance` the light values are the one choice. A missing
+    /// value means "leave it as it is", also for dark mode: it does not fall back to the light one.
+    public static Choice ChoiceFor(string? profile, int? preset, string? darkProfile, int? darkPreset, bool byAppearance, bool dark) {
+        bool useDark = byAppearance && dark;
+        return new Choice(Clean(useDark ? darkProfile : profile), useDark ? darkPreset : preset);
+    }
+    /// Which stretch of time a choice belongs to: always the same for a fixed choice, else light or dark.
+    public static bool Period(bool byAppearance, bool dark) => byAppearance && dark;
+
+    /// A profile name with spaces trimmed; null means none.
+    static string? Clean(string? s) { var t = s?.Trim(); return string.IsNullOrEmpty(t) ? null : t; }
+    /// Names (profile) or numbers (preset, as text) are the same when they only differ in case or spaces.
+    public static bool Same(string? a, string? b) {
+        var x = Clean(a); var y = Clean(b);
+        return x == null || y == null ? x == null && y == null : string.Equals(x, y, StringComparison.OrdinalIgnoreCase);
+    }
+    /// True when the target has not been settled yet for this period: nothing to look at otherwise, so the
+    /// display need not even be read.
+    public static bool IsFresh(string? target, Seen seen, bool period) =>
+        Clean(target) != null && (seen.Period != period || !Same(seen.Target, target));
+    /// What to do about one property: `Write` it, `Record` that it is already right (so a later change by hand is
+    /// held), or `Skip`. A `current` of null (unreadable) counts as different.
+    public static Action Decide(string? target, string? current, Seen seen, bool period) {
+        if (!IsFresh(target, seen, period)) return Action.Skip;
+        return Clean(current) != null && Same(current, target) ? Action.Record : Action.Write;
+    }
+
+    /// Clearing a profile choice puts back what was there before Daylit's first write, but only while the display still has
+    /// the profile Daylit set: a different one was picked by hand since, and stays.
+    public static bool ShouldRestore(string? lastWritten, string? current) => Clean(lastWritten) != null && Clean(current) != null && Same(lastWritten, current);
+    /// The whole profile choice is "Don't change": no profile, and, when it follows the appearance, no dark profile either.
+    /// A dark profile in the file is ignored while the switch is off.
+    public static bool ProfileCleared(string? profile, string? darkProfile, bool byAppearance) =>
+        Clean(profile) == null && (!byAppearance || Clean(darkProfile) == null);
+
+    /// Entering a new stretch of light or dark mode starts it afresh even when nothing can be written yet (an idle PC leaves a
+    /// DDC preset for later): what was settled in the stretch before no longer counts as settled in this one.
+    public static Seen EnteredStretch(Seen seen, bool period) => seen.Period == period ? seen : new Seen(period, null);
+
+    /// A DDC color preset (VCP 0x14) value is one byte.
+    public static bool ValidPreset(int v) => v is >= 0 and <= 255;
+
+    /// The values a monitor lists for color preset (VCP 0x14) in its capabilities string, in its order, like
+    /// `(prot(monitor)vcp(02 10 14(01 05 0B) 16)mccs_ver(2.2))` gives [1, 5, 11]. null when the string cannot be read; an empty
+    /// list when it reads fine but lists no preset values (so nothing may be sent). It is the parser of the input feature
+    /// (`InputRule.Capabilities`, VCP 0x60) asked for feature 0x14: one parser for every feature.
+    public static List<int>? PresetsFromCapabilities(string text) => InputRule.Capabilities(text, 0x14);
+
+    /// The preset to send: `value` only when the monitor was seen to list it. No list (not read, or it failed), an
+    /// empty one, or a value outside it (256, 0, a typo in the config) sends nothing.
+    public static int? PresetToSend(int? value, IReadOnlyCollection<int>? listed) =>
+        value is int v && ValidPreset(v) && listed != null && listed.Contains(v) ? v : null;
+
+    /// After a pass with no target for this property, the record of the previous stretch is forgotten, so coming back to a
+    /// stretch with a target settles it again (a dark mode with "Don't change" must not leave light mode's record behind).
+    public static Seen SettledAfterEmpty(string? target, Seen seen, bool period) =>
+        Clean(target) != null ? seen : seen.Period == period && seen.Target == null ? seen : new Seen(period, null);
+
+    /// The MCCS names for color preset values; anything else is shown by its number.
+    public static string PresetName(int v) => v switch {
+        1 => "sRGB", 2 => "Native", 3 => "4000 K", 4 => "5000 K", 5 => "6500 K", 6 => "7500 K", 7 => "8200 K",
+        8 => "9300 K", 9 => "10000 K", 10 => "11500 K", 11 => "User 1", 12 => "User 2", 13 => "User 3", _ => $"Preset {v}",
+    };
+    /// An ICC profile header (the first 40 bytes are enough) of an RGB display profile: class `mntr`, color space `RGB `,
+    /// signature `acsp`. Printer, scanner, gray and other profiles are not offered for a display.
+    public static bool IsDisplayProfile(byte[] header) =>
+        header.Length >= 40 && header.AsSpan(36, 4).SequenceEqual("acsp"u8) && header.AsSpan(12, 4).SequenceEqual("mntr"u8)
+        && header.AsSpan(16, 4).SequenceEqual("RGB "u8);
+}
+
 /// Dimming below the monitor's own lowest level (config `dimBelow`, 0–90, default 0 = off). One scale per
 /// monitor, 0–100 as the slider and the automatic levels already use it, that continues below hardware 0:
 /// the scale covers `dimBelow` extra points of software dimming, then the 100 points of hardware level.
@@ -572,7 +657,7 @@ public static class DimBelow {
     /// The configured value as used: unset, not a number or below 0 is off; above the maximum is the maximum.
     public static double Effective(double? configured) =>
         configured is double c && double.IsFinite(c) && c > 0 ? Math.Min(c, MaxDim) : 0;
-    static double Round4(double x) => Math.Round(x * 10000, MidpointRounding.AwayFromZero) / 10000;
+    internal static double Round4(double x) => Math.Round(x * 10000, MidpointRounding.AwayFromZero) / 10000;
     /// The Settings window's box: empty = not set (null), else a whole number 0–90 (a decimal comma is fine, halves
     /// round up). `ok` is false for anything else. Text equal to what the window loaded (`original`) means "not
     /// edited": the file keeps its value (`keep`).
@@ -612,6 +697,55 @@ public static class DimBelow {
         double d = Effective(dimBelow);
         return d > 50 ? 50 : Math.Max(0, d - 5);
     }
+}
+
+/// Software brightness for a monitor with no hardware control (config `softwareDim`, on a monitor Daylit cannot
+/// change any other way, with HDR off). The whole 0–100 scale is the light of the picture:
+///   light  = 1 - (100 - scale) * depth / 10000        (100 = the full picture, 0 = `depth` percent less light)
+///   factor = light ^ (1 / 2.2)                         (what the gamma ramp is multiplied by)
+/// The ramp holds encoded values and a display's light is about the signal to the power 2.2, so the ramp is scaled by
+/// the 2.2th root of the light: half the light is a ramp at 0.73, not 0.5. `depth` is MaxDepth (90): the picture
+/// never goes below 10 % of its light, so it is never black. Windows may refuse a ramp that dark; it then uses less
+/// depth (SoftDim.NextAfterRefusal). Whole positions survive the round trip scale → factor → scale.
+public static class SoftDim {
+    /// The deepest dimming: 10 % of the light is left at scale 0.
+    public const double MaxDepth = DimBelow.MaxDim;
+    /// How a display turns a signal into light.
+    public const double Gamma = 2.2;
+    static double DepthOf(double depth) => double.IsFinite(depth) ? Math.Clamp(depth, 0, MaxDepth) : 0;
+    static double Round6(double x) => Math.Round(x * 1_000_000, MidpointRounding.AwayFromZero) / 1_000_000;
+    /// The ramp factor for a scale position (1 = untouched).
+    public static double Factor(double scale, double depth) {
+        double d = DepthOf(depth), s = double.IsFinite(scale) ? Math.Clamp(scale, 0, 100) : 0;
+        double light = 1 - (100 - s) * d / 10000;
+        return Round6(Math.Pow(light, 1 / Gamma));
+    }
+    /// The scale position for the ramp factor in force (1 = none).
+    public static int Scale(double factor, double depth) {
+        double d = DepthOf(depth);
+        if (d == 0 || !double.IsFinite(factor)) return 100;
+        double light = Math.Pow(Math.Clamp(factor, 0, 1), Gamma);
+        double s = 100 - (1 - light) * 10000 / d;
+        return (int)Math.Round(Math.Clamp(s, 0, 100), MidpointRounding.AwayFromZero);
+    }
+    /// Windows refuses a ramp whose values fall below about half (unless GdiIcmGammaRange is set), which here is about 22 %
+    /// of the light, a depth of 78: the next depth to try after a refused ramp. Above 78 → 78, then 5 less each time, down to 0.
+    public static double NextAfterRefusal(double depth) {
+        double d = DepthOf(depth);
+        return d > 78 ? 78 : Math.Max(0, d - 5);
+    }
+    /// Reads in a row that must fail before a monitor counts as having no hardware control: one missed read is a blip.
+    public const int ReadsToGiveUp = 3;
+    /// Whether a DDC monitor has no hardware control to speak of, so software brightness may take over: its reads have
+    /// failed `ReadsToGiveUp` times in a row, it never answered one (a monitor that did and now stays quiet is showing
+    /// another computer), and, if it is write-only, its writes have started failing too.
+    /// Once decided it stays decided (`latched`) until a config reload or a DDC read that works: a software write that
+    /// succeeds must not undo it, or a write-only monitor would flap between the two controls.
+    public static bool NoHardware(int failedReads, bool readable, bool writeOnly, bool writeFailing, bool latched) =>
+        latched || (failedReads >= ReadsToGiveUp && !readable && (!writeOnly || writeFailing));
+    /// After a restart the picture is at full light but the saved hand-set state remembers the level Daylit last set:
+    /// the level to put back at start (null: nothing to put back), so the first reading is not taken as a change by hand.
+    public static int? StartLevel(int? lastSet) => lastSet is int l && l < 100 ? Math.Max(0, l) : null;
 }
 
 static class Layout {
@@ -705,6 +839,77 @@ static class HaCacheRule {
         var parts = new[] { day, blindDown, night, nightLights }.Select(e => Entity(e) ?? "").ToArray();
         return parts.All(p => p == "") ? null : string.Join("|", parts);
     }
+}
+
+/// How a display's HDR state and its SDR white level are read and written (Windows only: the macOS twin is the system
+/// brightness API, which needs none of this). The SDR white level is what the Settings "SDR content brightness" slider
+/// sets: raw 1000 is 80 nits and 6000 is 480 nits, so the slider's 0-100 is 1000 + 50 per step.
+static class SdrWhite {
+    public const uint RawMin = 1000, RawMax = 6000, RawPerStep = 50;
+    /// Windows 11 24H2 and later can have wide color (Auto Color Management) on with HDR off, and then the older
+    /// "advanced color enabled" bit is set while there is no HDR at all.
+    public const int ModeSdr = 0, ModeWideColor = 1, ModeHdr = 2;
+
+    /// 0-100 to the raw level Windows takes.
+    public static uint ToRaw(int pct) => RawMin + (uint)Math.Clamp(pct, 0, 100) * RawPerStep;
+    /// The most an HDR boost may add above the slider's top (raw units; 1000 = 80 nits).
+    public const int MaxExtraRaw = 20000;
+    /// As ToRaw, plus an HDR boost (HdrBoost.ExtraRaw) above the slider's top: only the level 100 takes it.
+    public static uint ToRaw(int pct, int extraRaw) => ToRaw(pct) + (pct >= 100 ? (uint)Math.Clamp(extraRaw, 0, MaxExtraRaw) : 0);
+    /// How much of a raw level is above the slider's top: a boost, 0 for none.
+    public static int ExtraOf(uint raw) => raw > RawMax ? (int)Math.Min(raw - RawMax, int.MaxValue) : 0;
+    /// The raw level to 0-100; null for a value Windows would not report for a working display. A level above the slider's
+    /// top (another program's boost) reads as 100.
+    public static int? ToPercent(uint raw) => raw < RawMin ? null : (int)Math.Min(100, Math.Round((raw - RawMin) / (double)RawPerStep, MidpointRounding.AwayFromZero));
+    /// Whether the level read back after a write is the one asked for. Windows may round to its own steps, so one step either way counts.
+    public static bool Took(int sent, int? readBack) => readBack is int r && Math.Abs(r - Math.Clamp(sent, 0, 100)) <= 1;
+
+    /// Whether the raw level read back is the one asked for (the same one step of tolerance as Took). A boost Windows does not keep
+    /// reads back as something else, and that is how it is told apart from one it took.
+    public static bool TookRaw(uint sent, uint? readBack) => readBack is uint r && Math.Abs((long)r - sent) <= RawPerStep;
+
+    /// Writes in a row Windows did not keep before DDC/CI is tried instead: one miss can be a display change in progress.
+    public static bool GiveUp(int fails) => fails >= 2;
+
+    /// Whether a display is in HDR. `mode` is the active color mode from the newer query (Windows 11 24H2+), null when the
+    /// system does not answer it; then the older bit says (advanced color enabled, bit 1).
+    public static bool IsHdr(int? mode, uint legacyValue) => mode is int m ? m == ModeHdr : (legacyValue & 2) != 0;
+}
+
+/// How the panel's sliders and the on-screen indicator move when a level changes from outside the slider (keys,
+/// hotkeys, automatic): the same times and the same curve on both apps (tests/parity/motion.json), so the Windows
+/// glide cannot drift from the Mac one. The platforms only draw it; hardware writes are never animated.
+static class Motion {
+    /// The bar and the panel slider glide to a new level in this long; a new level mid-way retargets from where it is.
+    public const double GlideSeconds = 0.18;
+    /// The indicator fades in this long (not when it is already showing), stays this long after the last press, then fades out.
+    public const double FadeInSeconds = 0.15, HoldSeconds = 1.2, FadeOutSeconds = 0.3;
+    /// The one curve for every glide and fade: a cubic Bézier from (0,0) to (1,1) with these control points
+    /// (CSS ease-out), as a decelerating movement.
+    public const double X1 = 0, Y1 = 0, X2 = 0.58, Y2 = 1;
+
+    /// The share of the way travelled after `t` (0…1) of the time: 0 at the start, 1 at the end, fast at first.
+    public static double Ease(double t) {
+        if (!double.IsFinite(t)) return 1;
+        t = Math.Min(1, Math.Max(0, t));
+        static double Bezier(double s, double a, double b) {
+            double u = 1 - s;
+            return 3 * u * u * s * a + 3 * u * s * s * b + s * s * s;
+        }
+        double lo = 0, hi = 1;
+        for (int n = 0; n < 40; n++) {   // x grows with s, so halve until x(s) = t
+            double mid = (lo + hi) / 2;
+            if (Bezier(mid, X1, X2) < t) lo = mid; else hi = mid;
+        }
+        return Bezier((lo + hi) / 2, Y1, Y2);
+    }
+
+    /// Whether a change from `from` to `to` is worth a glide: under one point (the hand's own change arriving rounded)
+    /// the level just takes its value.
+    public static bool Glides(double from, double to) => Math.Abs(to - from) >= 1;
+
+    /// The level shown `elapsed` seconds into a glide from `from` to `to`.
+    public static double Shown(double from, double to, double elapsed) => from + (to - from) * Ease(elapsed / GlideSeconds);
 }
 
 /// HDR brightness boost (config `hdrBoost`, 0–100, default 0 = off): on a display that reports more peak light than

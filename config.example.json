@@ -20,6 +20,13 @@
       "control": "ddc",
       "day": 70, "blindDown": 40, "night": 20,
       "contrast": 60,
+      "colorProfile": "sRGB IEC61966-2.1",
+      "colorProfileDark": "Display P3",
+      "colorPreset": 5,
+      "colorPresetDark": 8,
+      "colorByAppearance": true,
+      "inputs": [ { "value": 15, "name": "Work PC" }, { "value": 17, "name": "Mac" } ],
+      "switchTo": 15,
       "dimBelow": 50,
       "hdrBoost": 50,
       "homeAssistant": {
@@ -36,6 +43,12 @@
       "label": "Right monitor",
       "control": "native",
       "day": 90, "blindDown": 60, "night": 30, "nightLights": 40
+    },
+    {
+      "match": "AW3821DW",
+      "label": "No brightness control",
+      "softwareDim": true,
+      "day": 100, "blindDown": 70, "night": 25
     }
   ],
   "tuning": {
