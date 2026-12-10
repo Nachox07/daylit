@@ -53,6 +53,7 @@ sealed class MonitorConfig {
     public InputConfig?[]? Inputs { get; set; }  // VCP 0x60 values and names (InputRule): names for the inputs the monitor lists; the only ones offered when it lists none
     public double? SwitchTo { get; set; }     // the input the input hotkey sends this monitor to
     public double? DimBelow { get; set; }     // 0–90: how far software dimming may go below hardware 0 (Rules.cs DimBelow); missing or 0 = off
+    public double? HdrBoost { get; set; }     // 0–100: share of the display's reported HDR headroom automatic mode may use on the brightest days (Rules.cs HdrBoost); missing or 0 = off
     public bool? SoftwareDim { get; set; }    // true: a monitor with no hardware control is dimmed in software (Rules.cs SoftDim); default off
     public MonitorHa? HomeAssistant { get; set; }
 }
@@ -170,6 +171,9 @@ sealed class Config {
         foreach (var m in c.Monitors ?? [])
             if (m?.DimBelow is double dbv && !(double.IsFinite(dbv) && dbv >= 0 && dbv <= Daylit.DimBelow.MaxDim))
                 return $"config.json: monitor \"{m.Match}\" dimBelow is 0 to {(int)Daylit.DimBelow.MaxDim}";
+        foreach (var m in c.Monitors ?? [])
+            if (m?.HdrBoost is double hbv && !(double.IsFinite(hbv) && hbv >= 0 && hbv <= Daylit.HdrBoost.MaxCap))
+                return $"config.json: monitor \"{m.Match}\" hdrBoost is 0 to {(int)Daylit.HdrBoost.MaxCap}";
         foreach (var (key, id) in ids)
             if (id != null && !IsEntityId(id)) return $"config.json: {key} is not an entity id like light.office";
         if (c.Location is { } l && (l.Latitude is < -90 or > 90 || l.Longitude is < -180 or > 180))

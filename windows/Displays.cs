@@ -90,17 +90,23 @@ static class Native {
     }
 
     // SDR content brightness: level 1000..6000 (80..480 nits) = Settings slider 0..100 (SdrWhite).
-    public static int? GetSdr(Display d) {
+    public static int? GetSdr(Display d) => GetSdrRaw(d) is uint raw ? SdrWhite.ToPercent(raw) : null;
+    /// The raw SDR white level as Windows reports it (above SdrWhite.RawMax only while an HDR boost is in force).
+    public static uint? GetSdrRaw(Display d) {
         var w = new WhiteGet { H = H<WhiteGet>(GET_SDR_WHITE, d.Adapter, d.TargetId) };
-        return Get(ref w) != 0 ? null : SdrWhite.ToPercent(w.Level);
+        return Get(ref w) != 0 ? null : w.Level;
     }
     /// True when Windows accepted the change and, read back, holds it: the request can return success and change nothing.
-    public static bool SetSdr(Display d, int v) {
-        var w = new WhiteSet { H = H<WhiteSet>(SET_SDR_WHITE, d.Adapter, d.TargetId), Level = SdrWhite.ToRaw(v), Final = 1 };
-        if (Set(ref w) != 0) return Failed(d, $"Windows refused SDR white level {w.Level}");
-        var now = GetSdr(d);
-        if (SdrWhite.Took(v, now)) { sdrFailed.TryRemove(d.Key, out _); return true; }
-        return Failed(d, $"it kept SDR white level {now?.ToString() ?? "unknown"}% after a request for {Math.Clamp(v, 0, 100)}%");
+    /// `extraRaw` (HdrBoost.ExtraRaw) goes above the slider's top; a boost Windows did not keep returns false without
+    /// the log line a plain level gets, because Mon.Write says it once and falls back to the plain level.
+    public static bool SetSdr(Display d, int v, int extraRaw = 0) {
+        uint level = SdrWhite.ToRaw(v, extraRaw);
+        bool boost = level > SdrWhite.RawMax;
+        var w = new WhiteSet { H = H<WhiteSet>(SET_SDR_WHITE, d.Adapter, d.TargetId), Level = level, Final = 1 };
+        if (Set(ref w) != 0) return boost ? false : Failed(d, $"Windows refused SDR white level {w.Level}");
+        var now = GetSdrRaw(d);
+        if (SdrWhite.TookRaw(level, now)) { sdrFailed.TryRemove(d.Key, out _); return true; }
+        return boost ? false : Failed(d, $"it kept SDR white level {SdrWhite.ToPercent(now ?? 0)?.ToString() ?? "unknown"}% after a request for {Math.Clamp(v, 0, 100)}%");
     }
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> sdrFailed = new();
     /// Logged once per monitor and reason, not at every tick or slider step.
@@ -295,6 +301,60 @@ static class Native {
         return null;
     }
 }
+
+/// The peak light a display reports (DXGI output description 1, the public way to ask), in nits. DXGI names an
+/// output by its GDI source, so a display whose source is shared with another active one (clone mode) is not asked.
+/// Called through the interfaces' method tables so no COM wrappers are needed; any failure means "unknown",
+/// and unknown means no boost.
+static class Dxgi {
+    [DllImport("dxgi")] static extern int CreateDXGIFactory1(ref Guid riid, out IntPtr factory);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int EnumFn(IntPtr self, uint index, out IntPtr obj);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int QueryFn(IntPtr self, ref Guid iid, out IntPtr obj);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int DescFn(IntPtr self, IntPtr desc);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate uint ReleaseFn(IntPtr self);
+    static T Slot<T>(IntPtr obj, int index) where T : Delegate =>
+        Marshal.GetDelegateForFunctionPointer<T>(Marshal.ReadIntPtr(Marshal.ReadIntPtr(obj), index * IntPtr.Size));
+    static void Release(IntPtr obj) { if (obj != IntPtr.Zero) Slot<ReleaseFn>(obj, 2)(obj); }
+    const int QUERY = 0, ENUM_ADAPTERS1 = 12, ENUM_OUTPUTS = 7, GET_DESC1 = 27;   // method table positions
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct OutputDesc1 {   // DXGI_OUTPUT_DESC1, marshaled so the layout is right on 32-bit and 64-bit
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        public int Left, Top, Right, Bottom, AttachedToDesktop, Rotation;
+        public IntPtr Monitor;
+        public uint BitsPerColor; public int ColorSpace;
+        public float RedX, RedY, GreenX, GreenY, BlueX, BlueY, WhiteX, WhiteY, MinLuminance, MaxLuminance, MaxFullFrameLuminance;
+    }
+
+    /// Peak nits of the display on this GDI device ("\\.\DISPLAY1"), or null when it is not reported.
+    public static double? PeakNits(string gdi) {
+        int size = Marshal.SizeOf<OutputDesc1>() + 64;   // room to spare
+        IntPtr factory = IntPtr.Zero, desc = Marshal.AllocHGlobal(size);
+        try {
+            var f1 = new Guid("770aae78-f26f-4dba-a829-253c83d1b387"); var o6 = new Guid("068346e8-aaec-4b84-add7-137f513f77a1");
+            if (CreateDXGIFactory1(ref f1, out factory) != 0) return null;
+            for (uint a = 0; Slot<EnumFn>(factory, ENUM_ADAPTERS1)(factory, a, out var adapter) == 0; a++) {
+                try {
+                    for (uint o = 0; Slot<EnumFn>(adapter, ENUM_OUTPUTS)(adapter, o, out var output) == 0; o++) {
+                        try {
+                            if (Slot<QueryFn>(output, QUERY)(output, ref o6, out var output6) != 0) continue;
+                            try {
+                                for (int i = 0; i < size; i++) Marshal.WriteByte(desc, i, 0);
+                                if (Slot<DescFn>(output6, GET_DESC1)(output6, desc) != 0) continue;
+                                var info = Marshal.PtrToStructure<OutputDesc1>(desc);
+                                if (!string.Equals(info.DeviceName, gdi, StringComparison.OrdinalIgnoreCase)) continue;
+                                float peak = info.MaxLuminance;
+                                return float.IsFinite(peak) && peak > 0 ? peak : null;
+                            } finally { Release(output6); }
+                        } finally { Release(output); }
+                    }
+                } finally { Release(adapter); }
+            }
+            return null;
+        } catch (Exception) { return null; }
+        finally { Release(factory); Marshal.FreeHGlobal(desc); }
+    }
+}
+
 
 /// DDC/CI brightness through the Monitor Configuration API. Calls to one screen are serialised (they are slow); calls
 /// to different screens are not, so a capabilities read that takes seconds on one monitor never holds up a brightness
@@ -593,6 +653,78 @@ static class Gamma {
     }
 }
 
+/// Monitors whose SDR white level Daylit raised above the slider's top (HdrBoost), kept in a small file by device path
+/// so a Daylit that was killed or crashed puts the plain level back at the next start. Windows keeps the level after a
+/// process ends, so every exit path calls RestoreAll. Written before a boost, removed once the plain level is back.
+static class BoostRecord {
+    static readonly object gate = new();
+    static readonly Dictionary<string, Display> active = new();   // by Display.Key: what to write the plain level to
+    static readonly HashSet<string> pending = new();              // boosted monitors that are not here (unplugged, or HDR off): put right when they return
+    static bool closed;                                           // RestoreAll ran: nothing is boosted any more
+    static readonly string File_ = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Daylit", "hdrboost.json");
+
+    public static bool Has(string key) { lock (gate) return active.ContainsKey(key) || pending.Contains(key); }
+    /// Notes a boost that is in force (not after RestoreAll).
+    public static void Note(Display d) { lock (gate) { if (closed) return; bool added = active.TryAdd(d.Key, d) && !pending.Contains(d.Key); active[d.Key] = d; if (added) Persist(); } }
+    public static void Clear(string key) { lock (gate) if (active.Remove(key) | pending.Remove(key)) Persist(); }
+    /// Boosts: true when Windows took it, false when it refused, null when the app is quitting. The record is written before the level.
+    public static bool? TryBoost(Display d, int v, int extra) {
+        lock (gate) {
+            if (closed) return null;
+            Note(d);
+            return Native.SetSdr(d, v, extra);
+        }
+    }
+    /// A monitor that left while boosted: its record stays, until the plain level is written on its return.
+    public static void Unplugged(string key) {
+        lock (gate) { if (active.Remove(key)) pending.Add(key); }
+    }
+    /// A monitor is back (or HDR came on): a boost recorded for it goes back to the plain level. Kept while HDR is off.
+    public static void RetryPending(IEnumerable<Display> found) {
+        lock (gate) {
+            bool changed = false;
+            foreach (var d in found.Where(d => d.Hdr && pending.Contains(d.Key)).ToList()) {
+                if (!Native.SetSdr(d, 100)) continue;
+                pending.Remove(d.Key); changed = true;
+                Log.Write($"hdr boost: {d.Friendly} is back; plain level restored after an earlier boost");
+            }
+            if (changed) Persist();
+        }
+    }
+
+    /// Every boosted monitor back to the plain level: quit, crash and every other way out.
+    public static void RestoreAll() {
+        lock (gate) {
+            closed = true;
+            foreach (var (key, d) in active.ToList()) if (Native.SetSdr(d, 100)) active.Remove(key);
+            Persist();
+        }
+    }
+
+    /// At start: a record left by a Daylit that did not exit cleanly means a monitor may still be boosted. The plain level goes first,
+    /// before anything else is decided. A monitor that is absent, or has HDR off, keeps its record and is put right when it returns
+    /// (RetryPending); a refusal on a present HDR display keeps it too.
+    public static void RecoverAfterCrash() {
+        try {
+            if (!File.Exists(File_)) return;
+            lock (gate) {
+                foreach (var k in System.Text.Json.JsonSerializer.Deserialize<List<string>>(File.ReadAllText(File_)) ?? new()) pending.Add(k);
+                Persist();
+            }
+            RetryPending(Native.ActiveDisplays());
+        } catch { }
+    }
+
+    static void Persist() {
+        try {
+            var keys = active.Keys.Concat(pending).Distinct().ToList();
+            if (keys.Count == 0) { File.Delete(File_); return; }
+            Directory.CreateDirectory(Path.GetDirectoryName(File_)!);
+            File.WriteAllText(File_, System.Text.Json.JsonSerializer.Serialize(keys));
+        } catch { }   // the boost still works; only the crash recovery is lost
+    }
+}
+
 /// A detected external monitor plus its settings from config.json (if any entry matches).
 sealed class Mon {
     public Display D;
@@ -806,7 +938,16 @@ sealed class Mon {
 
     /// The monitor's level as a position on its scale: DDC or SDR white level, with the picture factor in force.
     public int? Read() {
-        if (D.Hdr) { noDdc = false; LeaveSoft(); return HdrViaDdc ? Ddc.Get(D.Gdi) : Native.GetSdr(D); }
+        if (D.Hdr) {
+            noDdc = false; LeaveSoft();
+            if (HdrViaDdc) return Ddc.Get(D.Gdi);
+            if (Native.GetSdrRaw(D) is not uint raw) return null;
+            // What Windows really holds decides: above the slider's top is a boost (kept on record so it can be undone, and ended
+            // by the tick when none is wanted); at or below it there is none, whatever was thought.
+            BoostRaw = SdrWhite.ExtraOf(raw);
+            if (BoostRaw > 0) BoostRecord.Note(D); else BoostRecord.Clear(Key);
+            return SdrWhite.ToPercent(raw);
+        }
         if (Gamma.Applied(D) < 1) Gamma.Verify(D);   // another program may have replaced the ramp
         if (Ddc.Get(D.Gdi) is int h) { noDdc = false; readFails = 0; LeaveSoft(); return DimBelow.Scale(h, Gamma.Applied(D), Dim); }
         readFails++;
@@ -828,8 +969,60 @@ sealed class Mon {
         Gamma.Restore(D); softActive = false; softWant = null; softStarted = false; ControlChanged = true;
         Log.Write($"display: {Label} no longer uses software brightness");
     }
-    /// An automatic level; false when the monitor did not take it.
-    public bool Write(int v) => D.Hdr ? WriteHdr(v) : Soft ? WriteSoft(v) : WriteScale(v);
+    /// An automatic level; false when the monitor did not take it. `extraRaw` (HdrBoost.ExtraRaw) is the HDR boost above
+    /// the slider's top: only a level of 100 on the SDR white level takes it, through the same write and read-back as any level.
+    /// A boost Windows does not keep is logged once, replaced by the plain level and not tried again for this monitor until a
+    /// display change or a config reload (never a reason to leave the SDR white level for DDC/CI).
+    public bool Write(int v, int extraRaw = 0) {
+        int extra = D.Hdr && !HdrViaDdc && v >= 100 && !BoostRefused ? Math.Clamp(extraRaw, 0, SdrWhite.MaxExtraRaw) : 0;
+        if (extra > 0) {
+            // Marked before the write, under the same lock as quit's restore: a crash after it can be undone at the next
+            // start, and nothing is boosted once the app is quitting.
+            switch (BoostRecord.TryBoost(D, v, extra)) {
+                case true:
+                    if (extra != BoostRaw) Log.Write($"hdr boost: {Label} asks for +{extra / 1000.0 * 80:0} nits above the slider's top (SDR white level {SdrWhite.RawMax + extra})");
+                    BoostRaw = extra; sdrFails = 0; SdrFailing = false;
+                    return true;
+                case null: return false;   // quitting
+                default:
+                    BoostRefused = true;
+                    Log.Write($"hdr boost: Windows did not keep SDR white level {SdrWhite.RawMax + extra} for {Label} (it reports {Native.GetSdrRaw(D)?.ToString() ?? "unknown"}); keeping the slider's top and not trying the boost again until a display change or reload");
+                    break;
+            }
+        }
+        bool ok = D.Hdr ? WriteHdr(v) : Soft ? WriteSoft(v) : WriteScale(v);
+        if (ok) {
+            if (BoostRaw > 0) Log.Write($"hdr boost: {Label} back at the plain level");
+            BoostRaw = 0; BoostRecord.Clear(Key);
+        }
+        return ok;
+    }
+    /// The HDR boost Daylit last put above the slider's top (HdrBoost.ExtraRaw units); 0 = none.
+    public int BoostRaw;
+    public bool BoostRefused;          // Windows did not keep a boosted level: no more boost for this monitor until ResetBoost
+    public bool BoostHeldFirst = true; // a new monitor object (start, replug): a level set by hand before cannot be told apart, so no boost until the target changes
+    public bool HandSet;               // moved with the slider, keys or a link since the last tick (the tick turns it into BoostHeldAt)
+    public int? BoostHeldAt;           // a hand-set level: no boost until the automatic target is no longer this one (HdrBoost.StillHeld)
+    double? peak; bool peakFailed;
+    /// The display's reported peak light in nits (Dxgi), asked only when `hdrBoost` is set and not for a display that shares its source
+    /// with another. A failed answer is not kept past the next display change, HDR toggle or reload (ResetBoost).
+    public double? PeakNits() {
+        if (!D.Hdr || HdrViaDdc || BoostRefused || D.SharedGdi || HdrBoost.Effective(Spec?.HdrBoost) <= 0) return null;
+        if (peak == null && !peakFailed) {
+            peak = Dxgi.PeakNits(D.Gdi); peakFailed = peak == null;
+            Log.Write($"hdr boost: {Label} reports a peak of {(peak is double p ? $"{p:0} nits" : "unknown (no boost)")}");
+        }
+        return peak;
+    }
+    /// Forget what was learned about the boost (a refusal, the peak): after a display change, an HDR toggle or a reload.
+    public void ResetBoost() { BoostRefused = false; peak = null; peakFailed = false; }
+    /// Puts the plain white level back and forgets the boost record. Failing while HDR is on keeps the record, so quit and the next start try again.
+    public void RestoreBoost() {
+        if (BoostRaw == 0 && !BoostRecord.Has(Key)) return;
+        bool ok = Native.SetSdr(D, 100);
+        BoostRaw = 0;
+        if (ok) BoostRecord.Clear(Key); else BoostRecord.Unplugged(Key);   // refused (or HDR off): kept, and put right when it can be
+    }
     /// The SDR white level was asked for and Windows did not keep it (the panel says so).
     public volatile bool SdrFailing;
     /// With HDR on, DDC/CI is used because Windows kept none of the SDR white levels asked for (see WriteHdr).
@@ -903,13 +1096,15 @@ sealed class Mon {
     void HdrFlush(Action? reverted) {
         if (hdrWant is not int v) return;
         hdrWant = null; hdrSince.Restart();
-        if (!WriteHdr(v)) { Cur = Native.GetSdr(D) ?? Cur; UserTouched = default; reverted?.Invoke(); }
+        if (WriteHdr(v)) { BoostRaw = 0; BoostRecord.Clear(Key); }
+        else { Cur = Native.GetSdr(D) ?? Cur; UserTouched = default; reverted?.Invoke(); }
     }
     /// For sliders and hotkeys: HDR applies at once; DDC is slow, so a value that arrives during a write waits
     /// for it and only the newest waiting value is sent.
     public void WriteSoon(int v, Action? reverted = null) {
         var d = D;
-        if (d.Hdr) { HdrSoon(v, reverted); return; }
+        HandSet = true;
+        if (d.Hdr) { HdrSoon(v, reverted); return; }   // by hand: the slider's own range, no boost
         if (Soft) {   // a ramp is instant: no worker. A refused one puts the slider back where the picture really is.
             if (!WriteSoft(v)) { Cur = SoftDim.Scale(Gamma.Applied(D), Dim); UserTouched = default; Log.Write($"display: {Label} did not take software brightness {v}%; the slider is back at {Cur}%"); reverted?.Invoke(); }
             return;

@@ -41,6 +41,9 @@
     {"name": "softwareDim true loads", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"softwareDim\": true}]}"}, "out": {"problem": "none", "source": "off"}},
     {"name": "dimBelow in range loads", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"dimBelow\": 60}]}"}, "out": {"problem": "none", "source": "off"}},
     {"name": "dimBelow above 90 is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"dimBelow\": 95}]}"}, "out": {"problem": "value", "source": "off"}},
-    {"name": "a negative dimBelow is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"dimBelow\": -1}]}"}, "out": {"problem": "value", "source": "off"}}
+    {"name": "a negative dimBelow is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"dimBelow\": -1}]}"}, "out": {"problem": "value", "source": "off"}},
+    {"name": "hdrBoost in range loads", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"hdrBoost\": 50}]}"}, "out": {"problem": "none", "source": "off"}},
+    {"name": "hdrBoost above 100 is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"hdrBoost\": 150}]}"}, "out": {"problem": "value", "source": "off"}},
+    {"name": "a negative hdrBoost is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"hdrBoost\": -1}]}"}, "out": {"problem": "value", "source": "off"}}
   ]
 }

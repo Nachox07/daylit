@@ -883,11 +883,21 @@ static class SdrWhite {
 
     /// 0-100 to the raw level Windows takes.
     public static uint ToRaw(int pct) => RawMin + (uint)Math.Clamp(pct, 0, 100) * RawPerStep;
+    /// The most an HDR boost may add above the slider's top (raw units; 1000 = 80 nits).
+    public const int MaxExtraRaw = 20000;
+    /// As ToRaw, plus an HDR boost (HdrBoost.ExtraRaw) above the slider's top: only the level 100 takes it.
+    public static uint ToRaw(int pct, int extraRaw) => ToRaw(pct) + (pct >= 100 ? (uint)Math.Clamp(extraRaw, 0, MaxExtraRaw) : 0);
+    /// How much of a raw level is above the slider's top: a boost, 0 for none.
+    public static int ExtraOf(uint raw) => raw > RawMax ? (int)Math.Min(raw - RawMax, int.MaxValue) : 0;
     /// The raw level to 0-100; null for a value Windows would not report for a working display. A level above the slider's
     /// top (another program's boost) reads as 100.
     public static int? ToPercent(uint raw) => raw < RawMin ? null : (int)Math.Min(100, Math.Round((raw - RawMin) / (double)RawPerStep, MidpointRounding.AwayFromZero));
     /// Whether the level read back after a write is the one asked for. Windows may round to its own steps, so one step either way counts.
     public static bool Took(int sent, int? readBack) => readBack is int r && Math.Abs(r - Math.Clamp(sent, 0, 100)) <= 1;
+
+    /// Whether the raw level read back is the one asked for (the same one step of tolerance as Took). A boost Windows does not keep
+    /// reads back as something else, and that is how it is told apart from one it took.
+    public static bool TookRaw(uint sent, uint? readBack) => readBack is uint r && Math.Abs((long)r - sent) <= RawPerStep;
 
     /// Writes in a row Windows did not keep before DDC/CI is tried instead: one miss can be a display change in progress.
     public static bool GiveUp(int fails) => fails >= 2;
@@ -931,4 +941,41 @@ static class Motion {
 
     /// The level shown `elapsed` seconds into a glide from `from` to `to`.
     public static double Shown(double from, double to, double elapsed) => from + (to - from) * Ease(elapsed / GlideSeconds);
+}
+
+/// HDR brightness boost (config `hdrBoost`, 0–100, default 0 = off): on a display that reports more peak light than
+/// the SDR slider reaches, the level may go above the slider's top on the brightest days. `hdrBoost` is the share of
+/// the display's reported headroom (its peak nits above the slider's top, 480) Daylit may use.
+/// Only automatic mode uses it, only while the target is already at the top (100), and only with the sun high,
+/// the blind fully up and a clear sky: `Strength` is the least of those three, 0…1, each ramping over a short span.
+/// A display reporting under 10 % headroom has none.
+public static class HdrBoost {
+    public const double MaxCap = 100;
+    /// Nits at the top of the SDR slider (raw level 6000 = 6 x 80).
+    public const double SliderTopNits = 480;
+    public const double SunFrom = 40, SunFull = 60;
+    public const double BlindFrom = 80, BlindFull = 100;
+    public const double SkyFrom = 0.8, SkyFull = 1;
+    public static double Effective(double? configured) =>
+        configured is double c && double.IsFinite(c) && c > 0 ? Math.Min(c, MaxCap) : 0;
+    static double Ramp(double v, double from, double full) => double.IsFinite(v) ? Math.Min(1, Math.Max(0, (v - from) / (full - from))) : 0;
+    /// 0…1: how much of the allowed boost the situation calls for. A blind or a daylight sensor that is not set up
+    /// does not hold the boost back; one that is set up (`needBlind`, `needSky`) but has no fresh reading (null)
+    /// counts as 0, never as a clear sky or an open blind.
+    public static double Strength(double elev, double? blind, bool needBlind, double? sky, bool needSky) =>
+        Math.Min(Ramp(elev, SunFrom, SunFull),
+                 Math.Min(blind is double b ? Ramp(b, BlindFrom, BlindFull) : needBlind ? 0 : 1,
+                          sky is double k ? Ramp(k, SkyFrom, SkyFull) : needSky ? 0 : 1));
+    /// A level set by hand (slider, keys, a Home Assistant "set") never gets the boost, even when its offset from the
+    /// automatic level clears: the monitor stays held from the target in force then (`heldTarget`) until the automatic
+    /// target changes.
+    public static bool StillHeld(int? heldTarget, int target) => heldTarget != null && heldTarget == target;
+    /// Raw SDR white level to add above the slider's top (1000 per 80 nits), 0 when there is nothing to add.
+    public static int ExtraRaw(double? peakNits, double? cap, int level, double strength) {
+        if (level < 100 || peakNits is not double peak || !double.IsFinite(peak) || !double.IsFinite(strength)) return 0;
+        double headroom = peak - SliderTopNits;
+        if (headroom < SliderTopNits * 0.1) return 0;
+        double nits = headroom * Effective(cap) / 100 * Math.Min(1, Math.Max(0, strength));
+        return (int)Math.Round(nits / 80 * 1000, MidpointRounding.AwayFromZero);
+    }
 }

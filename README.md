@@ -170,6 +170,10 @@ and when night starts, and shows each step with the numbers right now
   config) extends the one scale downwards. The slider and the automatic levels then run from a darkened picture
   (the display's gamma, with the monitor's own brightness held at 0) up through the monitor's own range, and
   nothing changes without the key. It is off while a display is in HDR ([details](docs/setup.md#dim-below-minimum)).
+- **HDR boost (Windows)**, optional: a per-monitor `hdrBoost` (0–100, config only) lets automatic mode go above the
+  SDR slider's top on the brightest days (sun high, blind up, clear sky), using that share of the headroom the
+  display reports. Off without the key. macOS has no public way to do it, so it ignores the key
+  ([details](docs/setup.md#hdr-boost-windows)).
 - **Software brightness for a monitor with no brightness control**, optional: `"softwareDim": true` on a monitor
   (Settings → Brightness shows the box only for such a monitor) lets the slider, the keys and automatic mode dim the
   picture itself: 100 is the full picture, 0 keeps 10 % of its light. It never turns the picture black, is off

@@ -1355,6 +1355,19 @@ public class SdrWhiteTests {
         Assert.False(SdrWhite.Took(40, 60));
         Assert.False(SdrWhite.Took(40, null));
     }
+    [Fact] public void ABoostGoesAboveTheTopOnlyForTheTopLevel() {
+        Assert.Equal(9000u, SdrWhite.ToRaw(100, 3000));
+        Assert.Equal(SdrWhite.ToRaw(99), SdrWhite.ToRaw(99, 3000));
+        Assert.Equal(SdrWhite.ToRaw(100) + (uint)SdrWhite.MaxExtraRaw, SdrWhite.ToRaw(100, 999999));
+        Assert.Equal(6000u, SdrWhite.ToRaw(100, -5));
+    }
+    [Fact] public void TheBoostIsWhatIsAboveTheTopOfTheSlider() { Assert.Equal(0, SdrWhite.ExtraOf(6000)); Assert.Equal(0, SdrWhite.ExtraOf(1000)); Assert.Equal(3000, SdrWhite.ExtraOf(9000)); }
+    [Fact] public void ABoostWindowsClampedOrIgnoredIsNotTaken() {
+        Assert.True(SdrWhite.TookRaw(9000, 9000));
+        Assert.True(SdrWhite.TookRaw(9000, 9040));
+        Assert.False(SdrWhite.TookRaw(9000, 6000));   // clamped to the slider's top
+        Assert.False(SdrWhite.TookRaw(9000, null));
+    }
     [Fact] public void DdcIsTriedOnlyAfterTwoMissesInARow() { Assert.False(SdrWhite.GiveUp(1)); Assert.True(SdrWhite.GiveUp(2)); }
     [Fact] public void ARequestOutsideTheRangeIsComparedAsClamped() { Assert.True(SdrWhite.Took(150, 100)); Assert.True(SdrWhite.Took(-3, 0)); }
     [Fact] public void TheActiveColorModeDecidesWhenWindowsAnswersIt() {

@@ -12,7 +12,7 @@ final class ParityTests: XCTestCase {
         "update.json": update, "ha-numbers.json": haNumbers, "levels.json": levels, "hold.json": hold,
         "config-load.json": config, "config-edit.json": configEdit, "suggest.json": suggest, "ha-cache.json": haCache, "read-state.json": readState,
         "write-commit.json": writeCommitCase, "inputs.json": inputs, "volume.json": volume, "display-off.json": displayOff, "color.json": color, "dim-below.json": dimBelow, "soft-dim.json": softDim,
-        "motion.json": motion,
+        "motion.json": motion, "hdr-boost.json": dimBelow,
     ]
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -120,6 +120,10 @@ final class ParityTests: XCTestCase {
             }
         case "effective": return DimBelow.effective(optNum(i["v"]))
         case "nextAfterRefusal": return DimBelow.nextAfterRefusal(num(i["dimBelow"]))
+        case "boostStrength": return HdrBoost.strength(elev: num(i["elev"]), blind: optNum(i["blind"]), needBlind: i["needBlind"] as? Bool ?? false, sky: optNum(i["sky"]), needSky: i["needSky"] as? Bool ?? false)
+        case "boostHeld": return HdrBoost.stillHeld(heldTarget: isNull(i["held"]) ? nil : Int(num(i["held"])), target: Int(num(i["target"])))
+        case "boostExtraRaw": return HdrBoost.extraRaw(peakNits: optNum(i["peak"]), cap: optNum(i["cap"]), level: Int(num(i["level"])), strength: num(i["strength"]))
+        case "boostEffective": return HdrBoost.effective(optNum(i["v"]))
         case "parseField":
             let r = DimBelow.parseField(str(i["text"]))
             return ["ok": r.ok, "value": r.value.map { $0 as Any } ?? NSNull()]
