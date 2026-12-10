@@ -130,10 +130,10 @@ public enum DisplayOffFlow {
         let savedIdentity = parts.count > 1 ? parts[1] : nil
         if let owner = s.first(where: { $0.id == saved }) { return .unclear("display number \(saved) now belongs to \(owner.name)") }
         guard let who = uuidOf(saved) else {
-            if trusted { return .enable(saved) }
             if let want = savedIdentity, let now = identityOf(saved) {
                 return now == want ? .enable(saved) : .unclear("display number \(saved) now belongs to another monitor")
             }
+            if trusted { return .enable(saved) }
             return .unclear("its saved display number cannot be confirmed to be this monitor")
         }
         return who == entry.key ? .enable(saved) : .unclear("display number \(saved) now belongs to another monitor")

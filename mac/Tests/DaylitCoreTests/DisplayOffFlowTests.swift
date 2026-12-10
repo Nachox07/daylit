@@ -189,6 +189,7 @@ final class DisplayOffFlowTests: XCTestCase {
         guard case .unclear = DisplayOffFlow.restoreStep(e, screens: [main], uuidOf: { _ in nil }, identityOf: { _ in nil }) else { return XCTFail("no identity now") }
         guard case .unclear = DisplayOffFlow.restoreStep(e, screens: [main], uuidOf: { _ in "C" }, identityOf: { _ in "4268-41586-810176066" }) else { return XCTFail("the UUID wins") }
         guard case .unclear = DisplayOffFlow.restoreStep(entry, screens: [main], uuidOf: { _ in nil }, identityOf: { _ in "x" }) else { return XCTFail("old entries carry no identity") }
+        guard case .unclear = DisplayOffFlow.restoreStep(e, screens: [main], trusted: true, uuidOf: { _ in nil }, identityOf: { _ in "4268-41586-1" }) else { return XCTFail("a mismatch beats trust") }
     }
 
     func testTheRestorePayloadIsTheNumberAloneWithoutAnIdentity() {
