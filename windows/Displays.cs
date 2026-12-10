@@ -614,9 +614,13 @@ sealed class Mon {
                 int x, seq;
                 lock (writeLock) { if (want is not int w) { writing = false; return; } x = w; want = null; seq = ++started; }
                 if (hdr) {
+                    var took = System.Diagnostics.Stopwatch.StartNew();
                     bool kept = WriteHdr(x);
                     int? back = kept ? null : Native.GetSdr(d);   // where Windows really is, read here and not on the UI thread
                     if (ui != null) ui.Post(_ => RecordHdr(kept, back, seq), null); else RecordHdr(kept, back, seq);
+                    // Each SDR white level change makes Windows re-compose every screen; written back to back they
+                    // starve the panel's own drawing, so the slider stops following the mouse. The newest value goes next.
+                    if (SdrWrites.WaitMs(took.ElapsedMilliseconds) is int wait and > 0) Thread.Sleep(wait);
                     continue;
                 }
                 bool ok = WriteScale(x);

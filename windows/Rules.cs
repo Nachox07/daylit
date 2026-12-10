@@ -863,6 +863,15 @@ static class HaCacheRule {
     }
 }
 
+/// How often the SDR white level may be written while a slider or key keeps asking: each change makes Windows
+/// re-compose the screens, and a write started the moment the last one ended leaves the panel no time to draw.
+static class SdrWrites {
+    /// The shortest time from the start of one write to the start of the next. The newest wanted level always goes next.
+    public const int MinGapMs = 80;
+    /// How long to wait before the next write, given how long the last one took.
+    public static int WaitMs(long lastTookMs) => (int)Math.Clamp(MinGapMs - lastTookMs, 0, MinGapMs);
+}
+
 /// How a display's HDR state and its SDR white level are read and written (Windows only: the macOS twin is the system
 /// brightness API, which needs none of this). The SDR white level is what the Settings "SDR content brightness" slider
 /// sets: raw 1000 is 80 nits and 6000 is 480 nits, so the slider's 0-100 is 1000 + 50 per step.

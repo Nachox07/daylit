@@ -371,7 +371,7 @@ sealed class Flyout : Window {
                           : m.Reads == ReadState.WriteOnly ? "no readback" : "";
                 if (m.Cur is int c) {
                     // A level from a hotkey glides at once, like the Mac's: only the hand on the slider holds it back.
-                    bool held = s.IsMouseCaptureWithin || (!m.ByKey && (DateTime.UtcNow - m.UserTouched).TotalSeconds < 1.5);
+                    bool held = s.IsMouseCaptureWithin || m.Dragging || (!m.ByKey && (DateTime.UtcNow - m.UserTouched).TotalSeconds < 1.5);
                     if (!held) Glide.To(s, Math.Clamp(c, 0, 100), animate: IsVisible && SystemParameters.ClientAreaAnimation);
                     pct.Text = (held ? (int)Math.Round(s.Value) : c) + "%";
                 } else { pct.Text = "–"; if (m.Untried && !s.IsMouseCaptureWithin) Glide.To(s, 50, animate: false); }
