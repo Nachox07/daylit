@@ -1340,3 +1340,31 @@ public class DimBelowTests {
         Assert.Equal(0, DimBelow.NextAfterRefusal(3));
     }
 }
+
+public class SdrWhiteTests {
+    [Theory] [InlineData(0, 1000u)] [InlineData(50, 3500u)] [InlineData(100, 6000u)] [InlineData(-5, 1000u)] [InlineData(150, 6000u)]
+    public void TheSliderMapsToTheRawLevelInEightyNitSteps(int pct, uint raw) => Assert.Equal(raw, SdrWhite.ToRaw(pct));
+    [Theory] [InlineData(1000u, 0)] [InlineData(3500u, 50)] [InlineData(6000u, 100)] [InlineData(3525u, 51)]
+    public void TheRawLevelMapsBack(uint raw, int pct) => Assert.Equal(pct, SdrWhite.ToPercent(raw));
+    [Fact] public void ALevelAboveTheSlidersTopReadsAsTheTop() => Assert.Equal(100, SdrWhite.ToPercent(9000));
+    [Fact] public void ALevelBelowTheRangeIsNotAReading() { Assert.Null(SdrWhite.ToPercent(0)); Assert.Null(SdrWhite.ToPercent(999)); }
+    [Fact] public void EveryStepSurvivesTheRoundTrip() { for (int p = 0; p <= 100; p++) Assert.Equal(p, SdrWhite.ToPercent(SdrWhite.ToRaw(p))); }
+    [Fact] public void AWriteIsTakenWhenTheReadBackMatchesWithinOneStep() {
+        Assert.True(SdrWhite.Took(40, 40));
+        Assert.True(SdrWhite.Took(40, 41));
+        Assert.False(SdrWhite.Took(40, 60));
+        Assert.False(SdrWhite.Took(40, null));
+    }
+    [Fact] public void DdcIsTriedOnlyAfterTwoMissesInARow() { Assert.False(SdrWhite.GiveUp(1)); Assert.True(SdrWhite.GiveUp(2)); }
+    [Fact] public void ARequestOutsideTheRangeIsComparedAsClamped() { Assert.True(SdrWhite.Took(150, 100)); Assert.True(SdrWhite.Took(-3, 0)); }
+    [Fact] public void TheActiveColorModeDecidesWhenWindowsAnswersIt() {
+        Assert.True(SdrWhite.IsHdr(SdrWhite.ModeHdr, 0));
+        Assert.False(SdrWhite.IsHdr(SdrWhite.ModeWideColor, 2));   // wide color with HDR off sets the older bit too
+        Assert.False(SdrWhite.IsHdr(SdrWhite.ModeSdr, 2));
+    }
+    [Fact] public void WithoutTheColorModeTheOlderEnabledBitDecides() {
+        Assert.True(SdrWhite.IsHdr(null, 3));
+        Assert.False(SdrWhite.IsHdr(null, 1));   // supported, not enabled
+        Assert.False(SdrWhite.IsHdr(null, 0));
+    }
+}

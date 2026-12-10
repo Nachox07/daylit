@@ -69,7 +69,7 @@ static class Cli {
                 display = d.Gdi,
                 builtIn = d.Internal,
                 hdr = d.Hdr,
-                control = d.Internal ? "none (built-in screens are left to Windows)" : d.Hdr ? "sdr-white-level" : "ddc",
+                control = d.Internal ? "none (built-in screens are left to Windows)" : m.Control,
                 brightness = level,
                 controllable = !d.Internal && level != null,
                 configuredAs = m.Spec?.Label ?? m.Spec?.Match,

@@ -307,8 +307,10 @@ struct Panel: View {
 /// How a level set from outside the slider (keys, hotkeys, automatic) moves on screen: the panel and the indicator
 /// glide the same way. Nil with Reduce Motion on: the level jumps.
 @MainActor enum Glide {
-    static let seconds = 0.18
-    static var motion: Animation? { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: seconds) }
+    /// The curve and times are DaylitCore's Motion, shared with Windows (tests/parity/motion.json).
+    static let animation = Animation.timingCurve(Motion.curve.x1, Motion.curve.y1, Motion.curve.x2, Motion.curve.y2, duration: Motion.glideSeconds)
+    static var motion: Animation? { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : animation }
+    static let timing = CAMediaTimingFunction(controlPoints: Float(Motion.curve.x1), Float(Motion.curve.y1), Float(Motion.curve.x2), Float(Motion.curve.y2))
 }
 
 /// A panel slider. A level changed from outside glides there like the indicator's bar (a new change mid-way retargets
@@ -338,13 +340,13 @@ struct GlideSlider: View {
         if held { return }
         glide?.cancel()
         // After the hand's own change (the level arrives rounded), or with Reduce Motion: no glide.
-        guard Glide.motion != nil, abs(to - from) >= 1 else { shown = to; return }
+        guard Glide.motion != nil, Motion.glides(from: from, to: to) else { shown = to; return }
         glide = Task { @MainActor in
             let start = Date()
             while !Task.isCancelled {
-                let t = min(1, Date().timeIntervalSince(start) / Glide.seconds)
-                shown = from + (to - from) * (1 - (1 - t) * (1 - t))   // ease out, as the indicator
-                if t >= 1 { break }
+                let elapsed = Date().timeIntervalSince(start)
+                shown = Motion.shown(from: from, to: to, elapsed: elapsed)   // the indicator's curve
+                if elapsed >= Motion.glideSeconds { break }
                 try? await Task.sleep(for: .milliseconds(16))
             }
         }
@@ -384,11 +386,11 @@ struct GlideSlider: View {
         let f = screen.frame
         p.setFrame(NSRect(x: f.midX - size.width / 2, y: f.minY + f.height * 0.12, width: size.width, height: size.height), display: true)
         p.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup { $0.duration = appearing && !reduce ? 0.15 : 0; p.animator().alphaValue = 1 }
+        NSAnimationContext.runAnimationGroup { $0.duration = appearing && !reduce ? Motion.fadeInSeconds : 0; $0.timingFunction = Glide.timing; p.animator().alphaValue = 1 }
         DispatchQueue.main.async { p.invalidateShadow() }
         hide?.cancel()
-        let w = DispatchWorkItem { NSAnimationContext.runAnimationGroup { $0.duration = 0.3; p.animator().alphaValue = 0 } }
-        hide = w; DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: w)
+        let w = DispatchWorkItem { NSAnimationContext.runAnimationGroup { $0.duration = Motion.fadeOutSeconds; $0.timingFunction = Glide.timing; p.animator().alphaValue = 0 } }
+        hide = w; DispatchQueue.main.asyncAfter(deadline: .now() + Motion.holdSeconds, execute: w)
     }
 }
 
@@ -404,7 +406,7 @@ struct HUDLive: View {
     @ObservedObject var state: HUDState
     var body: some View {
         HUDView(label: state.label, value: state.value)
-            .animation(state.animate ? .easeOut(duration: Glide.seconds) : nil, value: state.value)
+            .animation(state.animate ? Glide.animation : nil, value: state.value)
     }
 }
 
