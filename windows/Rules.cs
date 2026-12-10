@@ -863,13 +863,13 @@ static class HaCacheRule {
     }
 }
 
-/// How often the SDR white level may be written while a slider or key keeps asking: each change makes Windows
-/// re-compose the screens, and a write started the moment the last one ended leaves the panel no time to draw.
+/// How often the SDR white level is written while a slider or key keeps asking: each change makes Windows
+/// re-compose the screens, so a drag is thinned to this rate.
 static class SdrWrites {
-    /// The shortest time from the start of one write to the start of the next. The newest wanted level always goes next.
-    public const int MinGapMs = 120;
-    /// How long to wait before the next write, given how long the last one took.
-    public static int WaitMs(long lastTookMs) => (int)Math.Clamp(MinGapMs - lastTookMs, 0, MinGapMs);
+    /// The shortest time between two writes (30 a second). The newest wanted level always goes next.
+    public const int MinGapMs = 33;
+    /// How long to wait before the next write, given how long ago the last one was.
+    public static int WaitMs(long sinceLastMs) => (int)Math.Clamp(MinGapMs - sinceLastMs, 0, MinGapMs);
 }
 
 /// How a display's HDR state and its SDR white level are read and written (Windows only: the macOS twin is the system

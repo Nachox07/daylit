@@ -334,13 +334,16 @@ sealed class Flyout : Window {
             s.ToolTipOpening += (_, _) => s.ToolTip = KeysHint;
             s.ToolTip = KeysHint;
             s.GotMouseCapture += (_, _) => { Glide.Stop(s); m.Dragging = true; };
-            s.LostMouseCapture += (_, _) => m.Dragging = false;
+            s.LostMouseCapture += (_, _) => { m.Dragging = false; slowLogged = false; };
             s.ValueChanged += (_, e) => {
                 if (syncing || Glide.Moving) return;
                 Glide.Stop(s);   // the hand (mouse or arrow keys) wins over a glide
                 int v = (int)Math.Round(e.NewValue);
                 pct.Text = v + "%";
+                var took = System.Diagnostics.Stopwatch.StartNew();
                 app.UserSet(m, v);
+                // Evidence for a drag that stutters: one line per drag when a step of the handler itself took long.
+                if (took.ElapsedMilliseconds >= 8 && !slowLogged) { slowLogged = true; Log.Write($"slow: slider step on {m.Label} took {took.ElapsedMilliseconds} ms ({m.Control})"); }
             };
             Grid.SetColumn(s, 1); Grid.SetColumn(high, 2);
             bottom.Children.Add(low); bottom.Children.Add(s); bottom.Children.Add(high);
@@ -356,6 +359,7 @@ sealed class Flyout : Window {
     }
 
     /// Copies the controller's state into the controls. Never moves a slider the user is holding.
+    bool slowLogged;
     public void Sync() {
         if (rowViews.Count != app.Mons.Count || rowViews.Where((r, i) => !ReferenceEquals(r.m, app.Mons[i])).Any()) { Rebuild(); return; }
         syncing = true;

@@ -39,6 +39,6 @@ public class BrightnessKeysTests {
     }
 
     [Theory]
-    [InlineData(0, 120)] [InlineData(30, 90)] [InlineData(120, 0)] [InlineData(500, 0)] [InlineData(-5, 120)]
-    public void SdrWritesAreSpacedFromStartToStart(long tookMs, int waitMs) => Assert.Equal(waitMs, SdrWrites.WaitMs(tookMs));
+    [InlineData(0, 33)] [InlineData(10, 23)] [InlineData(33, 0)] [InlineData(500, 0)] [InlineData(-5, 33)]
+    public void SdrWritesAreThinnedToThirtyASecond(long tookMs, int waitMs) => Assert.Equal(waitMs, SdrWrites.WaitMs(tookMs));
 }
