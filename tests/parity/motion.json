@@ -1,0 +1,27 @@
+{
+  "about": "How a level change from outside the slider moves on screen (Motion in Rules): the glide time, the indicator's fade and hold times, and the one ease-out curve (a cubic Bézier with control points 0, 0, 0.58, 1). Curve values are rounded to six decimals.",
+  "cases": [
+    {"name": "the glide takes 0.18 s", "fn": "constant", "in": {"name": "glideSeconds"}, "out": 0.18},
+    {"name": "the indicator fades in in 0.15 s", "fn": "constant", "in": {"name": "fadeInSeconds"}, "out": 0.15},
+    {"name": "the indicator stays 1.2 s after the last press", "fn": "constant", "in": {"name": "holdSeconds"}, "out": 1.2},
+    {"name": "the indicator fades out in 0.3 s", "fn": "constant", "in": {"name": "fadeOutSeconds"}, "out": 0.3},
+    {"name": "the curve is CSS ease-out", "fn": "constant", "in": {"name": "curve"}, "out": [0, 0, 0.58, 1]},
+    {"name": "ease: the start is 0", "fn": "ease", "in": {"t": 0}, "out": 0},
+    {"name": "ease: a tenth of the time covers 16% of the way", "fn": "ease", "in": {"t": 0.1}, "out": 0.160572},
+    {"name": "ease: a quarter of the time", "fn": "ease", "in": {"t": 0.25}, "out": 0.378138},
+    {"name": "ease: half the time covers 68% of the way", "fn": "ease", "in": {"t": 0.5}, "out": 0.684643},
+    {"name": "ease: three quarters of the time", "fn": "ease", "in": {"t": 0.75}, "out": 0.906535},
+    {"name": "ease: nine tenths of the time", "fn": "ease", "in": {"t": 0.9}, "out": 0.982973},
+    {"name": "ease: the end is 1", "fn": "ease", "in": {"t": 1}, "out": 1},
+    {"name": "ease: before the start stays at 0", "fn": "ease", "in": {"t": -0.5}, "out": 0},
+    {"name": "ease: after the end stays at 1", "fn": "ease", "in": {"t": 3}, "out": 1},
+    {"name": "a change of one point glides", "fn": "glides", "in": {"from": 50, "to": 51}, "out": true},
+    {"name": "a change of half a point does not", "fn": "glides", "in": {"from": 50, "to": 50.5}, "out": false},
+    {"name": "a glide down is as long as one up", "fn": "glides", "in": {"from": 80, "to": 20}, "out": true},
+    {"name": "shown: the start of a glide is where it began", "fn": "shown", "in": {"from": 20, "to": 80, "elapsed": 0}, "out": 20},
+    {"name": "shown: half way through the time is 68% of the way", "fn": "shown", "in": {"from": 20, "to": 80, "elapsed": 0.09}, "out": 61.078591},
+    {"name": "shown: the end of a glide is the target", "fn": "shown", "in": {"from": 20, "to": 80, "elapsed": 0.18}, "out": 80},
+    {"name": "shown: a glide down eases the same way", "fn": "shown", "in": {"from": 80, "to": 20, "elapsed": 0.09}, "out": 38.921409},
+    {"name": "shown: time after the end stays on the target", "fn": "shown", "in": {"from": 20, "to": 80, "elapsed": 5}, "out": 80}
+  ]
+}
