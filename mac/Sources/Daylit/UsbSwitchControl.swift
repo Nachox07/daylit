@@ -172,7 +172,7 @@ enum UsbSwitchRun {
         let p: Plan
         switch plan(c) { case .success(let x): p = x; case .failure(let f): return fail(f.text) }
         guard case .success(let before) = UsbSwitch.state(of: p.targets, in: p.inv.hubs) else { return fail("could not read the port state") }
-        let on = want ?? (before != .on)
+        let on = want ?? UsbSwitch.turnsOn(from: before)
         let goal: UsbState = on ? .on : .off
         if before == goal { Log.write("usb switch: \(name) is already \(word(goal))"); return Outcome(ok: true, message: "\(name) is already \(word(goal))", state: goal) }
         // The mapping is saved before power goes off: with the devices off nothing can find the ports again. No save, no off.
@@ -216,6 +216,7 @@ enum UsbSwitchRun {
     @Published private(set) var busy = false
     private(set) var config: UsbSwitchConfig?
     private var lastRefresh = Date.distantPast
+    private var stateAt = Date.distantPast
     private let q = DispatchQueue(label: "usb-switch")
     private var watch: Timer?
 
@@ -234,6 +235,8 @@ enum UsbSwitchRun {
     @Published private(set) var installed = UsbSwitchRun.uhubctl != nil
     var enabled: Bool { config != nil && installed }
     var name: String { config.map(UsbSwitch.displayName) ?? UsbSwitch.defaultName }
+    /// The state shown was read a moment ago and nothing has changed it since: only then may a menu item say what the shortcut will do.
+    var stateIsFresh: Bool { state != nil && !busy && Date().timeIntervalSince(stateAt) < 15 }
     var menuTitle: String { UsbSwitch.menuTitle(name: name, state: state) }
 
     /// A new config: an invalid block is logged and the item is not offered.
@@ -258,7 +261,7 @@ enum UsbSwitchRun {
     func refresh() {
         guard enabled, let c = config, !busy, Date().timeIntervalSince(lastRefresh) > 10 else { return }
         lastRefresh = Date()
-        q.async { let o = UsbSwitchRun.status(c); Task { @MainActor in if self.config == c, !self.busy { self.state = o.state } } }
+        q.async { let o = UsbSwitchRun.status(c); Task { @MainActor in if self.config == c, !self.busy { self.state = o.state; self.stateAt = Date() } } }
     }
 
     /// `on` nil: the opposite of the real state (the shortcut).
@@ -269,7 +272,7 @@ enum UsbSwitchRun {
             let o = UsbSwitchRun.set(c, on: on, current: { DispatchQueue.main.sync { MainActor.assumeIsolated { UsbSwitchController.shared.config } } })
             Task { @MainActor in
                 self.busy = false
-                if self.config == c { self.state = o.state ?? self.state }
+                if self.config == c, let s = o.state { self.state = s; self.stateAt = Date() }
                 self.lastRefresh = Date()
                 if !o.ok { ScreenOff.report(o.message) }
             }

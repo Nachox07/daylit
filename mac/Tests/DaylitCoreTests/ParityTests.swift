@@ -12,7 +12,7 @@ final class ParityTests: XCTestCase {
         "update.json": update, "ha-numbers.json": haNumbers, "levels.json": levels, "hold.json": hold,
         "config-load.json": config, "config-edit.json": configEdit, "suggest.json": suggest, "ha-cache.json": haCache, "read-state.json": readState,
         "write-commit.json": writeCommitCase, "inputs.json": inputs, "volume.json": volume, "display-off.json": displayOff, "color.json": color, "dim-below.json": dimBelow, "soft-dim.json": softDim,
-        "motion.json": motion, "push-status.json": pushStatus, "sleep-screens.json": sleepScreens,
+        "motion.json": motion, "push-status.json": pushStatus, "shortcuts.json": shortcuts, "sleep-screens.json": sleepScreens,
     ]
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -343,6 +343,21 @@ final class ParityTests: XCTestCase {
         case "target":
             let c = InputRule.choices(listed: listed, configured: configured())
             return InputRule.target(switchTo: optInt(i["switchTo"]), in: c).map { $0 as Any } ?? NSNull()
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
+
+    static func shortcuts(_ fn: String, _ i: [String: Any]) throws -> Any {
+        switch fn {
+        case "rows":
+            return ShortcutList.rows(inputSwitching: bool(i["inputSwitching"]), volume: bool(i["volume"]), usbName: optStr(i["usbName"]))
+                .map { [$0.title, $0.shortcut.key, $0.available, $0.note.map { $0 as Any } ?? NSNull()] as [Any] }
+        case "powerTarget":
+            switch ShortcutList.powerTarget(heldOff: int(i["heldOff"]), candidates: (i["candidates"] as? [Any] ?? []).map { int($0) }, focused: optInt(i["focused"])) {
+            case .none: return NSNull()
+            case .restore: return "restore"
+            case .screen(let n): return n
+            }
         default: throw UnknownFunction(fn: fn)
         }
     }

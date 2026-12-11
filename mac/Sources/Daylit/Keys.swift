@@ -112,7 +112,7 @@ final class Keys {
     static let defaultTheme = Combo(key: UInt32(kVK_ANSI_D), mods: mods, char: "D")
     /// Sends the monitor to its configured `switchTo` input. Fixed (not in the shortcuts window) and registered only
     /// while some monitor has a `switchTo` that it may be sent to, so it never takes the combination from another app for nothing.
-    static let inputCombo = Combo(key: UInt32(kVK_ANSI_I), mods: mods, char: "I")
+    static let inputCombo = Combo(key: UInt32(kVK_ANSI_I), mods: mods, char: FixedShortcut.switchInput.key)
 
     /// More fixed shortcuts, each registered only while it can do something (same reason as the input one): monitor
     /// volume up and down, turning a monitor's picture off or back on, and putting every screen to sleep.
@@ -124,13 +124,29 @@ final class Keys {
         var ref: EventHotKeyRef?
     }
     var fixed: [Fixed] = [
-        Fixed(id: 7, combo: Combo(key: UInt32(kVK_RightArrow), mods: mods, char: "→"), what: "volume up"),
-        Fixed(id: 8, combo: Combo(key: UInt32(kVK_LeftArrow), mods: mods, char: "←"), what: "volume down"),
-        Fixed(id: 9, combo: Combo(key: UInt32(kVK_ANSI_O), mods: mods, char: "O"), what: "turn a screen off or on"),
-        Fixed(id: 10, combo: Combo(key: UInt32(kVK_ANSI_S), mods: mods, char: "S"), what: "put the screens to sleep"),
-        Fixed(id: 11, combo: Combo(key: UInt32(kVK_ANSI_U), mods: mods, char: "U"), what: "turn the USB switch off or on"),
+        Fixed(id: 7, combo: Combo(key: UInt32(kVK_RightArrow), mods: mods, char: FixedShortcut.volumeUp.key), what: "volume up"),
+        Fixed(id: 8, combo: Combo(key: UInt32(kVK_LeftArrow), mods: mods, char: FixedShortcut.volumeDown.key), what: "volume down"),
+        Fixed(id: 9, combo: Combo(key: UInt32(kVK_ANSI_O), mods: mods, char: FixedShortcut.turnOff.key), what: "turn a screen off or on"),
+        Fixed(id: 10, combo: Combo(key: UInt32(kVK_ANSI_S), mods: mods, char: FixedShortcut.sleep.key), what: "put the screens to sleep"),
+        Fixed(id: 11, combo: Combo(key: UInt32(kVK_ANSI_U), mods: mods, char: FixedShortcut.usb.key), what: "turn the USB switch off or on"),
     ]
     var fixedAction: ((UInt32) -> Void)?
+
+    /// The fixed shortcut's combination, whether or not it is registered right now.
+    func combo(_ s: FixedShortcut) -> Combo {
+        if s == .switchInput { return Self.inputCombo }
+        let id: UInt32 = [.volumeUp: 7, .volumeDown: 8, .turnOff: 9, .sleep: 10, .usb: 11][s] ?? 0
+        return fixed.first { $0.id == id }?.combo ?? Self.inputCombo
+    }
+    /// The combination only while it is registered, so a menu never shows a key that does nothing (taken by another app, or
+    /// nothing for it to act on).
+    func live(_ s: FixedShortcut) -> Combo? {
+        if s == .switchInput { return inputRef != nil ? Self.inputCombo : nil }
+        let c = combo(s)
+        return fixed.contains { $0.combo == c && $0.ref != nil } ? c : nil
+    }
+    /// The light/dark combination while it is registered.
+    var liveTheme: Combo? { themeRef != nil ? theme : nil }
 
     var up: Combo = load("hotkeyUp") ?? defaultUp
     var down: Combo = load("hotkeyDown") ?? defaultDown

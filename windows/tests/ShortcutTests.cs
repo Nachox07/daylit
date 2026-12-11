@@ -21,3 +21,10 @@ public class ShortcutRuleTests {
         Assert.Null(ShortcutRule.Clash([(3, 0x44), (2, 0x44)]));
     }
 }
+
+public class ShortcutListTests {
+    [Fact]
+    public void TheListHasNoUsbRowWithoutASwitch() {
+        Assert.DoesNotContain(ShortcutList.Rows(true, true, null), r => r.Shortcut == FixedShortcut.Usb);
+    }
+}

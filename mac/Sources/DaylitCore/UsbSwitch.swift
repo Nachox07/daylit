@@ -394,8 +394,11 @@ public enum UsbSwitch {
     // MARK: menu and command line
 
     public static func menuTitle(name: String, state: UsbState?) -> String {
-        state == .off || state == .mixed ? "Turn On \(name)" : "Turn Off \(name)"   // mixed: the click turns on, as the label says
+        (turnsOn(from: state) ? "Turn On " : "Turn Off ") + name
     }
+    /// The one decision behind the menu item's label and the shortcut: off or mixed turns on (mixed: the label says so),
+    /// on turns off. Unknown (not read yet) is labelled "Turn Off".
+    public static func turnsOn(from state: UsbState?) -> Bool { state == .off || state == .mixed }
 
     public enum Action: Equatable { case status, off, on }
 

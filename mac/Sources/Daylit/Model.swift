@@ -653,12 +653,19 @@ import DaylitCore
         HotKeys.shared.registerInput()
     }
 
+    /// True when some monitor has an input it may be sent to (`inputs` and `switchTo` in its config): the input hotkey has work.
+    var inputSwitchingSetUp: Bool { mons.contains { InputRule.target(switchTo: $0.switchTo, in: inputChoices($0)) != nil } }
+
+    /// The monitor the input hotkey acts on: the one with the active window if it has a target, else the first that has one.
+    func inputHotkeyMonitor() -> Mon? {
+        let focused = Focus.screenID().flatMap { s in mons.first { $0.id == s } }
+        return [focused].compactMap { $0 }.first { InputRule.target(switchTo: $0.switchTo, in: inputChoices($0)) != nil }
+            ?? mons.first { InputRule.target(switchTo: $0.switchTo, in: inputChoices($0)) != nil }
+    }
+
     /// The input hotkey: the monitor with the active window (else the first with a target) goes to its `switchTo`.
     func inputHotkey() {
-        let focused = Focus.screenID().flatMap { s in mons.first { $0.id == s } }
-        let m = [focused].compactMap { $0 }.first { InputRule.target(switchTo: $0.switchTo, in: inputChoices($0)) != nil }
-            ?? mons.first { InputRule.target(switchTo: $0.switchTo, in: inputChoices($0)) != nil }
-        if let m, let v = InputRule.target(switchTo: m.switchTo, in: inputChoices(m)) { switchInput(m.id, to: v) }
+        if let m = inputHotkeyMonitor(), let v = InputRule.target(switchTo: m.switchTo, in: inputChoices(m)) { switchInput(m.id, to: v) }
     }
 
     /// Brightness keys: change the monitor that holds the focused window.

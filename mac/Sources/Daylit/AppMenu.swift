@@ -1,4 +1,4 @@
-// While one of Daylit's windows is open (Settings, Keyboard Shortcuts, Home Assistant Token), Daylit acts like any
+// While one of Daylit's windows is open (Settings, Home Assistant Token), Daylit acts like any
 // Mac app: it gets a Dock icon and the menu bar's Daylit menu (About Daylit, Settings…, Quit), with Edit and
 // Window menus, so ⌘C / ⌘V / ⌘W and ⌘Q work as usual. With all of them closed it goes back to living only in the
 // menu bar. macOS only: Windows apps have no menu bar of this kind.

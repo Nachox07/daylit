@@ -6,6 +6,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using WI = System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -15,9 +16,9 @@ sealed class SettingsWindow : Window {
     static SettingsWindow? open;
 
     /// Opens the window, or brings the open one forward.
-    public static void Open(Controller app) {
-        if (open != null) { open.Activate(); return; }
-        open = new SettingsWindow(app);
+    public static void Open(Controller app, string? pane = null) {
+        if (open != null) { if (pane != null) open.Select(pane); open.Activate(); return; }
+        open = new SettingsWindow(app, null, pane);
         open.Closed += (_, _) => open = null;
         open.Show();
         open.Activate();
@@ -207,6 +208,7 @@ sealed class SettingsWindow : Window {
         app.LiveChanged += ShowLive;
         Activated += (_, _) => ShowTokenState(tokenName);   // the token dialog may have saved one meanwhile
         Closed += (_, _) => app.LiveChanged -= ShowLive;
+        Closed += (_, _) => app.EndShortcutEdit();   // a shortcut box may still have held the hotkeys released
         var look = new CheckBox { Content = "Light or dark mode from daylight", IsChecked = Settings.AutoLook, Margin = new Thickness(0, 2, 0, 2) };
         look.Click += (_, _) => app.SetLook(look.IsChecked == true);
         var pause = new CheckBox { Content = "Pause on battery", IsChecked = app.PauseOnBattery, Margin = new Thickness(0, 2, 0, 2),
@@ -247,6 +249,7 @@ sealed class SettingsWindow : Window {
         panes.Add(("automatic", "Automatic", "\uE706", Color.FromRgb(0xF7, 0x8C, 0x1E), automaticPane));
         panes.Add(("homeAssistant", "Home Assistant", "ha", Color.FromRgb(0x18, 0xBC, 0xF2), haPane));
         panes.Add(("appearance", "Appearance", "\uE771", Color.FromRgb(0x6E, 0x5B, 0xD6), appearancePane));
+        panes.Add(("shortcuts", "Keyboard shortcuts", "\uE765", Color.FromRgb(0x2E, 0xB8, 0x8A), BuildShortcutsPane()));
         panes.Add(("general", "General", "\uE713", Color.FromRgb(0x8A, 0x8A, 0x8A), generalPane));
         foreach (var p in panes) {
             var item = new ListBoxItem { Tag = p.key, Padding = new Thickness(10, 8, 10, 8), Content = new StackPanel {
@@ -288,6 +291,9 @@ sealed class SettingsWindow : Window {
         nav.SelectedIndex = Math.Max(0, panes.FindIndex(p => p.key == (pane ?? "brightness")));
     }
 
+    /// Shows another sidebar page of the open window (the gear menu's Keyboard shortcuts… asks for its own).
+    void Select(string key) { int i = panes.FindIndex(p => p.key == key); if (i >= 0) nav.SelectedIndex = i; }
+
     Button saveButton = null!, cancelButton = null!;
     const string ImmediateNote = "Changes apply right away.";
     string loadedSignature = "";
@@ -308,9 +314,9 @@ sealed class SettingsWindow : Window {
         UpdateFooter();
     }
 
-    /// On General nothing waits for Save: the footer says so and only offers Close, unless another page has edits that would be lost.
+    /// On General and Keyboard shortcuts nothing waits for Save: the footer says so and only offers Close, unless another page has edits that would be lost.
     void UpdateFooter() {
-        bool atOnce = (nav.SelectedItem as ListBoxItem)?.Tag as string == "general";
+        bool atOnce = (nav.SelectedItem as ListBoxItem)?.Tag as string is "general" or "shortcuts";
         bool dirty = loadedSignature != "" && DraftSignature() != loadedSignature;
         saveButton.Visibility = atOnce && !dirty ? Visibility.Collapsed : Visibility.Visible;
         saveButton.IsDefault = !atOnce;   // on an at-once page Return must not save and close
@@ -421,6 +427,68 @@ sealed class SettingsWindow : Window {
     /// The Home Assistant logo, from Material Design Icons (mdi:home-assistant, Apache-2.0). The name and logo
     /// are trademarks of the Open Home Foundation; Daylit uses them only to name what it connects to.
     static readonly Geometry HaLogo = Geometry.Parse("M21.8,13H20V21H13V17.67L15.79,14.88L16.5,15C17.66,15 18.6,14.06 18.6,12.9C18.6,11.74 17.66,10.8 16.5,10.8A2.1,2.1 0 0,0 14.4,12.9L14.5,13.61L13,15.13V9.65C13.66,9.29 14.1,8.6 14.1,7.8A2.1,2.1 0 0,0 12,5.7A2.1,2.1 0 0,0 9.9,7.8C9.9,8.6 10.34,9.29 11,9.65V15.13L9.5,13.61L9.6,12.9A2.1,2.1 0 0,0 7.5,10.8A2.1,2.1 0 0,0 5.4,12.9A2.1,2.1 0 0,0 7.5,15L8.21,14.88L11,17.67V21H4V13H2.25C1.83,13 1.42,13 1.42,12.79C1.43,12.57 1.85,12.15 2.28,11.72L11,3C11.33,2.67 11.67,2.33 12,2.33C12.33,2.33 12.67,2.67 13,3L17,7V6H19V9L21.78,11.78C22.18,12.18 22.59,12.59 22.6,12.8C22.6,13 22.2,13 21.8,13M7.5,12A0.9,0.9 0 0,1 8.4,12.9A0.9,0.9 0 0,1 7.5,13.8A0.9,0.9 0 0,1 6.6,12.9A0.9,0.9 0 0,1 7.5,12M16.5,12C17,12 17.4,12.4 17.4,12.9C17.4,13.4 17,13.8 16.5,13.8A0.9,0.9 0 0,1 15.6,12.9A0.9,0.9 0 0,1 16.5,12M12,6.9C12.5,6.9 12.9,7.3 12.9,7.8C12.9,8.3 12.5,8.7 12,8.7C11.5,8.7 11.1,8.3 11.1,7.8C11.1,7.3 11.5,6.9 12,6.9Z");
+
+    /// Keyboard shortcuts: click a box, press the combination. A new combination is tried and saved at once (nothing waits for Save);
+    /// one another app owns, or that clashes with another shortcut, is refused and the old one stays. Then the fixed shortcuts, not editable.
+    FrameworkElement BuildShortcutsPane() {
+        Shortcut up = Settings.Up, down = Settings.Down, theme = Settings.ThemeKey;
+        var error = new TextBlock { Foreground = Palette.Error, TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 4, 0, 0), Visibility = Visibility.Collapsed };
+        void Fail(string? msg) { error.Text = msg ?? ""; error.Visibility = msg == null ? Visibility.Collapsed : Visibility.Visible; }
+        var boxes = new TextBox[3];
+        void Show() { boxes[0].Text = up.ToString(); boxes[1].Text = down.ToString(); boxes[2].Text = theme.ToString(); }
+        bool Try(Shortcut u, Shortcut d, Shortcut t) {
+            if (app.ApplyShortcuts(u, d, t) is { } why) { Fail(why); return false; }
+            up = u; down = d; theme = t; Show(); Fail(null);
+            return true;
+        }
+        TextBox Capture(int i, string shiftMsg) {
+            var box = new TextBox { IsReadOnly = true, IsReadOnlyCaretVisible = false, MinWidth = 220, Cursor = WI.Cursors.Hand };
+            // Pressing the current keys must record them, so every hotkey is released while a box has the focus.
+            box.GotKeyboardFocus += (_, _) => { app.BeginShortcutEdit(); box.SelectAll(); };
+            box.LostKeyboardFocus += (_, _) => app.EndShortcutEdit();
+            box.PreviewKeyDown += (_, e) => {
+                var k = e.Key == WI.Key.System ? e.SystemKey : e.Key;
+                var km = WI.Keyboard.Modifiers;
+                if (km == WI.ModifierKeys.None && k is WI.Key.Tab or WI.Key.Escape or WI.Key.Enter) return;   // keep window navigation
+                e.Handled = true;
+                if (k is WI.Key.LeftCtrl or WI.Key.RightCtrl or WI.Key.LeftAlt or WI.Key.RightAlt or WI.Key.LeftShift or WI.Key.RightShift or WI.Key.LWin or WI.Key.RWin) return;
+                int mods = (km.HasFlag(WI.ModifierKeys.Control) ? Shortcut.Ctrl : 0) | (km.HasFlag(WI.ModifierKeys.Alt) ? Shortcut.Alt : 0) | (km.HasFlag(WI.ModifierKeys.Windows) ? Shortcut.Win : 0);
+                if (km.HasFlag(WI.ModifierKeys.Shift)) { Fail(shiftMsg); return; }
+                if (mods == 0) { Fail("Use Ctrl, Alt or Win with the key, so it does not clash with typing."); return; }
+                var sc = new Shortcut(mods, WI.KeyInterop.VirtualKeyFromKey(k));
+                Try(i == 0 ? sc : up, i == 1 ? sc : down, i == 2 ? sc : theme);
+            };
+            boxes[i] = box;
+            return box;
+        }
+        var upBox = Capture(0, "Leave Shift out: it is added automatically for steps of 1.");
+        var downBox = Capture(1, "Leave Shift out: it is added automatically for steps of 1.");
+        var themeBox = Capture(2, "Leave Shift out: Brighter and Dimmer use it for steps of 1.");
+        Show();
+        var reset = new Button { Content = "Reset to defaults", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 8, 0, 0) };
+        reset.Click += (_, _) => { app.BeginShortcutEdit(); Try(Shortcut.DefaultUp, Shortcut.DefaultDown, Shortcut.DefaultTheme); app.EndShortcutEdit(); };
+
+        // One row per fixed shortcut: what it does on the left, its keys on the right; a row that has nothing to act on yet is greyed.
+        var rows = ShortcutList.Rows(app.InputSwitchingSetUp, app.Mons.Any(x => x.Volume != null), usbName: null);
+        var list = new Grid { Margin = new Thickness(0, 4, 0, 0) };
+        list.ColumnDefinitions.Add(new ColumnDefinition());
+        list.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        for (int n = 0; n < rows.Count; n++) {
+            var r = rows[n];
+            list.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var what = new StackPanel { Margin = new Thickness(0, 4, 12, 4), Opacity = r.Available ? 1 : 0.5 };
+            what.Children.Add(new TextBlock { Text = r.Title, TextWrapping = TextWrapping.Wrap });
+            what.Children.Add(new TextBlock { Text = r.Note ?? r.Detail, TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.75 });
+            var keys = new TextBlock { Text = Shortcut.Of(r.Shortcut).ToString(), FontFamily = new FontFamily("Consolas"), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 4, 0, 0), Opacity = r.Available ? 1 : 0.5 };
+            Grid.SetRow(what, n); Grid.SetRow(keys, n); Grid.SetColumn(keys, 1);
+            list.Children.Add(what); list.Children.Add(keys);
+        }
+        return Pane(
+            Card("Shortcuts you can change",
+                Hint("Click a box and press the new combination; it takes effect at once. Brighter and Dimmer change the screen with the active window; hold Shift as well for fine steps of 1 instead of 6. The third one switches light and dark mode."),
+                Field("Brighter", upBox), Field("Dimmer", downBox), Field("Light / dark mode", themeBox), reset, error),
+            Card("Fixed shortcuts", Hint("These cannot be changed."), list));
+    }
 
     static FrameworkElement Pane(params UIElement[] children) {
         var stack = new StackPanel { Margin = new Thickness(32, 4, 32, 8) };

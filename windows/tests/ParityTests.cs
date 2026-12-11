@@ -24,6 +24,7 @@ public class ParityTests {
         ["dim-below.json"] = DimBelowCases,
         ["soft-dim.json"] = SoftDimCases,
         ["motion.json"] = MotionCases,
+        ["shortcuts.json"] = ShortcutCases,
         ["sleep-screens.json"] = SleepScreensCases,
         ["push-status.json"] = PushStatusCases,
     };
@@ -221,6 +222,18 @@ public class ParityTests {
             case "menuLabels": return new JsonArray(InputRule.MenuLabels((i["labels"]?.AsArray() ?? new JsonArray()).Select(Str).ToList()).Select(l => (JsonNode)l).ToArray());
             case "choices": return Out(InputRule.Choices(listed, configured));
             case "target": return InputRule.Target(OptInt(i["switchTo"]), InputRule.Choices(listed, configured));
+            default: throw new UnknownFunction(fn);
+        }
+    }
+
+    static JsonNode? ShortcutCases(string fn, JsonObject i) {
+        switch (fn) {
+            case "rows":
+                return new JsonArray(ShortcutList.Rows(Bool(i["inputSwitching"]), Bool(i["volume"]), OptStr(i["usbName"]))
+                    .Select(r => (JsonNode)new JsonArray(r.Title, ShortcutList.Key(r.Shortcut), r.Available, r.Note)).ToArray());
+            case "powerTarget":
+                var t = ShortcutList.PowerTarget(Int(i["heldOff"]), i["candidates"]!.AsArray().Select(Int).ToList(), OptInt(i["focused"]));
+                return t is null ? null : t == ShortcutList.Restore ? "restore" : t;
             default: throw new UnknownFunction(fn);
         }
     }

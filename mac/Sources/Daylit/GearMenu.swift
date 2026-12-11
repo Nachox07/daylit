@@ -7,19 +7,45 @@ import DaylitCore
 /// One line of the gear menu.
 indirect enum GearEntry {
     /// `opensPanel`: its only feedback is shown in the panel, so the icon menu opens the panel after it.
-    case button(String, opensPanel: Bool = false, () -> Void)
+    /// `keys`: the global shortcut that does the same thing, shown beside the item (display only; see `Shown.fromShortcut`).
+    case button(String, opensPanel: Bool = false, keys: HotKeys.Combo? = nil, () -> Void)
     case toggle(String, isOn: Bool, enabled: Bool = true, set: (Bool) -> Void)
     /// A monitor's own actions, under its name.
     case submenu(String, [GearEntry])
     case divider
 }
 
+/// A shortcut shown beside a menu item is text and nothing else: no item anywhere gets a `keyEquivalent` or a SwiftUI
+/// `keyboardShortcut`, so AppKit has no binding that could run the action when the global hot key is pressed (a key equivalent
+/// would be a second, real binding next to the hot key, and the two could both fire). The Mac menu draws the keys as a
+/// right-aligned tab in the item's attributed title; the panel's SwiftUI menu adds them to the title in brackets.
+@MainActor enum Shown {
+    /// "Title (⌃⌥⌘D)" for the SwiftUI menu.
+    static func title(_ title: String, _ keys: HotKeys.Combo?) -> String { keys.map { "\(title) (\($0.text))" } ?? title }
+
+    /// Draws `keys` at the right edge of each labelled item of `menu`, aligned in one column, in the menu's own font.
+    static func align(_ menu: NSMenu) {
+        let font = NSFont.menuFont(ofSize: 0)
+        let labelled = menu.items.filter { ($0.representedObject as? GearMenu.Runner)?.keys != nil }
+        guard !labelled.isEmpty else { return }
+        let widest = menu.items.filter { !$0.isSeparatorItem }.map { ($0.title as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        let para = NSMutableParagraphStyle()
+        para.tabStops = [NSTextTab(textAlignment: .right, location: ceil(widest) + 40)]
+        for i in labelled {
+            guard let keys = (i.representedObject as? GearMenu.Runner)?.keys else { continue }
+            let t = NSMutableAttributedString(string: i.title + "\t", attributes: [.font: font, .paragraphStyle: para])
+            t.append(NSAttributedString(string: keys.text, attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: para]))
+            i.attributedTitle = t
+        }
+    }
+}
+
 @MainActor enum GearMenu {
     /// Sleep Screens, or Cancel Sleep Screens during the wait. Each does only what its title says, also when the menu stays open
     /// past the end of the wait.
-    static func sleepItem() -> GearEntry {
-        SleepScreens.shared.waiting ? .button("Cancel Sleep Screens") { SleepScreens.shared.cancelWait() }
-                                    : .button("Sleep Screens") { ScreenOff.report(SleepScreens.shared.request(cancelIfWaiting: false).error) }
+    static func sleepItem(keys: HotKeys.Combo? = nil) -> GearEntry {
+        SleepScreens.shared.waiting ? .button("Cancel Sleep Screens", keys: keys) { SleepScreens.shared.cancelWait() }
+                                    : .button("Sleep Screens", keys: keys) { ScreenOff.report(SleepScreens.shared.request(cancelIfWaiting: false).error) }
     }
 
     /// What the menu holds right now (it depends on the model: monitors, screens turned off, TV mode, source).
@@ -34,11 +60,21 @@ indirect enum GearEntry {
         // The last screen that shows a picture cannot be turned off (the Mac would sleep with the lid closed), so that monitor's
         // item says "Sleep Screens" and puts the screens to sleep instead. Without such an item, "Sleep Screens" is offered once.
         var sleepShown = false
-        let actions: [(name: String, items: [GearEntry])] = m.mons.map { mon in
+        let hot = HotKeys.shared
+        // A shortcut is shown only on the item it acts on. Turn-off and input act on one monitor each: the one with the active window.
+        let candidates = m.mons.indices.filter { power.problem(m.mons[$0].uuid) == nil }
+        let focusedMon = Focus.screenID().flatMap { f in m.mons.firstIndex { $0.id == f } }
+        let powerTarget = ShortcutList.powerTarget(heldOff: power.list.entries.count, candidates: candidates, focused: focusedMon)
+        let inputMon = m.inputHotkeyMonitor()
+        let sleepKeys = hot.live(.sleep)
+        let actions: [(name: String, items: [GearEntry])] = m.mons.enumerated().map { n, mon in
             var items: [GearEntry] = []
-            if power.problem(mon.uuid) == nil { items.append(.button("Turn Off (Keep USB)") { ScreenOff.report(power.turnOff(mon.uuid)) }) }
-            else if power.sleepsInstead(mon.uuid) { sleepShown = true; items.append(sleepItem()) }
-            for c in m.inputChoices(mon) { items.append(.button("Switch to \(c.name)") { m.switchInput(mon.id, to: c.value) }) }
+            if power.problem(mon.uuid) == nil {
+                items.append(.button("Turn Off (Keep USB)", keys: powerTarget == .screen(n) ? hot.live(.turnOff) : nil) { ScreenOff.report(power.turnOff(mon.uuid)) })
+            }
+            else if power.sleepsInstead(mon.uuid) { sleepShown = true; items.append(sleepItem(keys: sleepKeys)) }
+            let sent = inputMon?.id == mon.id ? InputRule.target(switchTo: mon.switchTo, in: m.inputChoices(mon)) : nil
+            for c in m.inputChoices(mon) { items.append(.button("Switch to \(c.name)", keys: sent == c.value ? hot.live(.switchInput) : nil) { m.switchInput(mon.id, to: c.value) }) }
             return (mon.label, items)
         }
         let labels = InputRule.menuLabels(actions.map(\.name))
@@ -48,26 +84,26 @@ indirect enum GearEntry {
             for (n, a) in actions.enumerated() where !a.items.isEmpty { e.append(.submenu(labels[n], a.items)) }
         }
         // A screen Daylit holds off comes back from here, not from a submenu: it is not in the monitor list while it is off.
-        for off in power.list.entries { e.append(.button("Turn On \(off.name)") { ScreenOff.report(power.turnOn(off.key)) }) }
-        if !sleepShown { e.append(sleepItem()) }
+        for off in power.list.entries { e.append(.button("Turn On \(off.name)", keys: powerTarget == .restore ? hot.live(.turnOff) : nil) { ScreenOff.report(power.turnOn(off.key)) }) }
+        if !sleepShown { e.append(sleepItem(keys: sleepKeys)) }
         // The USB switch (config usbSwitch): the title follows the ports' real state, read in the background when the menu is built.
         let usb = UsbSwitchController.shared
         usb.recheckInstalled()   // uhubctl installed or removed since the last time
         if usb.enabled {
             usb.refresh()
             let turnOn = usb.state == .off || usb.state == .mixed
-            e.append(.button(usb.menuTitle) { usb.request(on: turnOn) })
+            e.append(.button(usb.menuTitle, keys: usb.stateIsFresh ? hot.live(.usb) : nil) { usb.request(on: turnOn) })
         }
         if !e.isEmpty { e.append(.divider) }
         if m.tvOn { e.append(.button("Turn Off TV Mode") { TVMode.shared.stop("turned off from the menu") }) }
         else { e.append(.button("Turn On TV Mode") { TVMode.shared.turnOnFromMenu() }) }
         e.append(.button("Screens…") { SettingsWindow.show(m, pane: .screens) })
         e.append(.divider)
-        e.append(.button(m.dark ? "Switch to Light Mode" : "Switch to Dark Mode", opensPanel: true) { m.toggleDark() })
+        e.append(.button(m.dark ? "Switch to Light Mode" : "Switch to Dark Mode", opensPanel: true, keys: hot.liveTheme) { m.toggleDark() })
         e.append(.toggle("Light or Dark Mode from Daylight", isOn: m.lookOn, enabled: m.source != .off) { m.setLook($0) })
         e.append(.divider)
         e.append(.button("Settings…") { SettingsWindow.show(m) })
-        e.append(.button("Keyboard Shortcuts…") { ShortcutsWindow.show() })
+        e.append(.button("Keyboard Shortcuts…") { SettingsWindow.show(m, pane: .shortcuts) })
         e.append(.button("Check for Updates…", opensPanel: true) { Task { await m.checkForUpdates(manual: true) } })
         e.append(.divider)
         e.append(.button("Quit Daylit") { NSApp.terminate(nil) })
@@ -84,11 +120,13 @@ indirect enum GearEntry {
             switch e {
             case .divider:
                 menu.addItem(.separator())
-            case .button(let title, let opensPanel, let run):
-                menu.addItem(item(title, state: nil, enabled: true) {
+            case .button(let title, let opensPanel, let keys, let run):
+                let i = item(title, state: nil, enabled: true) {
                     run()
                     if opensPanel { StatusController.shared?.show() }
-                })
+                }
+                (i.representedObject as? GearMenu.Runner)?.keys = keys   // drawn by Shown.align below, never bound
+                menu.addItem(i)
             case .toggle(let title, let isOn, let enabled, let set):
                 menu.addItem(item(title, state: isOn, enabled: enabled) { set(!isOn) })
             case .submenu(let title, let inner):
@@ -97,6 +135,7 @@ indirect enum GearEntry {
                 menu.addItem(i)
             }
         }
+        Shown.align(menu)
         return menu
     }
 
@@ -109,7 +148,8 @@ indirect enum GearEntry {
         return i
     }
 
-    private final class Runner: NSObject {
+    fileprivate final class Runner: NSObject {
+        var keys: HotKeys.Combo?
         let run: () -> Void
         init(_ run: @escaping () -> Void) { self.run = run }
         @objc func fire() { run() }
@@ -130,7 +170,7 @@ struct GearEntries: View {
         ForEach(entries.indices, id: \.self) { i in
             switch entries[i] {
             case .divider: Divider()
-            case .button(let title, _, let run): Button(title, action: run)
+            case .button(let title, _, let keys, let run): Button(Shown.title(title, keys), action: run)
             case .toggle(let title, let isOn, let enabled, let set):
                 Toggle(title, isOn: Binding(get: { isOn }, set: set)).disabled(!enabled)
             case .submenu(let title, let inner): Menu(title) { GearEntries(entries: inner) }

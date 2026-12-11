@@ -207,7 +207,7 @@ sealed class Flyout : Window {
 
     void GearMenu(Button anchor) {
         var m = new ContextMenu { PlacementTarget = anchor, Placement = PlacementMode.Bottom };
-        MenuItem Item(string text, Action a) { var i = new MenuItem { Header = text }; i.Click += (_, _) => a(); return i; }
+        MenuItem Item(string text, Action a, string? keys = null) { var i = new MenuItem { Header = text, InputGestureText = keys ?? "" }; i.Click += (_, _) => a(); return i; }   // the gesture text is display only: the global hotkey does the work
         MenuItem Check(string text, bool on, Action<bool> set) {
             var i = new MenuItem { Header = text, IsCheckable = true, IsChecked = on };
             i.Click += (_, _) => set(i.IsChecked);
@@ -215,17 +215,17 @@ sealed class Flyout : Window {
         }
         // The monitors' items (turn off, inputs: flat with one monitor, a submenu each with more), then what is turned off.
         var mm = app.GetMonitorMenus();
-        if (mm.Flat) { foreach (var g in mm.Monitors) foreach (var (text, run) in g.Items) m.Items.Add(Item(text, run)); }
+        if (mm.Flat) { foreach (var g in mm.Monitors) foreach (var (text, run, keys) in g.Items) m.Items.Add(Item(text, run, keys)); }
         else {
             foreach (var g in mm.Monitors) {
                 var sub = new MenuItem { Header = g.Name };
-                foreach (var (text, run) in g.Items) sub.Items.Add(Item(text, run));
+                foreach (var (text, run, keys) in g.Items) sub.Items.Add(Item(text, run, keys));
                 m.Items.Add(sub);
             }
         }
-        foreach (var (text, run) in mm.TurnOn) m.Items.Add(Item(text, run));
+        foreach (var (text, run, keys) in mm.TurnOn) m.Items.Add(Item(text, run, keys));
         if (m.Items.Count > 0) m.Items.Add(new Separator());
-        m.Items.Add(Item(Theme.Dark ? "Switch to light mode" : "Switch to dark mode", app.ToggleDark));
+        m.Items.Add(Item(Theme.Dark ? "Switch to light mode" : "Switch to dark mode", app.ToggleDark, app.ThemeKeyOk ? Settings.ThemeKey.ToString() : null));
         var look = Check("Light or dark mode from daylight", Settings.AutoLook, app.SetLook);
         look.IsEnabled = app.Source != Source.Off;
         m.Items.Add(look);
@@ -805,6 +805,12 @@ readonly record struct Shortcut(int Mods, int Vk) {
     /// Puts every screen to sleep (the PC stays awake; a mouse move or key wakes them). Fixed, always registered.
     public static readonly Shortcut SleepKey = new(Ctrl | Alt, 0x53);   // S
 
+    /// The fixed shortcut for a row of the list (ShortcutList). The USB switch is macOS only, so it has none here.
+    public static Shortcut Of(FixedShortcut s) => s switch {
+        FixedShortcut.Sleep => SleepKey, FixedShortcut.TurnOff => PictureKey, FixedShortcut.SwitchInput => InputKey,
+        FixedShortcut.VolumeUp => VolumeUpKey, FixedShortcut.VolumeDown => VolumeDownKey, _ => throw new ArgumentOutOfRangeException(nameof(s)),
+    };
+
     public string ModsText {
         get {
             var p = new List<string>();
@@ -824,85 +830,4 @@ readonly record struct Shortcut(int Mods, int Vk) {
     public override string ToString() => ModsText == "" ? KeyText : $"{ModsText}+{KeyText}";
     /// "Ctrl+Alt+PgUp / PgDn" when both share modifiers, else both in full.
     public static string Pair(Shortcut up, Shortcut down) => up.Mods == down.Mods ? $"{up} / {down.KeyText}" : $"{up} / {down}";
-}
-
-/// Pick the hotkeys: click a box, press the combination. Brighter and Dimmer change the screen with the active
-/// window (Shift adds fine steps); the third row switches light and dark mode.
-static class ShortcutDialog {
-    /// tryApply registers the shortcuts and returns null, or what another app owns ("brightness", "light/dark").
-    public static void Edit(Shortcut up, Shortcut down, Shortcut theme, Func<Shortcut, Shortcut, Shortcut, string?> tryApply) {
-        Shortcut newUp = up, newDown = down, newTheme = theme;
-        var error = new TextBlock { Foreground = Palette.Error, TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 4, 0, 0), Visibility = Visibility.Collapsed };
-        void Fail(string? msg) { error.Text = msg ?? ""; error.Visibility = msg == null ? Visibility.Collapsed : Visibility.Visible; }
-
-        TextBox Capture(Func<Shortcut> get, Action<Shortcut> set, string shiftMsg = "Leave Shift out: it is added automatically for steps of 1.") {
-            var box = new TextBox { Text = get().ToString(), IsReadOnly = true, IsReadOnlyCaretVisible = false, MinWidth = 220, Cursor = WI.Cursors.Hand };
-            box.PreviewKeyDown += (_, e) => {
-                var k = e.Key == WI.Key.System ? e.SystemKey : e.Key;
-                var km = WI.Keyboard.Modifiers;
-                if (km == WI.ModifierKeys.None && k is WI.Key.Tab or WI.Key.Escape or WI.Key.Enter) return;   // keep dialog navigation
-                e.Handled = true;
-                if (k is WI.Key.LeftCtrl or WI.Key.RightCtrl or WI.Key.LeftAlt or WI.Key.RightAlt or WI.Key.LeftShift or WI.Key.RightShift or WI.Key.LWin or WI.Key.RWin) return;
-                int mods = (km.HasFlag(WI.ModifierKeys.Control) ? Shortcut.Ctrl : 0) | (km.HasFlag(WI.ModifierKeys.Alt) ? Shortcut.Alt : 0) | (km.HasFlag(WI.ModifierKeys.Windows) ? Shortcut.Win : 0);
-                if (km.HasFlag(WI.ModifierKeys.Shift)) { Fail(shiftMsg); return; }
-                if (mods == 0) { Fail("Use Ctrl, Alt or Win with the key, so it does not clash with typing."); return; }
-                var sc = new Shortcut(mods, WI.KeyInterop.VirtualKeyFromKey(k));
-                set(sc); box.Text = sc.ToString(); Fail(null);
-            };
-            box.GotKeyboardFocus += (_, _) => box.SelectAll();
-            return box;
-        }
-        var upBox = Capture(() => newUp, v => newUp = v);
-        var downBox = Capture(() => newDown, v => newDown = v);
-        var themeBox = Capture(() => newTheme, v => newTheme = v, "Leave Shift out: Brighter and Dimmer use it for steps of 1.");
-
-        Grid Row(string label, TextBox box) {
-            var g = new Grid { Margin = new Thickness(0, 6, 0, 0) };
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
-            g.ColumnDefinitions.Add(new ColumnDefinition());
-            var t = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(box, 1);
-            g.Children.Add(t); g.Children.Add(box);
-            return g;
-        }
-        var reset = new Button { Content = "Reset to defaults", MinWidth = 90 };
-        var save = new Button { Content = "Save", IsDefault = true, MinWidth = 90, Margin = new Thickness(0, 0, 8, 0) };
-        var cancel = new Button { Content = "Cancel", IsCancel = true, MinWidth = 90 };
-        var buttons = new Grid { Margin = new Thickness(0, 18, 0, 0) };
-        buttons.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        buttons.ColumnDefinitions.Add(new ColumnDefinition());
-        var right = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Children = { save, cancel } };
-        Grid.SetColumn(right, 1);
-        buttons.Children.Add(reset); buttons.Children.Add(right);
-
-        var w = new Window {
-            Title = "Daylit — keyboard shortcuts", SizeToContent = SizeToContent.WidthAndHeight, ResizeMode = ResizeMode.NoResize,
-            WindowStartupLocation = WindowStartupLocation.CenterScreen, Topmost = true, FontFamily = Palette.Ui, FontSize = 14,
-            Content = new StackPanel {
-                Margin = new Thickness(24), MaxWidth = 460,
-                Children = {
-                    new TextBlock { Text = "Click a box and press the new combination.", TextWrapping = TextWrapping.Wrap },
-                    new TextBlock { Text = "Brighter and Dimmer change the screen with the active window; hold Shift as well for steps of 1. The third one switches light and dark mode.", TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.75, Margin = new Thickness(0, 4, 0, 8) },
-                    Row("Brighter", upBox), Row("Dimmer", downBox), Row("Light / dark mode", themeBox),
-                    new TextBlock { Text = $"Fixed shortcuts (they cannot be changed): {Shortcut.PictureKey} turns the screen with the active window off, or brings screens back; {Shortcut.SleepKey} puts every screen to sleep (move the mouse or press a key to wake them).", TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.75, Margin = new Thickness(0, 8, 0, 0) },
-                    error, buttons,
-                },
-            },
-        };
-        reset.Click += (_, _) => { newUp = Shortcut.DefaultUp; newDown = Shortcut.DefaultDown; newTheme = Shortcut.DefaultTheme; upBox.Text = newUp.ToString(); downBox.Text = newDown.ToString(); themeBox.Text = newTheme.ToString(); Fail(null); };
-        save.Click += (_, _) => {
-            var clash = ShortcutRule.Clash([(newUp.Mods, newUp.Vk), (newDown.Mods, newDown.Vk), (newTheme.Mods, newTheme.Vk), (Shortcut.InputKey.Mods, Shortcut.InputKey.Vk),
-                                            (Shortcut.VolumeUpKey.Mods, Shortcut.VolumeUpKey.Vk), (Shortcut.VolumeDownKey.Mods, Shortcut.VolumeDownKey.Vk), (Shortcut.PictureKey.Mods, Shortcut.PictureKey.Vk), (Shortcut.SleepKey.Mods, Shortcut.SleepKey.Vk)]);
-            if (clash is { } c) {
-                string[] names = ["Brighter", "Dimmer", "Light / dark mode", $"Switch input ({Shortcut.InputKey}, fixed)",
-                                  $"Volume up ({Shortcut.VolumeUpKey}, fixed)", $"Volume down ({Shortcut.VolumeDownKey}, fixed)", $"Picture off / on ({Shortcut.PictureKey}, fixed)", $"Sleep screens ({Shortcut.SleepKey}, fixed)"];
-                Fail($"{names[c.Item1]} and {names[c.Item2]} need different combinations.");
-                return;
-            }
-            var taken = tryApply(newUp, newDown, newTheme);
-            if (taken != null) { Fail($"The {taken} shortcut is taken by another app or by Windows. Try another."); return; }
-            w.DialogResult = true;
-        };
-        w.ShowDialog();
-    }
 }
