@@ -52,9 +52,9 @@ The panel, the on-screen indicator and the brightness chart, on macOS (left) and
 <tr><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="mac/Tests/Snapshots/curve-today-dark.png"><img src="mac/Tests/Snapshots/curve-today-light.png" width="360" alt="The Automatic chart on macOS: today's brightness over the day, with handles for full brightness and night"></picture></td><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="windows/tests/Snapshots/curve-today-dark.png"><img src="windows/tests/Snapshots/curve-today-light.png" width="360" alt="The Automatic chart on Windows: today's brightness over the day, with handles for full brightness and night"></picture></td></tr>
 </table>
 
-Both apps have the same Settings panes. The pictures below are the macOS window. Windows has the
-Brightness, Automatic, Home Assistant, Appearance, Keyboard Shortcuts and General panes too; their
-pictures are in [docs/setup.md](docs/setup.md). Click a name for the details.
+The Settings window on macOS. Windows has the Brightness, Automatic, Home Assistant, Appearance,
+Keyboard Shortcuts and General panes too (pictures in [docs/setup.md](docs/setup.md)); the screen,
+layout, virtual screen and USB panes are macOS only. Click a name for the details.
 
 <table>
 <tr><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="mac/Tests/Snapshots/settings-brightness-dark.png"><img src="mac/Tests/Snapshots/settings-brightness-light.png" width="360" alt="Settings, Brightness pane: day, blind closed and night level for each monitor"></picture><br><a href="docs/setup.md#settings-window"><b>Brightness</b></a></td><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="mac/Tests/Snapshots/settings-automatic-dark.png"><img src="mac/Tests/Snapshots/settings-automatic-light.png" width="360" alt="Settings, Automatic pane: today's chart and the steps with their numbers"></picture><br><a href="docs/setup.md#when-the-screens-brighten"><b>Automatic</b></a></td></tr>
