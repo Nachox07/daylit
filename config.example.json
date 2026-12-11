@@ -50,6 +50,7 @@
       "day": 100, "blindDown": 70, "night": 25
     }
   ],
+  "usbSwitch": { "name": "Webcam & Mic", "devices": ["0fd9:0070", "046d:085c"] },
   "tuning": {
     "brightness": { "sunNight": -3, "sunDay": 12, "lightsBoost": 5, "lightsBoostSunBelow": 1.5 },
     "theme": { "lightSunAbove": 4, "darkSunBelow": 1, "lightBlindAbove": 55, "darkBlindBelow": 35,

@@ -9,7 +9,7 @@ import Foundation
 
 /// A JSON number that is a whole number (17 and 17.0 both are), else nil: a fraction is a config problem the
 /// validation reports, not a file that cannot be read. Windows reads the same numbers the same way.
-public struct WholeNumber: Decodable, Equatable {
+public struct WholeNumber: Decodable, Equatable, Sendable {
     public let value: Int?
     public init(from decoder: Decoder) throws {
         let x = try decoder.singleValueContainer().decode(Double.self)
