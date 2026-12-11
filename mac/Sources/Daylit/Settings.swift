@@ -53,39 +53,39 @@ struct Tile: View {
 }
 
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case brightness, automatic, homeAssistant, appearance, screens, resolution, layouts, virtual, shortcuts, general
+    case brightness, automatic, homeAssistant, appearance, screens, resolution, layouts, virtual, usb, shortcuts, general
     var id: String { rawValue }
     var title: String {
         switch self {
         case .brightness: "Brightness"; case .automatic: "Automatic"; case .homeAssistant: "Home Assistant"; case .appearance: "Appearance"
-        case .screens: "Screens"; case .resolution: "Resolution"; case .layouts: "Layouts"; case .virtual: "Virtual Screens & TV Mode"
+        case .screens: "Screens"; case .resolution: "Resolution"; case .layouts: "Layouts"; case .virtual: "Virtual Screens & TV Mode"; case .usb: "USB Switch"
         case .shortcuts: "Keyboard Shortcuts"; case .general: "General"
         }
     }
     var color: Color {
         switch self {
         case .brightness: .blue; case .automatic: .orange; case .homeAssistant: HALogo.blue; case .appearance: .indigo
-        case .screens: .green; case .resolution: .teal; case .layouts: .purple; case .virtual: .pink
-        case .shortcuts: .mint; case .general: .gray
+        case .screens: .green; case .resolution: .teal; case .layouts: .purple; case .virtual: .pink; case .usb: .mint
+        case .shortcuts: .indigo; case .general: .gray
         }
     }
     var icon: String {
         switch self {
         case .brightness: "display"; case .automatic: "sun.max"; case .homeAssistant: "ha"; case .appearance: "circle.lefthalf.filled"
-        case .screens: "rectangle.on.rectangle"; case .resolution: "rectangle.expand.vertical"; case .layouts: "rectangle.3.group"; case .virtual: "tv"
+        case .screens: "rectangle.on.rectangle"; case .resolution: "rectangle.expand.vertical"; case .layouts: "rectangle.3.group"; case .virtual: "tv"; case .usb: "cable.connector"
         case .shortcuts: "keyboard"; case .general: "gearshape"
         }
     }
     /// The sidebar's groups, in order; Keyboard Shortcuts and General stand alone at the end.
     static let groups: [(title: String?, panes: [SettingsPane])] = [
         ("Brightness", [.brightness, .automatic, .homeAssistant, .appearance]),
-        ("Screens", [.screens, .resolution, .layouts, .virtual]),
+        ("Screens", [.screens, .resolution, .layouts, .virtual, .usb]),
         (nil, [.shortcuts, .general]),
     ]
     /// Panes whose changes apply the moment they are made (no typed fields waiting for Save).
     var appliesAtOnce: Bool {
         switch self {
-        case .screens, .resolution, .layouts, .shortcuts, .general: true
+        case .screens, .resolution, .layouts, .usb, .shortcuts, .general: true
         default: false
         }
     }
@@ -201,7 +201,10 @@ struct SettingsView: View {
     @State private var tvLoaded: [String: String] = [:]   // the file's text, so an untouched box keeps the file's value
     @State private var tvHiDPI = true
     @State private var tvHiDPILoaded: Bool? = nil
+    @State private var usbConfig: UsbSwitchConfig? = nil   // the file's usbSwitch block; Settings → USB Switch saves it by itself
     @State private var checkUpdatesOn = true   // what the file said; General applies a change at once (Daylit.setCheckUpdates)
+    @State private var sleepDelay = SleepScreensRule.defaultDelay   // Sleep Screens, what the file said; General applies a change at once
+    @State private var sleepWake = true
     @State private var moreOpen: Set<String> = []   // monitors whose "More" is open (open from the start when one of its values is set)
     @State private var loadedSignature = ""         // the draft as load left it: a different one is an unsaved edit
     @StateObject private var virtualDraft = VirtualScreenDraft()
@@ -216,6 +219,7 @@ struct SettingsView: View {
     var screens: ScreenModes? = nil          // snapshots pass made-up displays
     var layoutScreens: ScreenLayouts? = nil  // and made-up layouts
     var windowChoices: [(id: CGDirectDisplayID, name: String)]? = nil   // and made-up screens to show in a window
+    var usbFixed: (inventory: UsbInventory, installed: Bool, verdict: UsbSaveVerdict)? = nil     // and a made-up USB inventory
     /// Read each time: turning iCloud Drive on or off moves the file while the window is open.
     var path: URL { file ?? Config.path }
     var height: CGFloat = 600
@@ -303,6 +307,7 @@ struct SettingsView: View {
         case .resolution: ResolutionPane(c: screens ?? .shared)
         case .layouts: LayoutsPane(c: layoutScreens ?? .shared)
         case .virtual: virtualPane
+        case .usb: UsbSwitchPane(config: usbConfig, monitors: m.mons.map(\.name), save: saveUsb, fixedInventory: usbFixed?.inventory, fixedInstalled: usbFixed?.installed, fixedVerdict: usbFixed?.verdict)
         case .shortcuts:
             ShortcutsPane(up: HotKeys.shared.up, down: HotKeys.shared.down, theme: HotKeys.shared.theme,
                           fixedRows: ShortcutList.rows(inputSwitching: m.inputSwitchingSetUp, volume: m.mons.contains { $0.volume != nil },
@@ -318,7 +323,7 @@ struct SettingsView: View {
             Spacer()
             if current.appliesAtOnce {
                 // Nothing on this page waits for Save. Edits typed on another page still do, so Close never drops them silently.
-                Text(dirty ? "This page applies right away. Other pages have unsaved changes." : "Changes apply right away.").font(.callout).foregroundStyle(.secondary)
+                Text(current == .usb ? (dirty ? "This page has its own Save button. Other pages have unsaved changes." : "This page has its own Save button.") : dirty ? "This page applies right away. Other pages have unsaved changes." : "Changes apply right away.").font(.callout).foregroundStyle(.secondary)
                 Button("Close", action: close).keyboardShortcut(.cancelAction)
                 if dirty { Button("Save", action: save) }   // no default action: Return answers a Keep / Go Back question on the screen pages
             } else {
@@ -534,6 +539,17 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
+                Stepper(value: Binding(get: { sleepDelay }, set: { setSleepScreens(delay: $0, wake: sleepWake) }), in: 0...SleepScreensRule.maxDelay) {
+                    Row("Wait before sleeping: \(sleepDelay) s", "moon.zzz")
+                }
+                Toggle(isOn: Binding(get: { sleepWake }, set: { setSleepScreens(delay: sleepDelay, wake: $0) })) {
+                    Row("Wake when a keyboard or mouse comes back", "keyboard")
+                }
+            } header: { Text("Sleep Screens") } footer: {
+                Text("Sleep Screens waits this long, so you can switch off a Bluetooth keyboard or mouse first; choose it again, or press its shortcut again, to cancel. If the screens wake within 2 seconds from a mouse move or touch, Daylit puts them back to sleep once. A keyboard or mouse that disconnected while they slept wakes them when it connects again.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
                 Toggle(isOn: Binding(get: { m.iCloudOn }, set: { m.setICloud($0); load() })) {
                     Row("Keep settings in iCloud Drive", "icloud")
                 }.disabled(iCloudBlocked != nil && !(m.iCloudOn && ConfigLocation.system.override == nil))   // on but signed out: it can still be turned off
@@ -575,6 +591,73 @@ struct SettingsView: View {
             try out.write(to: p, options: .atomic)
             Log.write("settings: checkUpdates \(on ? "on" : "off")")
             checkUpdatesOn = on
+            opened = ConfigLocation.open(at: p)
+            error = nil
+            m.reload()
+        } catch ConfigEditError.invalid(let why) {
+            error = why.replacingOccurrences(of: "config.json: ", with: "")
+        } catch ConfigEditError.notAnObject {
+            error = "config.json is not a JSON object; fix it with Open Config File."
+        } catch {
+            self.error = "config.json could not be read or saved: \(error.localizedDescription)"
+        }
+    }
+
+    /// Settings → USB Switch's Save: writes only `usbSwitch.devices` and `name` (the block is removed when nothing is ticked), as
+    /// setCheckUpdates does for its key, but off the main thread (the file may be in iCloud Drive). Never switches a port. The file is read
+    /// again right before the write and the save is refused when it changed since the window read it, so an edit from another Mac is not
+    /// overwritten. True when the file was written.
+    func saveUsb(_ devices: [String], _ name: String) async -> Bool {
+        let p = path, loaded = opened
+        enum Result { case saved(ConfigLocation.Opened, UsbSwitchConfig?), failed(String) }
+        let r: Result = await Task.detached(priority: .userInitiated) { () -> Result in
+            let now = ConfigLocation.open(at: p)
+            if let why = now.blockedReason { return .failed(why + "; nothing was changed") }
+            if now != loaded { return .failed("config.json changed while this window was open. Reload Config shows the new file.") }
+            if now.data.map(ConfigText.hasComments) == true {
+                return .failed("config.json has comments, which this change would remove. Edit \"usbSwitch\" with Open Config File instead, or remove the comments.")
+            }
+            do {
+                let out = try ConfigPatch.setUsbSwitch(devices: devices, name: name, in: now.data)
+                try FileManager.default.createDirectory(at: p.deletingLastPathComponent(), withIntermediateDirectories: true)
+                // Compare again right before the replace: whatever arrived while the edit was made wins and is refused.
+                if ConfigLocation.open(at: p) != now { return .failed("config.json changed while it was being saved. Nothing was written; Reload Config shows the new file.") }
+                try out.write(to: p, options: .atomic)
+                return .saved(ConfigLocation.open(at: p), Config.load(from: p).0.usbSwitch)
+            } catch ConfigEditError.invalid(let why) {
+                return .failed(why.replacingOccurrences(of: "config.json: ", with: ""))
+            } catch ConfigEditError.notAnObject {
+                return .failed("config.json is not a JSON object; fix it with Open Config File.")
+            } catch {
+                return .failed("config.json could not be read or saved: \(error.localizedDescription)")
+            }
+        }.value
+        switch r {
+        case .failed(let why): error = why; return false
+        case .saved(let o, let c):
+            Log.write("settings: usbSwitch \(devices.isEmpty ? "removed" : "saved \(devices.count) device\(devices.count == 1 ? "" : "s")")")
+            opened = o; usbConfig = c; error = nil
+            m.reload()
+            return true
+        }
+    }
+
+    /// Applies the Sleep Screens settings now, writing only the `sleepScreens` block (the same care as setCheckUpdates).
+    func setSleepScreens(delay: Int, wake: Bool) {
+        let p = path
+        let now = ConfigLocation.open(at: p)
+        if let why = now.blockedReason { error = why + "; nothing was changed"; return }
+        if now != opened { error = "config.json changed while this window was open. Reload Config shows the new file."; return }
+        if now.data.map(ConfigText.hasComments) == true {
+            error = "config.json has comments, which this change would remove. Set \"sleepScreens\" with Open Config File instead, or remove the comments."
+            return
+        }
+        do {
+            let out = try ConfigPatch.setSleepScreens(delay: delay, wakeOnDevices: wake, in: now.data)
+            try FileManager.default.createDirectory(at: p.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try out.write(to: p, options: .atomic)
+            Log.write("settings: sleepScreens delay \(SleepScreensRule.delay(Double(delay))) s, wake on devices \(wake ? "on" : "off")")
+            sleepDelay = SleepScreensRule.delay(Double(delay)); sleepWake = wake
             opened = ConfigLocation.open(at: p)
             error = nil
             m.reload()
@@ -821,6 +904,8 @@ struct SettingsView: View {
         let h = c.homeAssistant
         haURL = h?.url ?? ""; haURLLoaded = haURL; tokenNameLoaded = h?.tokenName; autoSwitch = h?.autoSwitch ?? ""; sun = h?.sun ?? ""; cover = h?.cover ?? ""; lights = h?.lights ?? ""; daylightSensor = h?.light ?? ""
         checkUpdatesOn = c.checkUpdates ?? true
+        usbConfig = c.usbSwitch
+        sleepDelay = c.sleepDelay; sleepWake = c.wakeOnDevices
         tune = (c.tuning?.setValues ?? [:]).mapValues(Self.fmt)
         themeRoom = c.tuning?.theme?.room ?? true
         let tvNumbers: [String: Double?] = ["width": c.tv?.width, "height": c.tv?.height, "refresh": c.tv?.refresh, "dim": c.tv?.dim, "grace": c.tv?.grace]

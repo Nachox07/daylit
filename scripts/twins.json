@@ -12,6 +12,7 @@
     { "name": "monitor input switching (pure)", "mac": ["mac/Sources/DaylitCore/Input.swift"], "windows": ["windows/Input.cs"] },
     { "name": "monitor volume (pure)", "mac": ["mac/Sources/DaylitCore/Volume.swift"], "windows": ["windows/Volume.cs"] },
     { "name": "turning a monitor's picture off, USB kept on (pure)", "mac": ["mac/Sources/DaylitCore/DisplayOff.swift"], "windows": ["windows/DisplayOff.cs"] },
+    { "name": "Sleep Screens: the wait, the wake guard, waking on a keyboard or mouse (app)", "mac": ["mac/Sources/Daylit/SleepScreens.swift"], "windows": ["windows/SleepScreens.cs", "windows/Win.cs"] },
     { "name": "update check (pure)", "mac": ["mac/Sources/DaylitCore/Update.swift"], "windows": ["windows/Update.cs"] },
     { "name": "update check (app)", "mac": ["mac/Sources/Daylit/Updates.swift"], "windows": ["windows/Updates.cs"] },
     { "name": "controller and the tick", "mac": ["mac/Sources/Daylit/Model.swift", "mac/Sources/Daylit/MonitorVolume.swift"], "windows": ["windows/App.cs"] },
@@ -54,6 +55,9 @@
     "mac/Sources/Daylit/InstanceLock.swift": "a per-user lock for the screen-off recovery file, needed because an unbundled macOS executable slips past the bundle-identifier single-instance check (issue #115); Windows uses a named mutex in its own code",
     "mac/Sources/Daylit/ScreenOffCommand.swift": "the app and command-line sides of `Daylit --display` (see DisplayOffCommand.swift); Windows has no such command (issue #115)",
     "mac/Sources/DaylitCore/UsbSwitch.swift": "USB switch: uhubctl and IORegistry (macOS tools) switch the USB power of ports; Windows ignores the usbSwitch config key",
+    "mac/Sources/DaylitCore/UsbSetup.swift": "Settings → USB Switch: groups, row states and the usbSwitch config edit for the macOS-only USB switch; Windows ignores the usbSwitch config key",
+    "mac/Sources/DaylitCore/JSONTextEdit.swift": "edits one member of config.json in place for the macOS-only USB switch setup; Windows ignores the usbSwitch config key",
+    "mac/Sources/Daylit/UsbSwitchPane.swift": "Settings → USB Switch pane for the macOS-only USB switch (uhubctl); Windows ignores the usbSwitch config key",
     "mac/Sources/Daylit/UsbSwitchControl.swift": "USB switch: runs uhubctl and ioreg, the menu item, the shortcut and `Daylit --usb`; Windows ignores the usbSwitch config key",
     "mac/Sources/Daylit/AppMenu.swift": "the macOS menu bar (About Daylit, Settings…, Edit) while a window is open; Windows apps have no such menu",
     "mac/Sources/Daylit/Demo.swift": "scripted panel demo for README recordings, made on the Mac"

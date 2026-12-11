@@ -66,6 +66,28 @@ enum UsbSwitchRun {
         return .success(Inventory(hubs: hubs, seen: seen))
     }
 
+    /// Read-only, for Settings → USB Switch's list: the hubs and devices right now. Runs processes: call it off the main thread.
+    static func setupInventory() -> Result<UsbInventory, UsbSwitch.UsbProblem> {
+        guard let path = uhubctl else { return .failure(.init(missing)) }
+        switch inventory(path) {
+        case .success(let i): return .success(UsbInventory(hubs: i.hubs, seen: i.seen))
+        case .failure(let f): return .failure(f)
+        }
+    }
+
+    /// Whether this config could be switched: the write's own plan and last check (`plan`, then `checkWrite` over uhubctl's dry run
+    /// of every target), without any `-a`. A failed or incomplete dry run is a refusal. Nothing is written. Off the main thread.
+    static func canSave(_ c: UsbSwitchConfig) -> UsbSaveVerdict {
+        switch plan(c) {
+        case .failure(let f): return UsbSaveVerdict(reason: f.text)
+        case .success(let p):
+            for t in p.targets {
+                if let d = checkWriteDetail(p, t, p.inv) { return UsbSaveVerdict(reason: d.message, foreign: d.foreign) }
+            }
+            return .ok
+        }
+    }
+
     private struct Plan {
         let path: String
         let targets: [UsbTarget]
@@ -83,35 +105,23 @@ enum UsbSwitchRun {
         let inv: Inventory
         switch inventory(path) { case .success(let i): inv = i; case .failure(let f): return .failure(f) }
         let devices = UsbSwitch.deviceIDs(c)
-        if let t = UsbSwitch.explicitTarget(c) {
-            if case .failure(let f) = UsbSwitch.state(of: [t], in: inv.hubs) { return .failure(f) }
-            return .success(Plan(path: path, targets: [t], devices: devices, inv: inv, remember: nil))
-        }
-        let saved = readRemembered()
-        let seen = UsbSwitch.discountStale(seen: inv.seen, devices: devices, saved: saved, hubs: inv.hubs)
-        switch UsbSwitch.resolve(devices: devices, seen: seen, hubs: inv.hubs) {
-        case .refused(let why):
-            return .failure(.init(why))
-        case .targets(let t):
-            let r = UsbRemembered(devices: UsbSwitch.key(devices), targets: t)
-            return .success(Plan(path: path, targets: t, devices: devices, inv: inv, remember: saved == r ? nil : r))
-        case .notSeen(let ids):
-            guard let r = saved, r.devices == UsbSwitch.key(devices) else {
-                return .failure(.init("Daylit cannot see \(ids.joined(separator: ", ")) on USB and has not seen it on yet. Plug it in once, or set hub and ports under usbSwitch in config.json."))
-            }
-            if case .failure(let f) = UsbSwitch.state(of: r.targets, in: inv.hubs) { return .failure(f) }
-            return .success(Plan(path: path, targets: r.targets, devices: devices, inv: inv, remember: nil))
+        // The same planning the setup pane's Save asks: one rule for what gets switched.
+        switch UsbSwitch.plan(c, hubs: inv.hubs, seen: inv.seen, saved: readRemembered()) {
+        case .failure(let f): return .failure(f)
+        case .success(let r): return .success(Plan(path: path, targets: r.targets, devices: devices, inv: inv, remember: r.remember))
         }
     }
 
     /// uhubctl's own answer to the command without `-a`: every hub and port it would act on, both USB halves. Refuses when that
     /// includes anything that is not a configured device. (uhubctl shows a device only on a powered port, so on an off port this
     /// can only check what IORegistry still lists.)
-    private static func checkWrite(_ p: Plan, _ t: UsbTarget, _ inv: Inventory) -> String? {
+    private static func checkWrite(_ p: Plan, _ t: UsbTarget, _ inv: Inventory) -> String? { checkWriteDetail(p, t, inv)?.message }
+
+    private static func checkWriteDetail(_ p: Plan, _ t: UsbTarget, _ inv: Inventory) -> (message: String, foreign: UsbForeign?)? {
         guard let r = exec(p.path, ["-l", t.hub, "-p", t.ports.map(String.init).joined(separator: ",")], deadline: 10), r.status == 0 else {
-            return "uhubctl could not list what it would switch on hub \(t.hub); nothing was switched"
+            return ("uhubctl could not list what it would switch on hub \(t.hub); nothing was switched", nil)
         }
-        return UsbSwitch.checkWrite(t, dryRun: UsbSwitch.parseStatus(String(decoding: r.out, as: UTF8.self)), devices: p.devices, seen: inv.seen)
+        return UsbSwitch.checkWriteDetail(t, dryRun: UsbSwitch.parseStatus(String(decoding: r.out, as: UTF8.self)), devices: p.devices, seen: inv.seen, all: inv.hubs)
     }
 
     static func describe(_ t: [UsbTarget]) -> String {
@@ -208,8 +218,22 @@ enum UsbSwitchRun {
     private var lastRefresh = Date.distantPast
     private var stateAt = Date.distantPast
     private let q = DispatchQueue(label: "usb-switch")
+    private var watch: Timer?
 
-    var enabled: Bool { config != nil }
+    /// uhubctl can be installed or removed any time, with no menu open: look again when the app comes to the front and every 30 s, so
+    /// ⌃⌥⌘U is registered or released without waiting for a menu or the pane's Check Again.
+    private init() {
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { UsbSwitchController.shared.recheckInstalled() }
+        }
+        watch = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in
+            MainActor.assumeIsolated { UsbSwitchController.shared.recheckInstalled() }
+        }
+    }
+
+    /// uhubctl is installed. Without it the item and the shortcut are not offered, even when configured.
+    @Published private(set) var installed = UsbSwitchRun.uhubctl != nil
+    var enabled: Bool { config != nil && installed }
     var name: String { config.map(UsbSwitch.displayName) ?? UsbSwitch.defaultName }
     /// The state shown was read a moment ago and nothing has changed it since: only then may a menu item say what the shortcut will do.
     var stateIsFresh: Bool { state != nil && !busy && Date().timeIntervalSince(stateAt) < 15 }
@@ -221,20 +245,28 @@ enum UsbSwitchRun {
         if let c, let why = UsbSwitch.validate(c) { Log.write("usb switch: ignored: \(why)"); next = nil }
         guard next != config else { return }
         config = next; state = nil; lastRefresh = .distantPast
-        HotKeys.shared.want(11, enabled)
+        recheckInstalled()
         refresh()
+    }
+
+    /// Looks for uhubctl again (the menu is built, or the user installed it and clicked Check Again) and registers or drops ⌃⌥⌘U.
+    func recheckInstalled() {
+        let now = UsbSwitchRun.uhubctl != nil
+        if now != installed { installed = now; state = nil; lastRefresh = .distantPast }
+        HotKeys.shared.want(11, enabled)
+        if enabled { refresh() }
     }
 
     /// Reads the real state in the background, at most every 10 s (the menu asks each time it is built).
     func refresh() {
-        guard let c = config, !busy, Date().timeIntervalSince(lastRefresh) > 10 else { return }
+        guard enabled, let c = config, !busy, Date().timeIntervalSince(lastRefresh) > 10 else { return }
         lastRefresh = Date()
         q.async { let o = UsbSwitchRun.status(c); Task { @MainActor in if self.config == c, !self.busy { self.state = o.state; self.stateAt = Date() } } }
     }
 
     /// `on` nil: the opposite of the real state (the shortcut).
     func request(on: Bool?) {
-        guard let c = config, !busy else { NSSound.beep(); return }
+        guard enabled, let c = config, !busy else { NSSound.beep(); return }
         busy = true
         q.async {
             let o = UsbSwitchRun.set(c, on: on, current: { DispatchQueue.main.sync { MainActor.assumeIsolated { UsbSwitchController.shared.config } } })

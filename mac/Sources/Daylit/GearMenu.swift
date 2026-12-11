@@ -41,6 +41,13 @@ indirect enum GearEntry {
 }
 
 @MainActor enum GearMenu {
+    /// Sleep Screens, or Cancel Sleep Screens during the wait. Each does only what its title says, also when the menu stays open
+    /// past the end of the wait.
+    static func sleepItem(keys: HotKeys.Combo? = nil) -> GearEntry {
+        SleepScreens.shared.waiting ? .button("Cancel Sleep Screens", keys: keys) { SleepScreens.shared.cancelWait() }
+                                    : .button("Sleep Screens", keys: keys) { ScreenOff.report(SleepScreens.shared.request(cancelIfWaiting: false).error) }
+    }
+
     /// What the menu holds right now (it depends on the model: monitors, screens turned off, TV mode, source).
     /// The order: each monitor's own actions, the screens that are off, TV mode and Screens…; light and dark mode;
     /// Settings…, Keyboard Shortcuts…, Check for Updates…; Quit. What is set once (pause on battery, open at login,
@@ -65,7 +72,7 @@ indirect enum GearEntry {
             if power.problem(mon.uuid) == nil {
                 items.append(.button("Turn Off (Keep USB)", keys: powerTarget == .screen(n) ? hot.live(.turnOff) : nil) { ScreenOff.report(power.turnOff(mon.uuid)) })
             }
-            else if power.sleepsInstead(mon.uuid) { sleepShown = true; items.append(.button("Sleep Screens", keys: sleepKeys) { ScreenOff.report(DisplaySleep.now()) }) }
+            else if power.sleepsInstead(mon.uuid) { sleepShown = true; items.append(sleepItem(keys: sleepKeys)) }
             let sent = inputMon?.id == mon.id ? InputRule.target(switchTo: mon.switchTo, in: m.inputChoices(mon)) : nil
             for c in m.inputChoices(mon) { items.append(.button("Switch to \(c.name)", keys: sent == c.value ? hot.live(.switchInput) : nil) { m.switchInput(mon.id, to: c.value) }) }
             return (mon.label, items)
@@ -78,9 +85,10 @@ indirect enum GearEntry {
         }
         // A screen Daylit holds off comes back from here, not from a submenu: it is not in the monitor list while it is off.
         for off in power.list.entries { e.append(.button("Turn On \(off.name)", keys: powerTarget == .restore ? hot.live(.turnOff) : nil) { ScreenOff.report(power.turnOn(off.key)) }) }
-        if !sleepShown { e.append(.button("Sleep Screens", keys: sleepKeys) { ScreenOff.report(DisplaySleep.now()) }) }
+        if !sleepShown { e.append(sleepItem(keys: sleepKeys)) }
         // The USB switch (config usbSwitch): the title follows the ports' real state, read in the background when the menu is built.
         let usb = UsbSwitchController.shared
+        usb.recheckInstalled()   // uhubctl installed or removed since the last time
         if usb.enabled {
             usb.refresh()
             let turnOn = usb.state == .off || usb.state == .mixed

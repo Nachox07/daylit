@@ -163,7 +163,10 @@ and when night starts, and shows each step with the numbers right now
   of the desktop instead, so it goes to standby with USB on. Macs use a private call, Windows detaches the display; the last
   active screen is never turned off (a closed laptop lid leaves the Mac asleep and offline with no screen), so asking for it
   puts the screens to sleep instead, which keeps the computer awake, the same as *Sleep Screens* in the gear menu,
-  `⌃⌥⌘S` / `Ctrl+Alt+S` and `Daylit --display sleep` (a mouse move or key wakes them); the main screen can be (another screen becomes the main one first and gets it back
+  `⌃⌥⌘S` / `Ctrl+Alt+S` and `Daylit --display sleep` (a mouse move or key wakes them). The menu and the shortcut wait 5 seconds
+  first (`sleepScreens.delay`, 0 to 60, Settings → General) so you can switch off a Bluetooth keyboard or mouse; choosing it
+  again cancels. A wake within 2 seconds from a mouse move or touch puts them back to sleep once, and a keyboard or mouse that
+  disconnected within a minute of their going to sleep wakes them when it connects again (`sleepScreens.wakeOnDevices`); the main screen can be (another screen becomes the main one first and gets it back
   when the screen returns), and everything comes back when Daylit quits
   ([details](docs/setup.md#turning-a-monitors-picture-off-and-keeping-its-usb-on)).
 - **Dim below the monitor's lowest level**, optional: a per-monitor `dimBelow` (Settings → Brightness → More, or `"dimBelow": 60` in the
@@ -177,7 +180,8 @@ and when night starts, and shows each step with the numbers right now
 - **USB switch (macOS)**, optional (`usbSwitch` in the config): one gear-menu item (`Turn Off <name>` / `Turn On <name>`), `⌃⌥⌘U` and
   `Daylit --usb status|off|on` switch the USB power of chosen devices (say a mic and a webcam on a monitor's hub) off and on
   together through `uhubctl`, leaving the rest of the hub (Ethernet) up and refusing a port that also carries anything else. Daylit
-  leaves the ports as they are when it quits ([details](docs/setup.md#usb-switch-macos)). Windows ignores the key.
+  leaves the ports as they are when it quits. Settings → USB Switch lists the devices behind each hub to tick instead of editing the file; the item and
+  shortcut are not offered without `uhubctl` ([details](docs/setup.md#usb-switch-macos)). Windows ignores the key.
 - **TV mode (macOS)** for streaming the Mac to a 16:9 TV: `Daylit --tv on` adds a 16:9 virtual screen,
   makes it the main screen, mirrors and dims the monitors and pauses automatic brightness; `--tv off`
   (or the program that asked quitting, or 90 s with no streaming client) puts everything back ([details](docs/setup.md#tv-mode-for-streaming-macos)).

@@ -12,7 +12,7 @@ final class ParityTests: XCTestCase {
         "update.json": update, "ha-numbers.json": haNumbers, "levels.json": levels, "hold.json": hold,
         "config-load.json": config, "config-edit.json": configEdit, "suggest.json": suggest, "ha-cache.json": haCache, "read-state.json": readState,
         "write-commit.json": writeCommitCase, "inputs.json": inputs, "volume.json": volume, "display-off.json": displayOff, "color.json": color, "dim-below.json": dimBelow, "soft-dim.json": softDim,
-        "motion.json": motion, "push-status.json": pushStatus, "shortcuts.json": shortcuts,
+        "motion.json": motion, "push-status.json": pushStatus, "shortcuts.json": shortcuts, "sleep-screens.json": sleepScreens,
     ]
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -284,6 +284,7 @@ final class ParityTests: XCTestCase {
                                     cover: optStr(e["cover"]) ?? "", lights: optStr(e["lights"]) ?? "")
             return saved { try ConfigPatch.apply(edit, to: original) }
         case "setCheckUpdates": return saved { try ConfigPatch.setCheckUpdates(bool(i["on"]), in: original) }
+        case "setSleepScreens": return saved { try ConfigPatch.setSleepScreens(delay: int(i["delay"]), wakeOnDevices: bool(i["wakeOnDevices"]), in: original) }
         case "hasComments": return ConfigText.hasComments(Data(str(i["text"]).utf8))
         default: throw UnknownFunction(fn: fn)
         }
@@ -419,6 +420,27 @@ final class ParityTests: XCTestCase {
             let list = DisplayOff.List((i["entries"] as? [Any] ?? []).compactMap { ($0 as? [String: Any]).map(entry) })
             guard let data = DisplayOff.encode(list), let back = DisplayOff.decode(data) else { return NSNull() }
             return back.map(out)
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
+
+    static func sleepScreens(_ fn: String, _ i: [String: Any]) throws -> Any {
+        switch fn {
+        case "delay": return SleepScreensRule.delay(optNum(i["configured"]))
+        case "keyDuringWake": return SleepScreensRule.keyDuringWake(keyAgo: optNum(i["keyAgo"]), sinceWake: num(i["sinceWake"]))
+        case "sleepAgain": return SleepScreensRule.shouldSleepAgain(wokeAfter: num(i["wokeAfter"]), keyPressed: bool(i["keyPressed"]), alreadyRetried: bool(i["retried"]))
+        case "deviceWake":
+            var w = DeviceWake(enabled: bool(i["enabled"])), woke: [Bool] = []
+            for case let s as [String: Any] in i["steps"] as? [Any] ?? [] {
+                switch str(s["op"]) {
+                case "sleep": w.sleepBegan()
+                case "wake": w.sleepEnded()
+                case "removed": w.removed(str(s["id"]), afterSleep: optNum(s["at"]) ?? 0)
+                case "added": woke.append(w.added(str(s["id"])))
+                default: throw UnknownFunction(fn: str(s["op"]))
+                }
+            }
+            return woke
         default: throw UnknownFunction(fn: fn)
         }
     }
