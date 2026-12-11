@@ -525,7 +525,7 @@ built; a device that IORegistry still lists is not proof it is working. After *o
 - A port that is off shows no device, so Daylit learns which ports a device is on while it is on and remembers that in
   `~/Library/Application Support/Daylit/usb-switch.json`. It is only written by a switch (never by `--usb status` or the menu), and
   a turn-off is refused if it cannot be saved. The remembered ports are used only when **none** of the devices is visible, and are
-  checked again before every use. Limit: `uhubctl` shows a device only on a powered port, so a device plugged into a saved port
+  checked again before every use. macOS keeps listing a device for a while after its port went off, so while `uhubctl` shows every saved port off, a listed device seen under one of them counts as not visible (this is what lets *on* work after *off*). Limit: `uhubctl` shows a device only on a powered port, so a device plugged into a saved port
   while it is off is seen only through IORegistry, and not at all if that does not list it either.
 - If the mic is on and the webcam off (or the other way round), the item says `Turn On <name>` and turns everything on.
 - The app and `--usb` take turns through a lock file (`usb-switch.lock` next to the saved mapping); every hub is read back after

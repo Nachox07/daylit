@@ -87,14 +87,16 @@ enum UsbSwitchRun {
             if case .failure(let f) = UsbSwitch.state(of: [t], in: inv.hubs) { return .failure(f) }
             return .success(Plan(path: path, targets: [t], devices: devices, inv: inv, remember: nil))
         }
-        switch UsbSwitch.resolve(devices: devices, seen: inv.seen, hubs: inv.hubs) {
+        let saved = readRemembered()
+        let seen = UsbSwitch.discountStale(seen: inv.seen, devices: devices, saved: saved, hubs: inv.hubs)
+        switch UsbSwitch.resolve(devices: devices, seen: seen, hubs: inv.hubs) {
         case .refused(let why):
             return .failure(.init(why))
         case .targets(let t):
             let r = UsbRemembered(devices: UsbSwitch.key(devices), targets: t)
-            return .success(Plan(path: path, targets: t, devices: devices, inv: inv, remember: readRemembered() == r ? nil : r))
+            return .success(Plan(path: path, targets: t, devices: devices, inv: inv, remember: saved == r ? nil : r))
         case .notSeen(let ids):
-            guard let r = readRemembered(), r.devices == UsbSwitch.key(devices) else {
+            guard let r = saved, r.devices == UsbSwitch.key(devices) else {
                 return .failure(.init("Daylit cannot see \(ids.joined(separator: ", ")) on USB and has not seen it on yet. Plug it in once, or set hub and ports under usbSwitch in config.json."))
             }
             if case .failure(let f) = UsbSwitch.state(of: r.targets, in: inv.hubs) { return .failure(f) }

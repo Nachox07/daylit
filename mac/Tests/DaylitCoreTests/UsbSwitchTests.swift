@@ -197,6 +197,45 @@ final class UsbSwitchTests: XCTestCase {
         XCTAssertEqual(UsbSwitch.resolve(devices: [Self.webcam, Self.mic], seen: [], hubs: hubs), .notSeen([Self.webcam, Self.mic]))
     }
 
+    func testTurningOnWorksWhenIORegistryStillListsAnOffDevice() {
+        // Saved 1-1.3 ports 2,3; uhubctl shows both off; ioreg still lists the Wave:3 at 1.3.3 and the C922 is gone.
+        let off = UsbSwitch.parseStatus(Self.status
+            .replacingOccurrences(of: "Port 2: 0503 power highspeed enable connect [1a40:0101 USB2.0 HUB, USB 2.00, 4 ports, ganged]", with: "Port 2: 0000 off")
+            .replacingOccurrences(of: "Port 3: 0103 power enable connect [0fd9:0070 Elgato Systems Elgato Wave:3 SERIAL1]", with: "Port 3: 0000 off"))
+        let saved = UsbRemembered(devices: UsbSwitch.key([Self.webcam, Self.mic]), targets: [UsbTarget(hub: "1-1.3", ports: [2, 3])])
+        let stale = [UsbSeen(id: Self.mic, location: "1-1.3.3", isHub: false), UsbSeen(id: "0b95:1790", location: "1-2.3.4", isHub: false)]
+        let seen = UsbSwitch.discountStale(seen: stale, devices: [Self.webcam, Self.mic], saved: saved, hubs: off)
+        XCTAssertEqual(seen.map(\.id), ["0b95:1790"])
+        XCTAssertEqual(UsbSwitch.resolve(devices: [Self.webcam, Self.mic], seen: seen, hubs: off), .notSeen([Self.webcam, Self.mic]))
+        // And the write check still passes for the saved ports (both halves empty of anything else).
+        let dry = UsbSwitch.parseStatus("""
+            Current status for hub 1-1.3 [05e3:0610 GenesysLogic USB2.1 Hub, USB 2.10, 4 ports, ppps]
+              Port 2: 0000 off
+              Port 3: 0000 off
+            Current status for hub 1-2.3 [05e3:0625 GenesysLogic USB3.2 Hub, USB 3.20, 4 ports, ppps]
+              Port 2: 02a0 power 5gbps Rx.Detect
+              Port 3: 02a0 power 5gbps Rx.Detect
+            """)
+        XCTAssertNil(UsbSwitch.checkWrite(saved.targets[0], dryRun: dry, devices: [Self.webcam, Self.mic], seen: seen))
+    }
+
+    func testAStaleListingIsOnlyDiscountedWhileEverySavedPortIsOff() {
+        let saved = UsbRemembered(devices: UsbSwitch.key([Self.webcam, Self.mic]), targets: [UsbTarget(hub: "1-1.3", ports: [2, 3])])
+        let stale = [UsbSeen(id: Self.mic, location: "1-1.3.3", isHub: false)]
+        // Ports on (the sample status): the listing is real and stays.
+        XCTAssertEqual(UsbSwitch.discountStale(seen: stale, devices: [Self.webcam, Self.mic], saved: saved, hubs: hubs), stale)
+        // Off, but the mic is visible outside the saved ports: still seen, so a partial view is still refused.
+        let off = UsbSwitch.parseStatus("""
+            Current status for hub 1-1.3 [05e3:0610 GenesysLogic USB2.1 Hub, USB 2.10, 4 ports, ppps]
+              Port 2: 0000 off
+              Port 3: 0000 off
+            """)
+        let moved = [UsbSeen(id: Self.mic, location: "1-1.3.1", isHub: false)]
+        let kept = UsbSwitch.discountStale(seen: moved, devices: [Self.webcam, Self.mic], saved: saved, hubs: off)
+        XCTAssertEqual(kept, moved)
+        guard case .refused = UsbSwitch.resolve(devices: [Self.webcam, Self.mic], seen: kept, hubs: hubs) else { return XCTFail() }
+    }
+
     func testTheCommandNamesOnlyTheTargetPorts() {
         let a = UsbSwitch.arguments(UsbTarget(hub: "1-1.3", ports: [2, 3]), on: false)
         XCTAssertEqual(a, ["-l", "1-1.3", "-p", "2,3", "-a", "off"])

@@ -301,6 +301,20 @@ public enum UsbSwitch {
         return .targets(targets)
     }
 
+    /// IORegistry keeps listing a device for a while after its port went off (and not one behind a downstream hub), at its old
+    /// location. When uhubctl reports every saved port off, a configured device listed under one of them is that leftover, not a
+    /// device that moved: it is dropped, so turning back on falls to the saved mapping. Anything else stays, and a configured
+    /// device seen outside the saved ports still counts as seen.
+    public static func discountStale(seen: [UsbSeen], devices: [String], saved: UsbRemembered?, hubs: [UsbHub]) -> [UsbSeen] {
+        guard let saved, saved.devices == key(devices),
+              case .success(.off) = state(of: saved.targets, in: hubs) else { return seen }
+        let ids = Set(devices.map { $0.lowercased() })
+        return seen.filter { s in
+            guard ids.contains(s.id) else { return true }
+            return !saved.targets.contains { t in t.ports.contains { s.location == "\(t.hub).\($0)" || s.location.hasPrefix("\(t.hub).\($0).") } }
+        }
+    }
+
     // MARK: the remembered mapping's file
 
     public static func encode(_ r: UsbRemembered) -> Data {
