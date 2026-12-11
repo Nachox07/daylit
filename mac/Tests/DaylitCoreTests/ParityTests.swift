@@ -12,7 +12,7 @@ final class ParityTests: XCTestCase {
         "update.json": update, "ha-numbers.json": haNumbers, "levels.json": levels, "hold.json": hold,
         "config-load.json": config, "config-edit.json": configEdit, "suggest.json": suggest, "ha-cache.json": haCache, "read-state.json": readState,
         "write-commit.json": writeCommitCase, "inputs.json": inputs, "volume.json": volume, "display-off.json": displayOff, "color.json": color, "dim-below.json": dimBelow, "soft-dim.json": softDim,
-        "motion.json": motion, "sleep-screens.json": sleepScreens,
+        "motion.json": motion, "push-status.json": pushStatus, "sleep-screens.json": sleepScreens,
     ]
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -310,6 +310,19 @@ final class ParityTests: XCTestCase {
             let samples = nums(i["at"]).map { Sample(monitor: "m", chosen: 50, auto: 60, s: 1, p: 1, elev: 20, lights: false, levels: [70, 40, 20], at: $0) }
             return Suggest.nextChange(samples: samples, dismissedUntil: nums(i["dismissedUntil"]), now: num(i["now"])).map { $0 as Any } ?? NSNull()
         case "due": return Suggest.due(optNum(i["next"]), now: num(i["now"]))
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
+
+    static func pushStatus(_ fn: String, _ i: [String: Any]) throws -> Any {
+        switch fn {
+        case "every": return PushRule.every(num(i["seconds"]))
+        case "statusLine":
+            let source: Source = str(i["source"]) == "homeAssistant" ? .homeAssistant : str(i["source"]) == "sun" ? .sun : .off
+            return PushRule.statusLine(push: optBool(i["push"]), source: source, auto: bool(i["auto"]), paused: bool(i["paused"]),
+                                       hasMonitors: bool(i["hasMonitors"]), tokenStored: bool(i["tokenStored"]), addressApproved: bool(i["addressApproved"]), rejected: bool(i["rejected"]),
+                                       connected: bool(i["connected"]), onBattery: bool(i["onBattery"]),
+                                       pollSeconds: num(i["pollSeconds"]), batteryPollSeconds: num(i["batteryPollSeconds"]))
         default: throw UnknownFunction(fn: fn)
         }
     }

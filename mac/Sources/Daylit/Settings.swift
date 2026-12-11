@@ -201,8 +201,6 @@ struct SettingsView: View {
     @State private var tvLoaded: [String: String] = [:]   // the file's text, so an untouched box keeps the file's value
     @State private var tvHiDPI = true
     @State private var tvHiDPILoaded: Bool? = nil
-    @State private var pushOn = false
-    @State private var pushLoaded: Bool? = nil
     @State private var checkUpdatesOn = true   // what the file said; General applies a change at once (Daylit.setCheckUpdates)
     @State private var sleepDelay = SleepScreensRule.defaultDelay   // Sleep Screens, what the file said; General applies a change at once
     @State private var sleepWake = true
@@ -227,6 +225,7 @@ struct SettingsView: View {
     nonisolated(unsafe) static var fixedNow: Date?
     /// Snapshots: a made-up token state, so the keychain of the machine that renders them does not matter.
     nonisolated(unsafe) static var fixedTokenStored: Bool?
+    nonisolated(unsafe) static var fixedAddressApproved: Bool?   // snapshots: not this Mac's approvals
     static var now: Date { fixedNow ?? Date() }
     @ObservedObject var locator: Locator   // made by the caller: CI's older Swift rejects a main-actor @State default
 
@@ -285,8 +284,14 @@ struct SettingsView: View {
     /// Everything typed in the window, as one text: it differs from what load left when there is something to save.
     var draftSignature: String {
         let numbers = { (d: [String: String]) in d.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",") }
-        return [source, lat, lon, haURL, autoSwitch, sun, cover, lights, daylightSensor, String(themeRoom), String(pushOn),
+        return [source, lat, lon, haURL, autoSwitch, sun, cover, lights, daylightSensor, String(themeRoom),
                 numbers(tune), numbers(tvText), String(tvHiDPI), monitors.map(\.signature).joined(separator: ";")].joined(separator: "|")
+    }
+    /// The live-updates line for what is running now (PushRule.statusLine).
+    var pushStatus: String {
+        PushRule.statusLine(push: m.config.homeAssistant?.push, source: m.source, auto: m.auto, paused: m.paused, hasMonitors: !m.mons.isEmpty,
+                            tokenStored: tokenStored, addressApproved: Self.fixedAddressApproved ?? TokenGate.allows(m.config.homeAssistant), rejected: m.push.problem != nil, connected: m.push.healthy, onBattery: m.onBattery,
+                            pollSeconds: m.config.tuned.pollSeconds, batteryPollSeconds: m.config.tuned.batteryPollSeconds)
     }
     var dirty: Bool { !loadedSignature.isEmpty && draftSignature != loadedSignature }
 
@@ -478,9 +483,10 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
-                Toggle(isOn: $pushOn) { Row("Instant updates", "bolt") }
-                Text("Home Assistant tells Daylit when the blind, lights or a level changes, so the screen follows in about a second.")
-                    .font(.caption).foregroundStyle(.secondary)
+                // Read-only: homeAssistant.push is a config-file option and Settings never rewrites it. Refreshed while the window is open.
+                TimelineView(.periodic(from: .now, by: 2)) { _ in
+                    Text(pushStatus).font(.caption).foregroundStyle(.secondary)
+                }
             } header: { Text("Updates") }
             Section {
                 entity("Daylight sensor", "cloud.sun", $daylightSensor, "sensor.solar_power")
@@ -851,7 +857,6 @@ struct SettingsView: View {
         if let l = c.location { lat = String(format: "%.2f", l.latitude); lon = String(format: "%.2f", l.longitude) } else { lat = ""; lon = "" }
         let h = c.homeAssistant
         haURL = h?.url ?? ""; haURLLoaded = haURL; tokenNameLoaded = h?.tokenName; autoSwitch = h?.autoSwitch ?? ""; sun = h?.sun ?? ""; cover = h?.cover ?? ""; lights = h?.lights ?? ""; daylightSensor = h?.light ?? ""
-        pushLoaded = h?.push; pushOn = PushRule.isOn(h?.push)
         checkUpdatesOn = c.checkUpdates ?? true
         sleepDelay = c.sleepDelay; sleepWake = c.wakeOnDevices
         tune = (c.tuning?.setValues ?? [:]).mapValues(Self.fmt)
@@ -947,8 +952,6 @@ struct SettingsView: View {
                             monitors: mons,
                             haURL: haURL, autoSwitch: autoSwitch, sun: sun, cover: cover, lights: lights)
         e.light = daylightSensor
-        e.pushEditable = source == "homeAssistant"
-        e.push = PushRule.saved(on: pushOn, loaded: pushLoaded)
         e.tuning = values
         e.themeRoom = themeRoom
         e.tv = tv
