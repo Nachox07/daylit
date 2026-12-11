@@ -5,6 +5,11 @@ This page covers everything else: automatic mode, Home Assistant, permissions an
 
 ## Settings window
 
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../mac/Tests/Snapshots/settings-brightness-dark.png"><img src="../mac/Tests/Snapshots/settings-brightness-light.png" width="440" alt="Settings, Brightness pane: levels, contrast and color per monitor on macOS"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../windows/tests/Snapshots/settings-brightness-dark.png"><img src="../windows/tests/Snapshots/settings-brightness-light.png" width="440" alt="Settings, Brightness pane: levels, contrast and color per monitor on Windows"></picture>
+</p>
+
 Gear menu → **Settings…** (also in the menu you get by right-clicking the menu-bar icon on macOS, or the tray icon on Windows) opens a window that sets the common things without
 editing a file: what brightness follows (nothing, the sun or Home Assistant), your location (typed,
 or **Locate me** asks the system once), the day / blind closed / night levels and name of each
@@ -15,6 +20,11 @@ It saves into the config file below and keeps everything else in it (other monit
 Assistant helpers, keys it does not show). Comments in the file are not kept.
 
 ## When the screens brighten
+
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../mac/Tests/Snapshots/settings-automatic-dark.png"><img src="../mac/Tests/Snapshots/settings-automatic-light.png" width="440" alt="Settings, Automatic pane: today's brightness chart with the numbers right now on macOS"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../windows/tests/Snapshots/settings-automatic-dark.png"><img src="../windows/tests/Snapshots/settings-automatic-light.png" width="440" alt="Settings, Automatic pane: today's brightness chart with the numbers right now on Windows"></picture>
+</p>
 
 Settings → *Automatic* draws today for the monitor you pick: the time of day across, its brightness
 up. The solid line is the blind open, the dashed one the blind closed (no blind, no dashed line), and
@@ -68,6 +78,11 @@ with the lights on gives 80. Without *Lights on* nothing changes. With Home Assi
 *Lights on* makes that monitor's older suggestion samples stale, so its evidence starts afresh.
 
 ### Suggested levels
+
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../mac/Tests/Snapshots/panel-one-suggestion-dark.png"><img src="../mac/Tests/Snapshots/panel-one-suggestion-light.png" width="300" alt="The macOS panel offering a new level with Apply and Not now"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../windows/tests/Snapshots/panel-one-suggestion-dark.png"><img src="../windows/tests/Snapshots/panel-one-suggestion-light.png" width="300" alt="The Windows panel offering a new level with Apply and Not now"></picture>
+</p>
 
 When you keep correcting a monitor the same way, the panel offers new levels:
 
@@ -153,6 +168,11 @@ Find the `match` text for your monitors with the built-in commands:
 into another computer right now) and which config entry matched which monitor.
 
 ## Home Assistant
+
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../mac/Tests/Snapshots/settings-homeassistant-dark.png"><img src="../mac/Tests/Snapshots/settings-homeassistant-light.png" width="440" alt="Settings, Home Assistant pane: address, token and room entities on macOS"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../windows/tests/Snapshots/settings-homeassistant-dark.png"><img src="../windows/tests/Snapshots/settings-homeassistant-light.png" width="440" alt="Settings, Home Assistant pane: address, token and room entities on Windows"></picture>
+</p>
 
 1. Create the helpers: one `input_boolean` for automatic mode and three `input_number`s per monitor
    (day, blind closed, night). [`homeassistant/daylit_helpers.yaml`](../homeassistant/daylit_helpers.yaml)
@@ -248,6 +268,11 @@ The Settings window's *Home Assistant* pane has the field and shows what the sen
 
 ## Keys and shortcuts
 
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../mac/Tests/Snapshots/settings-shortcuts-dark.png"><img src="../mac/Tests/Snapshots/settings-shortcuts-light.png" width="440" alt="Settings, Keyboard Shortcuts pane: every shortcut on macOS"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../windows/tests/Snapshots/settings-shortcuts-dark.png"><img src="../windows/tests/Snapshots/settings-shortcuts-light.png" width="440" alt="Settings, Keyboard Shortcuts pane: every shortcut on Windows"></picture>
+</p>
+
 - macOS: the keyboard's brightness keys change the monitor holding the focused window (they need
   Accessibility permission; the built-in screen keeps working as usual). `⌃⌥⌘↑/↓` work without that
   permission. Add `⇧` for steps of 1.
@@ -265,6 +290,11 @@ The Settings window's *Home Assistant* pane has the field and shows what the sen
   picture off or back on, `⌃⌥⌘S` / `Ctrl+Alt+S` put every screen to sleep (always on), `⌃⌥⌘U` (macOS only, with a `usbSwitch` block) turns the [USB switch](#usb-switch-macos) off or on. Details under [volume](#monitor-volume) and [turning a screen off](#turning-a-monitors-picture-off-and-keeping-its-usb-on).
 
 ## Sync monitors
+
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../mac/Tests/Snapshots/panel-two-linked-dark.png"><img src="../mac/Tests/Snapshots/panel-two-linked-light.png" width="300" alt="The panel with two linked monitors on macOS"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../windows/tests/Snapshots/panel-two-linked-dark.png"><img src="../windows/tests/Snapshots/panel-two-linked-light.png" width="300" alt="The panel with two linked monitors on Windows"></picture>
+</p>
 
 With two or more external monitors connected, a link button sits at the top of the panel, next to the
 gear. It links every monitor, however many there are (click it again to unlink; while linked it is
@@ -402,6 +432,11 @@ It is opt-in per monitor: a monitor gets this only when its entry in the config 
 - The log shows `input: <monitor> switched to <name> (<value>)` or why it did not.
 ## Monitor volume
 
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../mac/Tests/Snapshots/panel-one-volume-dark.png"><img src="../mac/Tests/Snapshots/panel-one-volume-light.png" width="300" alt="The macOS panel with a speaker slider under the brightness slider"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../windows/tests/Snapshots/panel-volume-dark.png"><img src="../windows/tests/Snapshots/panel-volume-light.png" width="300" alt="The Windows panel with a speaker slider under the brightness slider"></picture>
+</p>
+
 For monitors with speakers that report a volume over DDC/CI (VCP code `0x62`). Nothing to set up and nothing is
 offered for a monitor that does not report it.
 
@@ -524,6 +559,10 @@ off the screen holding the focused window); and on macOS `Daylit --display list 
 - Log lines start with `display off:`.
 
 ## USB switch (macOS)
+
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../mac/Tests/Snapshots/settings-usb-dark.png"><img src="../mac/Tests/Snapshots/settings-usb-light.png" width="440" alt="Settings, USB Switch pane: devices to tick behind each hub on macOS"></picture>
+</p>
 
 Switches the USB power of a few devices off and back on together, for example a microphone and a webcam that hang off a
 monitor's USB hub, without touching the rest of that hub (Ethernet on it stays up). It uses [`uhubctl`](https://github.com/mvp/uhubctl)
@@ -661,6 +700,11 @@ hardware range: here there is no hardware range, and the whole scale is the pict
 
 ## Light and dark mode
 
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../mac/Tests/Snapshots/settings-appearance-dark.png"><img src="../mac/Tests/Snapshots/settings-appearance-light.png" width="440" alt="Settings, Appearance pane: light and dark mode from daylight on macOS"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../windows/tests/Snapshots/settings-appearance-dark.png"><img src="../windows/tests/Snapshots/settings-appearance-light.png" width="440" alt="Settings, Appearance pane: light and dark mode from daylight on Windows"></picture>
+</p>
+
 Optional, with the sun or Home Assistant source: on by default on Windows, off by default on macOS.
 Light mode when daylight comes in (sun above 4°, and with Home Assistant the blind at least 55 %
 open) or when the room lights are bright and white; dark otherwise, including night with dim or
@@ -759,6 +803,11 @@ To stop it, turn the switch off or set the key to `false`. Without the key, or w
 
 ## Updates
 
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../mac/Tests/Snapshots/settings-general-dark.png"><img src="../mac/Tests/Snapshots/settings-general-light.png" width="440" alt="Settings, General pane: battery, login, iCloud and update checks on macOS"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../windows/tests/Snapshots/settings-general-dark.png"><img src="../windows/tests/Snapshots/settings-general-light.png" width="440" alt="Settings, General pane: battery, login, iCloud and update checks on Windows"></picture>
+</p>
+
 Daylit does not update itself; it tells you when a new version is out.
 
 **Which version you have:** Settings → General → *About* shows it ("Daylit 1.9.0", or "Daylit (local build)" for a
@@ -803,6 +852,10 @@ Daylit does not have; building from source is the way to trust only what you hav
 
 ## Resolution, sharp text and refresh rate (macOS)
 
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../mac/Tests/Snapshots/settings-resolution-dark.png"><img src="../mac/Tests/Snapshots/settings-resolution-light.png" width="440" alt="Settings, Resolution pane on macOS"></picture>
+</p>
+
 Settings → *Resolution* has, for each external monitor: a slider over the sizes macOS offers for it
 (*Looks like 2560 × 1440*), a *Sharp text* switch (double-density modes, where macOS lists any), and
 the refresh rates that size offers. The slider applies when you let go.
@@ -820,6 +873,11 @@ the refresh rates that size offers. The slider applies when you let go.
 - Nothing is written to `config.json`; macOS remembers the mode itself.
 
 ## Display layouts and turning a display off (macOS)
+
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../mac/Tests/Snapshots/settings-screens-dark.png"><img src="../mac/Tests/Snapshots/settings-screens-light.png" width="440" alt="Settings, Screens pane: Mirror and Turn Off (Keep USB) per screen"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../mac/Tests/Snapshots/settings-layouts-dark.png"><img src="../mac/Tests/Snapshots/settings-layouts-light.png" width="440" alt="Settings, Layouts pane: saved screen arrangements"></picture>
+</p>
 
 Settings → *Layouts* saves the arrangement of your screens under a name and puts it back later (Settings → *Screens*, next to it, turns a screen off or mirrors it). A layout
 holds, for every connected screen: which one is main, where each sits, what mirrors what, and its
@@ -907,6 +965,10 @@ to the config applies the next time TV mode turns on, not while it is on. Not ev
 streaming client or the TV can show: if `--tv on` fails with "no ... mode", pick a size the TV supports.
 
 ## Extra screens and picture in picture (macOS)
+
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../mac/Tests/Snapshots/settings-virtual-dark.png"><img src="../mac/Tests/Snapshots/settings-virtual-light.png" width="440" alt="Settings, Virtual Screens & TV Mode pane on macOS"></picture>
+</p>
 
 Two pages of Settings do this. Gear menu → *Screens…* opens Settings → Screens, which shows any screen in a window; Settings → Virtual Screens & TV Mode makes the virtual screens. Both are built on the virtual screen code TV mode uses.
 
