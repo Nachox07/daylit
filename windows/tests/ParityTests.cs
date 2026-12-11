@@ -25,6 +25,7 @@ public class ParityTests {
         ["soft-dim.json"] = SoftDimCases,
         ["motion.json"] = MotionCases,
         ["shortcuts.json"] = ShortcutCases,
+        ["push-status.json"] = PushStatusCases,
     };
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -123,6 +124,17 @@ public class ParityTests {
             case "parseField":
                 var (ok, value) = DimBelow.ParseField(Str(i["text"]));
                 return new JsonObject { ["ok"] = ok, ["value"] = value };
+            default: throw new UnknownFunction(fn);
+        }
+    }
+
+    static JsonNode? PushStatusCases(string fn, JsonObject i) {
+        switch (fn) {
+            case "every": return PushRule.Every(Num(i["seconds"]));
+            case "statusLine":
+                var source = Str(i["source"]) == "homeAssistant" ? Source.HomeAssistant : Str(i["source"]) == "sun" ? Source.Sun : Source.Off;
+                return PushRule.StatusLine(OptBool(i["push"]), source, Bool(i["auto"]), Bool(i["paused"]), Bool(i["hasMonitors"]), Bool(i["tokenStored"]),
+                    Bool(i["addressApproved"]), Bool(i["rejected"]), Bool(i["connected"]), Bool(i["onBattery"]), Num(i["pollSeconds"]), Num(i["batteryPollSeconds"]));
             default: throw new UnknownFunction(fn);
         }
     }

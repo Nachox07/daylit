@@ -22,7 +22,7 @@ import DaylitCore
             let d = Daylit(preview: ())
             d.mons = mons; d.source = source; d.auto = true; d.detail = detail; d.sync = sync
             d.problem = nil; d.builtIn = nil; d.homebrew = false
-            d.login = false; d.iCloudOn = false; d.iCloudNote = nil; d.hasBattery = true; d.lookOn = false; d.pauseOnBattery = true   // not this Mac's own settings
+            d.login = false; d.iCloudOn = false; d.iCloudNote = nil; d.hasBattery = true; d.onBattery = false; d.lookOn = false; d.pauseOnBattery = true   // not this Mac's own settings
             if sync { d.syncOffsets = SyncOffsets(levels: mons.map { (key: $0.uuid, level: Int($0.level)) }) }
             return d
         }
@@ -195,6 +195,7 @@ import DaylitCore
     static func render(to dir: URL) -> Int32 {
         PanelBackground.plain = true
         SettingsView.fixedTokenStored = true
+        SettingsView.fixedAddressApproved = true
         ColorProfiles.fixedNames = ["Adobe RGB (1998)", "Display P3", "sRGB IEC61966-2.1"]   // not what this Mac has installed
         SettingsView.fixedNow = Date(timeIntervalSince1970: 1_781_870_400)   // 2026-06-19 12:00 UTC
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

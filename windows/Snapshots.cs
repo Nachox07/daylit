@@ -47,6 +47,7 @@ static class Snapshots {
             }
             File.WriteAllText(tmp, SettingsJson);
             SettingsWindow.FixedTokenStored = true;
+            SettingsWindow.FixedOnBattery = false;
             ColorProfiles.FixedNames = ["sRGB Color Space Profile.icm", "WideGamutRGB.icc", "AdobeRGB1998.icc"];   // not what this PC has installed
             ColorPresets.Fixed = [1, 5, 8, 11];
             SettingsWindow.FixedNow = DateTimeOffset.FromUnixTimeSeconds(1_781_870_400);   // 2026-06-19 12:00 UTC
