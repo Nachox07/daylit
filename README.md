@@ -42,17 +42,28 @@ when Daylit quits. Nothing runs while there is no virtual screen and no window o
 
 With Home Assistant and a location, Daylit uses the sun when Home Assistant is unreachable, keeping the last levels and blind position Home Assistant gave, so a network blip doesn't move the screens.
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="mac/Tests/Snapshots/panel-two-linked-dark.png">
-    <img src="mac/Tests/Snapshots/panel-two-linked-light.png" width="300" alt="Daylit panel on macOS">
-  </picture>
-  &nbsp;
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="windows/tests/Snapshots/panel-two-linked-dark.png">
-    <img src="windows/tests/Snapshots/panel-two-linked-light.png" width="300" alt="Daylit panel on Windows">
-  </picture>
-</p>
+## At a glance
+
+The panel, the on-screen indicator and the brightness chart, on macOS (left) and Windows (right):
+
+<table>
+<tr><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="mac/Tests/Snapshots/panel-two-linked-dark.png"><img src="mac/Tests/Snapshots/panel-two-linked-light.png" width="300" alt="The Daylit panel on macOS with two linked monitors, each with a brightness slider"></picture></td><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="windows/tests/Snapshots/panel-two-linked-dark.png"><img src="windows/tests/Snapshots/panel-two-linked-light.png" width="300" alt="The Daylit tray panel on Windows with two linked monitors, each with a brightness slider"></picture></td></tr>
+<tr><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="mac/Tests/Snapshots/hud-dark.png"><img src="mac/Tests/Snapshots/hud-light.png" width="300" alt="The on-screen indicator on macOS: monitor name, level and a bar"></picture></td><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="windows/tests/Snapshots/osd-dark.png"><img src="windows/tests/Snapshots/osd-light.png" width="300" alt="The on-screen indicator on Windows: monitor name, level and a bar"></picture></td></tr>
+<tr><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="mac/Tests/Snapshots/curve-today-dark.png"><img src="mac/Tests/Snapshots/curve-today-light.png" width="360" alt="The Automatic chart on macOS: today's brightness over the day, with handles for full brightness and night"></picture></td><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="windows/tests/Snapshots/curve-today-dark.png"><img src="windows/tests/Snapshots/curve-today-light.png" width="360" alt="The Automatic chart on Windows: today's brightness over the day, with handles for full brightness and night"></picture></td></tr>
+</table>
+
+The Settings window on macOS. Windows has the Brightness, Automatic, Home Assistant, Appearance,
+Keyboard Shortcuts and General panes too (pictures in [docs/setup.md](docs/setup.md)); the screen,
+layout, virtual screen and USB panes are macOS only. Click a name for the details.
+
+<table>
+<tr><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="mac/Tests/Snapshots/settings-brightness-dark.png"><img src="mac/Tests/Snapshots/settings-brightness-light.png" width="360" alt="Settings, Brightness pane: day, blind closed and night level for each monitor"></picture><br><a href="docs/setup.md#settings-window"><b>Brightness</b></a></td><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="mac/Tests/Snapshots/settings-automatic-dark.png"><img src="mac/Tests/Snapshots/settings-automatic-light.png" width="360" alt="Settings, Automatic pane: today's chart and the steps with their numbers"></picture><br><a href="docs/setup.md#when-the-screens-brighten"><b>Automatic</b></a></td></tr>
+<tr><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="mac/Tests/Snapshots/settings-homeassistant-dark.png"><img src="mac/Tests/Snapshots/settings-homeassistant-light.png" width="360" alt="Settings, Home Assistant pane: address, token and room entities"></picture><br><a href="docs/setup.md#home-assistant"><b>Home Assistant</b></a></td><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="mac/Tests/Snapshots/settings-appearance-dark.png"><img src="mac/Tests/Snapshots/settings-appearance-light.png" width="360" alt="Settings, Appearance pane: light and dark mode from daylight"></picture><br><a href="docs/setup.md#light-and-dark-mode"><b>Appearance</b></a></td></tr>
+<tr><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="mac/Tests/Snapshots/settings-screens-dark.png"><img src="mac/Tests/Snapshots/settings-screens-light.png" width="360" alt="Settings, Screens pane: Mirror and Turn Off (Keep USB) per screen"></picture><br><a href="docs/setup.md#display-layouts-and-turning-a-display-off-macos"><b>Screens</b></a></td><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="mac/Tests/Snapshots/settings-resolution-dark.png"><img src="mac/Tests/Snapshots/settings-resolution-light.png" width="360" alt="Settings, Resolution pane: size, sharp text and refresh rate per monitor"></picture><br><a href="docs/setup.md#resolution-sharp-text-and-refresh-rate-macos"><b>Resolution</b></a></td></tr>
+<tr><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="mac/Tests/Snapshots/settings-layouts-dark.png"><img src="mac/Tests/Snapshots/settings-layouts-light.png" width="360" alt="Settings, Layouts pane: saved screen arrangements"></picture><br><a href="docs/setup.md#display-layouts-and-turning-a-display-off-macos"><b>Layouts</b></a></td><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="mac/Tests/Snapshots/settings-virtual-dark.png"><img src="mac/Tests/Snapshots/settings-virtual-light.png" width="360" alt="Settings, Virtual Screens & TV Mode pane: size, refresh rate and HiDPI"></picture><br><a href="docs/setup.md#extra-screens-and-picture-in-picture-macos"><b>Virtual screens and TV mode</b></a></td></tr>
+<tr><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="mac/Tests/Snapshots/settings-usb-dark.png"><img src="mac/Tests/Snapshots/settings-usb-light.png" width="360" alt="Settings, USB Switch pane: devices to tick behind each hub"></picture><br><a href="docs/setup.md#usb-switch-macos"><b>USB switch</b></a></td><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="mac/Tests/Snapshots/settings-shortcuts-dark.png"><img src="mac/Tests/Snapshots/settings-shortcuts-light.png" width="360" alt="Settings, Keyboard Shortcuts pane: every shortcut"></picture><br><a href="docs/setup.md#keys-and-shortcuts"><b>Keyboard shortcuts</b></a></td></tr>
+<tr><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="mac/Tests/Snapshots/settings-general-dark.png"><img src="mac/Tests/Snapshots/settings-general-light.png" width="360" alt="Settings, General pane: battery, login, iCloud and update checks"></picture><br><a href="docs/setup.md#updates"><b>General</b></a></td></tr>
+</table>
 
 ## Install
 
