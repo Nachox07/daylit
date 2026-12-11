@@ -352,7 +352,7 @@ final class PushSettingsEditTests: XCTestCase {
 
 final class PushStatusLineTests: XCTestCase {
     func line(push: Bool? = nil, connected: Bool = true, onBattery: Bool = false) -> String {
-        PushRule.statusLine(push: push, source: .homeAssistant, auto: true, paused: false, hasMonitors: true, tokenStored: true,
+        PushRule.statusLine(push: push, source: .homeAssistant, auto: true, paused: false, hasMonitors: true, tokenStored: true, addressApproved: true,
                             rejected: false, connected: connected, onBattery: onBattery, pollSeconds: 30, batteryPollSeconds: 120)
     }
     func testConnectedSaysTheScreensFollowWithinASecond() {

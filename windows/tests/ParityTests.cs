@@ -133,7 +133,7 @@ public class ParityTests {
             case "statusLine":
                 var source = Str(i["source"]) == "homeAssistant" ? Source.HomeAssistant : Str(i["source"]) == "sun" ? Source.Sun : Source.Off;
                 return PushRule.StatusLine(OptBool(i["push"]), source, Bool(i["auto"]), Bool(i["paused"]), Bool(i["hasMonitors"]), Bool(i["tokenStored"]),
-                    Bool(i["rejected"]), Bool(i["connected"]), Bool(i["onBattery"]), Num(i["pollSeconds"]), Num(i["batteryPollSeconds"]));
+                    Bool(i["addressApproved"]), Bool(i["rejected"]), Bool(i["connected"]), Bool(i["onBattery"]), Num(i["pollSeconds"]), Num(i["batteryPollSeconds"]));
             default: throw new UnknownFunction(fn);
         }
     }

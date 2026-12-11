@@ -433,7 +433,7 @@ public class PushSettingsEditTests {
 
 public class PushStatusLineTests {
     static string Line(bool? push = null, bool connected = true, bool onBattery = false) =>
-        PushRule.StatusLine(push, Source.HomeAssistant, true, false, true, true, false, connected, onBattery, 30, 120);
+        PushRule.StatusLine(push, Source.HomeAssistant, true, false, true, true, true, false, connected, onBattery, 30, 120);
 
     [Fact]
     public void ConnectedSaysTheScreensFollowWithinASecond() =>

@@ -159,11 +159,19 @@ static class PushRule {
     /// how fast the screens follow. Settings has no switch for it; `homeAssistant.push: false` is a config-file option
     /// and Settings never rewrites it.
     public static string StatusLine(bool? push, Source source, bool auto, bool paused, bool hasMonitors, bool tokenStored,
-                                    bool rejected, bool connected, bool onBattery, double pollSeconds, double batteryPollSeconds) {
+                                    bool addressApproved, bool rejected, bool connected, bool onBattery, double pollSeconds, double batteryPollSeconds) {
         if (source != Source.HomeAssistant) return "Live updates run when the source is Home Assistant.";
-        if (!IsOn(push))
-            return $"Live updates are off in the config file (homeAssistant.push: false). Daylit checks every {Every(pollSeconds)} ({Every(batteryPollSeconds)} on battery).";
+        if (!IsOn(push)) {
+            // Say what the checks are really doing: none while paused, or with nothing to drive.
+            const string off = "Live updates are off in the config file (homeAssistant.push: false).";
+            if (!auto) return off + " Checks are paused while Automatic is off.";
+            if (paused) return off + " Checks are paused on battery.";
+            if (!hasMonitors) return off + " There is no monitor to check.";
+            return off + $" Daylit checks every {Every(pollSeconds)} ({Every(batteryPollSeconds)} on battery).";
+        }
         if (!tokenStored) return "Live updates need a token.";
+        // An address changed on another Mac (iCloud) or by hand waits for Use in the panel before the token goes there.
+        if (!addressApproved) return "Live updates: waiting for you to approve the new Home Assistant address in the panel.";
         if (rejected) return "Live updates: Home Assistant rejected the token. Use Token… to paste a new one.";
         if (!auto) return "Live updates: paused while Automatic is off.";
         if (paused) return "Live updates: paused on battery.";

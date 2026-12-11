@@ -223,6 +223,7 @@ struct SettingsView: View {
     nonisolated(unsafe) static var fixedNow: Date?
     /// Snapshots: a made-up token state, so the keychain of the machine that renders them does not matter.
     nonisolated(unsafe) static var fixedTokenStored: Bool?
+    nonisolated(unsafe) static var fixedAddressApproved: Bool?   // snapshots: not this Mac's approvals
     static var now: Date { fixedNow ?? Date() }
     @ObservedObject var locator: Locator   // made by the caller: CI's older Swift rejects a main-actor @State default
 
@@ -287,7 +288,7 @@ struct SettingsView: View {
     /// The live-updates line for what is running now (PushRule.statusLine).
     var pushStatus: String {
         PushRule.statusLine(push: m.config.homeAssistant?.push, source: m.source, auto: m.auto, paused: m.paused, hasMonitors: !m.mons.isEmpty,
-                            tokenStored: tokenStored, rejected: m.push.problem != nil, connected: m.push.healthy, onBattery: m.onBattery,
+                            tokenStored: tokenStored, addressApproved: Self.fixedAddressApproved ?? TokenGate.allows(m.config.homeAssistant), rejected: m.push.problem != nil, connected: m.push.healthy, onBattery: m.onBattery,
                             pollSeconds: m.config.tuned.pollSeconds, batteryPollSeconds: m.config.tuned.batteryPollSeconds)
     }
     var dirty: Bool { !loadedSignature.isEmpty && draftSignature != loadedSignature }

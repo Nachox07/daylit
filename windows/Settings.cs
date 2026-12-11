@@ -150,6 +150,7 @@ sealed class SettingsWindow : Window {
     public static DateTimeOffset? FixedNow;
     /// Snapshots: a made-up token state, so the machine that renders them does not matter.
     public static bool? FixedTokenStored;
+    public static bool? FixedOnBattery;   // snapshots: not this PC's power source
 
     /// `path` is the config file to edit; snapshots pass a made-up one.
     public SettingsWindow(Controller app, string? path = null, string? pane = null) {

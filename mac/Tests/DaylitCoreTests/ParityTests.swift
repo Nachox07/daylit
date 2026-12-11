@@ -319,7 +319,7 @@ final class ParityTests: XCTestCase {
         case "statusLine":
             let source: Source = str(i["source"]) == "homeAssistant" ? .homeAssistant : str(i["source"]) == "sun" ? .sun : .off
             return PushRule.statusLine(push: optBool(i["push"]), source: source, auto: bool(i["auto"]), paused: bool(i["paused"]),
-                                       hasMonitors: bool(i["hasMonitors"]), tokenStored: bool(i["tokenStored"]), rejected: bool(i["rejected"]),
+                                       hasMonitors: bool(i["hasMonitors"]), tokenStored: bool(i["tokenStored"]), addressApproved: bool(i["addressApproved"]), rejected: bool(i["rejected"]),
                                        connected: bool(i["connected"]), onBattery: bool(i["onBattery"]),
                                        pollSeconds: num(i["pollSeconds"]), batteryPollSeconds: num(i["batteryPollSeconds"]))
         default: throw UnknownFunction(fn: fn)
