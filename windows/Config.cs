@@ -57,6 +57,12 @@ sealed class MonitorConfig {
     public MonitorHa? HomeAssistant { get; set; }
 }
 
+/// `sleepScreens` in config.json: how Sleep Screens behaves (SleepScreensRule).
+sealed class SleepScreensConfig {
+    public double? Delay { get; set; }          // seconds to wait before the screens sleep, 0–60 (default 5)
+    public bool? WakeOnDevices { get; set; }    // wake the screens when a keyboard or mouse that went away during the sleep comes back (default true)
+}
+
 sealed class Config {
     public string? Source { get; set; }
     public Location? Location { get; set; }
@@ -65,6 +71,9 @@ sealed class Config {
     public HaConfig? HomeAssistant { get; set; }
     public MonitorConfig[]? Monitors { get; set; }
     public Tuning? Tuning { get; set; }
+    public SleepScreensConfig? SleepScreens { get; set; }   // the wait before Sleep Screens, and waking on a keyboard or mouse coming back
+    [JsonIgnore] public int SleepDelay => SleepScreensRule.Delay(SleepScreens?.Delay);
+    [JsonIgnore] public bool WakeOnDevices => SleepScreens?.WakeOnDevices ?? true;
     [JsonIgnore] public Tuning Tuned => Tuning ?? new Tuning();
 
     public const double DefaultDay = 70, DefaultBlindDown = 40, DefaultNight = 20;
@@ -110,7 +119,7 @@ sealed class Config {
         }
         var err = Validate(c);
         if (err != null) {   // keep what is safe: monitors and local settings; drop the source settings
-            var safe = new Config { PauseOnBattery = c.PauseOnBattery, CheckUpdates = c.CheckUpdates, Monitors = c.Monitors?.Where(m => !string.IsNullOrWhiteSpace(m?.Match)).ToArray() };
+            var safe = new Config { PauseOnBattery = c.PauseOnBattery, CheckUpdates = c.CheckUpdates, SleepScreens = c.SleepScreens, Monitors = c.Monitors?.Where(m => !string.IsNullOrWhiteSpace(m?.Match)).ToArray() };
             return (Resolve(safe, out _), err, Problem.Value);
         }
         var r = Resolve(c, out err);
@@ -393,6 +402,23 @@ static class ConfigPatch {
         var root = string.IsNullOrWhiteSpace(original) ? new JsonObject()
                  : JsonNode.Parse(original, documentOptions: Read) as JsonObject ?? throw new InvalidDataException("config.json is not a JSON object");
         if (on) root.Remove("checkUpdates"); else root["checkUpdates"] = false;
+        var text = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+        Check(text);
+        return text;
+    }
+
+    /// The file with only `sleepScreens` changed: the wait is written when it is not 5 s and `wakeOnDevices` when it is off (the
+    /// defaults leave no key behind, and an empty block goes). Other keys in the block and everything else are kept; comments
+    /// are not (check HasComments first). Throws when the file is not a JSON object or the result would not load.
+    public static string SetSleepScreens(int delay, bool wakeOnDevices, string? original) {
+        var root = string.IsNullOrWhiteSpace(original) ? new JsonObject()
+                 : JsonNode.Parse(original, documentOptions: Read) as JsonObject ?? throw new InvalidDataException("config.json is not a JSON object");
+        var block = root["sleepScreens"] as JsonObject ?? new JsonObject();
+        int wait = SleepScreensRule.Delay(delay);
+        if (wait == SleepScreensRule.DefaultDelay) block.Remove("delay"); else block["delay"] = wait;
+        if (wakeOnDevices) block.Remove("wakeOnDevices"); else block["wakeOnDevices"] = false;
+        root.Remove("sleepScreens");
+        if (block.Count > 0) root["sleepScreens"] = block;
         var text = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
         Check(text);
         return text;

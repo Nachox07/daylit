@@ -24,6 +24,7 @@ public class ParityTests {
         ["dim-below.json"] = DimBelowCases,
         ["soft-dim.json"] = SoftDimCases,
         ["motion.json"] = MotionCases,
+        ["sleep-screens.json"] = SleepScreensCases,
         ["push-status.json"] = PushStatusCases,
     };
 
@@ -236,6 +237,28 @@ public class ParityTests {
         }
     }
 
+    static JsonNode? SleepScreensCases(string fn, JsonObject i) {
+        switch (fn) {
+            case "delay": return SleepScreensRule.Delay(OptNum(i["configured"]));
+            case "keyDuringWake": return SleepScreensRule.KeyDuringWake(OptNum(i["keyAgo"]), Num(i["sinceWake"]));
+            case "sleepAgain": return SleepScreensRule.ShouldSleepAgain(Num(i["wokeAfter"]), Bool(i["keyPressed"]), Bool(i["retried"]));
+            case "deviceWake": {
+                var w = new DeviceWake(Bool(i["enabled"])); var woke = new JsonArray();
+                foreach (var s in (i["steps"]?.AsArray() ?? new JsonArray()).OfType<JsonObject>()) {
+                    switch (Str(s["op"])) {
+                        case "sleep": w.SleepBegan(); break;
+                        case "wake": w.SleepEnded(); break;
+                        case "removed": w.Removed(Str(s["id"]), OptNum(s["at"]) ?? 0); break;
+                        case "added": woke.Add(w.Added(Str(s["id"]))); break;
+                        default: throw new UnknownFunction(Str(s["op"]));
+                    }
+                }
+                return woke;
+            }
+            default: throw new UnknownFunction(fn);
+        }
+    }
+
     static JsonNode? DisplayOffCases(string fn, JsonObject i) {
         List<string> Strings(JsonNode? n) => (n?.AsArray() ?? new JsonArray()).Select(Str).ToList();
         DisplayOffEntry Entry(JsonObject o) => new(Str(o["key"]), Str(o["name"]), Str(o["restore"]));
@@ -301,6 +324,8 @@ public class ParityTests {
                 return Saved(() => ConfigPatch.SetLevels(levels, Str(i["display"]), Str(i["suggestedMatch"]), original));
             case "setCheckUpdates":
                 return Saved(() => ConfigPatch.SetCheckUpdates(Bool(i["on"]), original));
+            case "setSleepScreens":
+                return Saved(() => ConfigPatch.SetSleepScreens(Int(i["delay"]), Bool(i["wakeOnDevices"]), original));
             case "apply":
                 var e = i["edit"]!.AsObject();
                 var monitors = (e["monitors"]?.AsArray() ?? new JsonArray()).Select(x => x!.AsObject()).Select(m =>

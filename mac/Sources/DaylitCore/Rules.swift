@@ -877,3 +877,66 @@ public enum Motion {
         from + (to - from) * ease(elapsed / glideSeconds)
     }
 }
+
+/// Sleep Screens (gear menu, `⌃⌥⌘S`): the wait before the screens sleep, the guard against a wake the user did not ask for,
+/// and waking the screens when a keyboard or mouse that went away comes back. `windows/Rules.cs` (`SleepScreensRule`) is the
+/// twin; tests/parity/sleep-screens.json runs the same cases on both.
+public enum SleepScreensRule {
+    public static let defaultDelay = 5
+    public static let maxDelay = 60
+    /// Screens that wake this soon after being put to sleep were woken by accident (a touch or nudge right after the click).
+    public static let guardWindow = 2.0
+    /// A key press this long before the wake still counts as what woke the screens (the wake notice can trail the key).
+    public static let keyLookback = 1.0
+
+    /// The wait in whole seconds from `sleepScreens.delay`: 5 when missing or not a number, else clamped to 0…60.
+    public static func delay(_ configured: Double?) -> Int {
+        guard let d = configured, d.isFinite else { return defaultDelay }
+        return Int(min(Double(maxDelay), max(0, d)).rounded(.toNearestOrAwayFromZero))
+    }
+
+    /// The line shown when turning off the last screen starts a wait for Sleep Screens (without a wait: DisplayOff.sleptInsteadText).
+    public static func sleepsInsteadText(after seconds: Int) -> String {
+        "That's the only screen left, so Daylit will put the screens to sleep in \(seconds) s instead; choose Sleep Screens again to cancel."
+    }
+
+    /// Whether a key press belongs to this wake: any key event since the wake, or within `keyLookback` before it. `keyAgo` is how
+    /// long ago the newest key event was (nil: none on record), `sinceWake` how long ago the screens woke. A mouse move after the
+    /// key does not hide it, and a key pressed after the guard decided to retry still counts when this is asked again.
+    public static func keyDuringWake(keyAgo: Double?, sinceWake: Double) -> Bool {
+        guard let k = keyAgo, k.isFinite, k >= 0, sinceWake.isFinite else { return false }
+        return k <= max(0, sinceWake) + keyLookback
+    }
+
+    /// Put the screens back to sleep: they woke within `guardWindow` of going to sleep (`wokeAfter`, measured at the wake itself),
+    /// no key press belongs to the wake (a mouse move or touch, or nothing that can be told), and this has not been done once
+    /// already for this sleep. A key press is a real wake.
+    public static func shouldSleepAgain(wokeAfter: Double, keyPressed: Bool, alreadyRetried: Bool) -> Bool {
+        guard !alreadyRetried, !keyPressed, wokeAfter.isFinite, wokeAfter >= 0, wokeAfter <= guardWindow else { return false }
+        return true
+    }
+}
+
+/// Which keyboard or mouse coming back wakes the screens: only one that went away while the screens were asleep from
+/// Sleep Screens, so a device that reconnects on its own at night does not. Identities are whatever the OS calls the device.
+public struct DeviceWake {
+    public var enabled: Bool
+    public private(set) var sleeping = false
+    public private(set) var armed: Set<String> = []
+    /// Only a device that goes away this soon after the screens went to sleep is armed: that is someone switching their devices
+    /// off as they leave. One that drops later (a Bluetooth blip at 02:00) is never armed.
+    public static let armWindow = 60.0
+    public init(enabled: Bool) { self.enabled = enabled }
+
+    /// The screens were put to sleep: nothing is armed yet.
+    public mutating func sleepBegan() { sleeping = true; armed = [] }
+    /// The screens woke (by anything): nothing stays armed.
+    public mutating func sleepEnded() { sleeping = false; armed = [] }
+    /// A keyboard or mouse went away `afterSleep` seconds after the screens went to sleep. Armed only while the screens sleep, the
+    /// setting is on and that was within `armWindow`.
+    public mutating func removed(_ id: String, afterSleep: Double) {
+        if enabled && sleeping && afterSleep.isFinite && afterSleep >= 0 && afterSleep <= Self.armWindow { armed.insert(id) }
+    }
+    /// A keyboard or mouse appeared. True when the screens should wake: it is one that went away during this sleep.
+    public mutating func added(_ id: String) -> Bool { enabled && sleeping && armed.remove(id) != nil }
+}

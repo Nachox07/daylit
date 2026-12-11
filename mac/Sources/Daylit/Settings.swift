@@ -202,6 +202,8 @@ struct SettingsView: View {
     @State private var tvHiDPI = true
     @State private var tvHiDPILoaded: Bool? = nil
     @State private var checkUpdatesOn = true   // what the file said; General applies a change at once (Daylit.setCheckUpdates)
+    @State private var sleepDelay = SleepScreensRule.defaultDelay   // Sleep Screens, what the file said; General applies a change at once
+    @State private var sleepWake = true
     @State private var moreOpen: Set<String> = []   // monitors whose "More" is open (open from the start when one of its values is set)
     @State private var loadedSignature = ""         // the draft as load left it: a different one is an unsaved edit
     @StateObject private var virtualDraft = VirtualScreenDraft()
@@ -530,6 +532,17 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
+                Stepper(value: Binding(get: { sleepDelay }, set: { setSleepScreens(delay: $0, wake: sleepWake) }), in: 0...SleepScreensRule.maxDelay) {
+                    Row("Wait before sleeping: \(sleepDelay) s", "moon.zzz")
+                }
+                Toggle(isOn: Binding(get: { sleepWake }, set: { setSleepScreens(delay: sleepDelay, wake: $0) })) {
+                    Row("Wake when a keyboard or mouse comes back", "keyboard")
+                }
+            } header: { Text("Sleep Screens") } footer: {
+                Text("Sleep Screens waits this long, so you can switch off a Bluetooth keyboard or mouse first; choose it again, or press its shortcut again, to cancel. If the screens wake within 2 seconds from a mouse move or touch, Daylit puts them back to sleep once. A keyboard or mouse that disconnected while they slept wakes them when it connects again.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
                 Toggle(isOn: Binding(get: { m.iCloudOn }, set: { m.setICloud($0); load() })) {
                     Row("Keep settings in iCloud Drive", "icloud")
                 }.disabled(iCloudBlocked != nil && !(m.iCloudOn && ConfigLocation.system.override == nil))   // on but signed out: it can still be turned off
@@ -571,6 +584,34 @@ struct SettingsView: View {
             try out.write(to: p, options: .atomic)
             Log.write("settings: checkUpdates \(on ? "on" : "off")")
             checkUpdatesOn = on
+            opened = ConfigLocation.open(at: p)
+            error = nil
+            m.reload()
+        } catch ConfigEditError.invalid(let why) {
+            error = why.replacingOccurrences(of: "config.json: ", with: "")
+        } catch ConfigEditError.notAnObject {
+            error = "config.json is not a JSON object; fix it with Open Config File."
+        } catch {
+            self.error = "config.json could not be read or saved: \(error.localizedDescription)"
+        }
+    }
+
+    /// Applies the Sleep Screens settings now, writing only the `sleepScreens` block (the same care as setCheckUpdates).
+    func setSleepScreens(delay: Int, wake: Bool) {
+        let p = path
+        let now = ConfigLocation.open(at: p)
+        if let why = now.blockedReason { error = why + "; nothing was changed"; return }
+        if now != opened { error = "config.json changed while this window was open. Reload Config shows the new file."; return }
+        if now.data.map(ConfigText.hasComments) == true {
+            error = "config.json has comments, which this change would remove. Set \"sleepScreens\" with Open Config File instead, or remove the comments."
+            return
+        }
+        do {
+            let out = try ConfigPatch.setSleepScreens(delay: delay, wakeOnDevices: wake, in: now.data)
+            try FileManager.default.createDirectory(at: p.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try out.write(to: p, options: .atomic)
+            Log.write("settings: sleepScreens delay \(SleepScreensRule.delay(Double(delay))) s, wake on devices \(wake ? "on" : "off")")
+            sleepDelay = SleepScreensRule.delay(Double(delay)); sleepWake = wake
             opened = ConfigLocation.open(at: p)
             error = nil
             m.reload()
@@ -817,6 +858,7 @@ struct SettingsView: View {
         let h = c.homeAssistant
         haURL = h?.url ?? ""; haURLLoaded = haURL; tokenNameLoaded = h?.tokenName; autoSwitch = h?.autoSwitch ?? ""; sun = h?.sun ?? ""; cover = h?.cover ?? ""; lights = h?.lights ?? ""; daylightSensor = h?.light ?? ""
         checkUpdatesOn = c.checkUpdates ?? true
+        sleepDelay = c.sleepDelay; sleepWake = c.wakeOnDevices
         tune = (c.tuning?.setValues ?? [:]).mapValues(Self.fmt)
         themeRoom = c.tuning?.theme?.room ?? true
         let tvNumbers: [String: Double?] = ["width": c.tv?.width, "height": c.tv?.height, "refresh": c.tv?.refresh, "dim": c.tv?.dim, "grace": c.tv?.grace]

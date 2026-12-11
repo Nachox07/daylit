@@ -112,6 +112,7 @@ sealed partial class Controller {
         var menu = new WF.ContextMenuStrip();
         menu.Opening += (_, _) => FillTray(menu);
         menu.Items.Add("Open Daylit", null, (_, _) => ShowPanel());   // never empty: Opening then fills it in
+        sleep = new SleepScreensFlow(ui, () => Cfg, ShowSleepWaiting, Notice);
         tray = new WF.NotifyIcon { Icon = Theme.SunIcon(), Text = "Daylit", Visible = true, ContextMenuStrip = menu };
         tray.MouseClick += (_, e) => { if (e.Button == WF.MouseButtons.Left) TogglePanel(); };
 
@@ -325,7 +326,7 @@ sealed partial class Controller {
     }
     void OnPrefs(object? s, UserPreferenceChangedEventArgs e) => ui.BeginInvoke(() => {
         if (e.Category is UserPreferenceCategory.General or UserPreferenceCategory.Color or UserPreferenceCategory.VisualStyle) {
-            tray.Icon = Theme.SunIcon();
+            tray.Icon = TrayIcon();
             panel.ApplyTheme();
             // A color profile or preset that follows light / dark mode switches now, also with no source (no timer then).
             if (Mons.Any(m => m.Spec?.ColorByAppearance == true)) _ = Later(600, "appearance changed");   // the registry settles just after the event
@@ -390,12 +391,12 @@ sealed partial class Controller {
             // The last screen that shows a picture is slept instead (DisplayOff.Action): its item says so.
             var act = DisplayOff.Action(m.Key, m.D.Internal, active, offKeys);
             if (act == TurnOffAction.TurnOff) items.Add(("Turn off (keep USB)", () => TurnOffPicture(m.Key, m.Label)));
-            else if (act == TurnOffAction.SleepScreens) { sleepShown = true; items.Add(("Sleep screens", SleepScreens)); }
+            else if (act == TurnOffAction.SleepScreens) { sleepShown = true; items.Add(SleepItem()); }
             foreach (var c in m.Inputs) { var value = c.Value; items.Add(($"Switch to {c.Name}", () => SwitchInput(m, value))); }
             if (items.Count > 0) groups.Add(new MonitorMenu(labels[n], items));
         }
         var turnOn = off.Select(e => ($"Turn on {e.Name}", (Action)(() => TurnOnPicture(e.Key)))).ToList();
-        if (!sleepShown) turnOn.Add(("Sleep screens", SleepScreens));   // once, at the top level, when no monitor's own item sleeps
+        if (!sleepShown) turnOn.Add(SleepItem());   // once, at the top level, when no monitor's own item sleeps
         return new MonitorMenus(groups, InputRule.MenuIsFlat(Mons.Count + off.Count), turnOn);   // a screen held off is still a screen
     }
 
@@ -475,8 +476,21 @@ sealed partial class Controller {
     List<Display> lastFound = [];
     bool pictureBusy;
 
-    /// Puts every screen to sleep (Win.SleepDisplays); Windows wakes them on a mouse move or key.
-    public void SleepScreens() { if (Win.SleepDisplays() is { } why) Notice(why); }
+    /// Sleep Screens (SleepScreens.cs): waits sleepScreens.delay seconds, then puts every screen to sleep; choosing it during the
+    /// wait cancels it. Windows wakes the screens on a mouse move or key.
+    public void SleepScreens() { if (sleep?.Request() is { Kind: SleepKind.Failed } f) Notice(f.Why!); }
+    /// The menu item: Sleep screens, or Cancel Sleep screens during the wait. Each does only what its title says, also when the
+    /// menu stays open past the end of the wait.
+    (string, Action) SleepItem() => sleep?.Waiting == true ? ("Cancel Sleep screens", () => sleep.Cancel())
+        : ("Sleep screens", () => { if (sleep?.Request(cancelIfWaiting: false) is { Kind: SleepKind.Failed } f) Notice(f.Why!); });
+    SleepScreensFlow? sleep;
+    /// The tray's moon during the wait, the sun otherwise.
+    void ShowSleepWaiting(bool on) {
+        if (tray == null) return;
+        tray.Icon = TrayIcon();
+        if (on) tray.Text = "Daylit · the screens go to sleep soon; choose Sleep screens again to cancel";
+    }
+    System.Drawing.Icon TrayIcon() => sleep?.Waiting == true ? Theme.SleepIcon() : Theme.SunIcon();
     void SleepHotkey() => SleepScreens();
 
     /// One short line for the user where a menu click or a key has no other place to say it.
@@ -497,8 +511,12 @@ sealed partial class Controller {
         var off = ScreenOff.Off.Select(e => e.Key).ToList();
         var d = lastFound.FirstOrDefault(x => x.Key == key);
         if (d != null && DisplayOff.Action(key, d.Internal, ScreenOff.Active(lastFound), off) == TurnOffAction.SleepScreens) {
-            if (Win.SleepDisplays() is { } why) Notice(why);
-            else { Log.Write($"display off: {name} is the only screen left; the screens were put to sleep instead"); Notice(DisplayOff.SleptInsteadText); }
+            var r = sleep!.Request(cancelIfWaiting: false);
+            if (r.Kind == SleepKind.Failed) Notice(r.Why!);
+            else {
+                Log.Write($"display off: {name} is the only screen left; the screens go to sleep instead");
+                Notice(r.Kind == SleepKind.Waiting ? SleepScreensRule.SleepsInsteadText(r.Seconds) : DisplayOff.SleptInsteadText);
+            }
             return;
         }
         RunPicture("turn off", () => ScreenOff.TurnOff(key, name));
@@ -688,7 +706,7 @@ sealed partial class Controller {
     public void SetLook(bool on) { Settings.AutoLook = on; lookDark = null; look.Reset(); _ = Tick("look"); }
     public void ToggleDark() {
         try { Look.SetDark(!Theme.Dark); } catch (Exception e) { Log.Write("theme: " + e.Message); return; }
-        tray.Icon = Theme.SunIcon(); panel.ApplyTheme();
+        tray.Icon = TrayIcon(); panel.ApplyTheme();
     }
 
     // MARK: the decision
@@ -1209,7 +1227,7 @@ sealed partial class Controller {
             if (!Look.Shows(dark)) {   // already showing it (apps, stock wallpaper): nothing to switch
                 Log.Write("theme: " + (dark ? "dark" : "light"));
                 Look.SetDark(dark);
-                tray.Icon = Theme.SunIcon();
+                tray.Icon = TrayIcon();
             }
             lookDark = dark;
         }
