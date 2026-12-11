@@ -171,6 +171,7 @@ struct MonitorDraft: Identifiable {
     var colorProfile: String? = nil, colorProfileDark: String? = nil   // nil = leave the profile alone
     var colorByAppearance = false  // one profile for light mode and one for dark
     var colorShared = false        // another monitor shown here uses the same config entry: its color choices are saved for the first only
+    var warmthOff = false          // a shared entry, or a name that overlaps another monitor's: no warmth box (set it in config.json)
     var colorPreset: Int? = nil, colorPresetDark: Int? = nil   // kept as loaded: color presets are set on Windows only
 
     /// What the user can type here, as text (not the installed profile names, which arrive after the window opens).
@@ -414,8 +415,8 @@ struct SettingsView: View {
                                 } label: { Row("Dim below minimum", "light.min") }
                                 Text("0 to 90: how far the picture may go darker than the monitor's own lowest level; empty is off").font(.caption).foregroundStyle(.secondary)
                             }
-                            if d.colorShared {
-                                Text("Evening warmth is set on the first monitor that uses this entry in config.json.").font(.caption).foregroundStyle(.secondary)
+                            if d.warmthOff {
+                                Text("Evening warmth is set in config.json for this monitor: it shares an entry with, or has a name that overlaps, another monitor's.").font(.caption).foregroundStyle(.secondary)
                             } else {
                             LabeledContent {
                                 HStack(spacing: 6) {
@@ -934,14 +935,18 @@ struct SettingsView: View {
         tvText = tvLoaded
         tvHiDPILoaded = c.tv?.hiDPI; tvHiDPI = c.tv?.hiDPI ?? true
         var entryKeys = Set<String>()   // the config entry each monitor saves into (ConfigPatch gives it to the first one only)
-        var matches = c.monitors?.map(\.match) ?? []
+        let matches = c.monitors?.map(\.match) ?? []
         monitors = m.mons.map { mon in
             let cfg = c.monitor(for: mon.name)
-            // As Save does: a monitor with no entry gets one, and a later monitor whose name contains its match takes that one.
-            let entry: String
-            if let i = MonitorMatch.best(name: mon.name, matches: matches) { entry = "entry \(i)" }
-            else { matches.append(CLI.suggestMatch(mon.name)); entry = "entry \(matches.count - 1)" }
+            let entry = MonitorMatch.best(name: mon.name, matches: matches).map { "entry \($0)" } ?? "new " + CLI.suggestMatch(mon.name).lowercased()
             let shared = !entryKeys.insert(entry).inserted
+            // Another connected monitor with no entry yet whose name contains this one's match (or the other way round) could take
+            // the same entry when Save creates them: the warmth box would then change the wrong monitor or nothing, so it is not
+            // offered (set `warmth` in config.json for such monitors).
+            let overlaps = MonitorMatch.best(name: mon.name, matches: matches) == nil && m.mons.contains { o in
+                o.uuid != mon.uuid && o.name.lowercased() != mon.name.lowercased() && MonitorMatch.best(name: o.name, matches: matches) == nil
+                    && (mon.name.range(of: CLI.suggestMatch(o.name), options: .caseInsensitive) != nil || o.name.range(of: CLI.suggestMatch(mon.name), options: .caseInsensitive) != nil)
+            }
             let ha = cfg?.homeAssistant
             return MonitorDraft(id: mon.uuid, name: mon.name, label: cfg?.label ?? mon.name,
                                 day: cfg?.day ?? 70, blindDown: cfg?.blindDown ?? 40, night: cfg?.night ?? 20,
@@ -957,7 +962,7 @@ struct SettingsView: View {
                                 warmth: cfg?.warmth.map { Self.fmt($0) } ?? "", warmthLoaded: cfg?.warmth.map { Self.fmt($0) } ?? "",
                                 warmthNightOnly: cfg?.warmthNightOnly == true, warmthNightOnlyLoaded: cfg?.warmthNightOnly == true,
                                 colorNames: shared ? [] : ColorProfiles.fixedNames ?? [], colorProfile: cfg?.colorProfile, colorProfileDark: cfg?.colorProfileDark,
-                                colorByAppearance: cfg?.colorByAppearance ?? false, colorShared: shared, colorPreset: cfg?.colorPreset, colorPresetDark: cfg?.colorPresetDark)
+                                colorByAppearance: cfg?.colorByAppearance ?? false, colorShared: shared, warmthOff: shared || overlaps, colorPreset: cfg?.colorPreset, colorPresetDark: cfg?.colorPresetDark)
         }
         moreOpen = Set(monitors.filter(\.moreHasValue).map(\.id))
         if ColorProfiles.fixedNames == nil { loadColorNames() }
@@ -1009,7 +1014,7 @@ struct SettingsView: View {
                 if !ok { error = "Dim below minimum for \(d.label) is 0 to \(Int(DimBelow.maxDim)), or empty for off."; return nil }
                 me.dimBelowEditable = !keep; me.dimBelow = v
             }
-            if !d.colorShared {   // a second monitor on the same entry has no warmth controls: the first one's are saved
+            if !d.warmthOff {   // no warmth controls shown, so no edit to save
                 let (ok, v, keep) = ContrastRule.parseField(d.warmth, unchangedFrom: d.warmthLoaded)
                 if !ok { error = "Evening warmth for \(d.label) is 0 to 100, or empty for off."; return nil }
                 me.warmthEditable = !keep; me.warmth = v   // an untouched box keeps the file's number, a decimal included

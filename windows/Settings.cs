@@ -712,6 +712,11 @@ sealed class SettingsWindow : Window {
     /// The dim below minimum box: empty is off.
     static FrameworkElement DimBelowBox(TextBox box) => OptionalNumber("Dim below minimum", box, "0 to 90: how far the picture may go darker than the monitor's own lowest level; empty is off");
 
+    /// Two monitors with no entry yet whose names differ but where one contains the other's suggested match: Save could give both the same entry.
+    static bool NamesOverlap(string a, string b) {
+        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return false;   // the same name shares an entry on purpose
+        return a.Contains(ConfigPatch.SuggestMatch(b), StringComparison.OrdinalIgnoreCase) || b.Contains(ConfigPatch.SuggestMatch(a), StringComparison.OrdinalIgnoreCase);
+    }
     const string WarmthHelp = "0 to 100: how much warmer (less blue) the picture gets in the evening, following the sun. Empty is off. Off in HDR. Use this or Windows Night light for this monitor, not both.";
     const string NightLightsHelp = "After sunset with the room lights on. Empty keeps Night plus the room-lights boost.";
     /// The "Lights on" row shows only with a lights entity: without one the lights count as off.
@@ -802,11 +807,13 @@ sealed class SettingsWindow : Window {
             var more = new List<UIElement>();
             if (contrast != null) more.Add(Contrast(contrast));
             if (dim != null) more.Add(DimBelowBox(dim));
-            // As Save does: a monitor with no entry gets one, and a later monitor whose name contains its match takes that one.
-            int entryAt;
-            if (MonitorMatch.Best(m.D.Friendly, matches) is int mi) entryAt = mi; else { matches.Add(ConfigPatch.SuggestMatch(m.D.Friendly)); entryAt = matches.Count - 1; }
-            bool sharedEntry = !entryKeys.Add($"entry {entryAt}");
-            if (sharedEntry) more.Add(Hint("Evening warmth is set on the first monitor that uses this entry in config.json."));
+            bool sharedEntry = !entryKeys.Add(MonitorMatch.Best(m.D.Friendly, matches) is int mi ? $"entry {mi}" : "new " + ConfigPatch.SuggestMatch(m.D.Friendly).ToLowerInvariant());
+            // Another connected monitor whose name contains this one's match (or the other way round) could take the same entry when
+            // Save creates them: the warmth box would then change the wrong monitor or nothing, so it is not offered (the colour
+            // pickers keep the rule they had); set `warmth` in config.json for such monitors.
+            bool overlaps = MonitorMatch.Best(m.D.Friendly, matches) == null
+                && external.Any(o => o != m && MonitorMatch.Best(o.D.Friendly, matches) == null && NamesOverlap(m.D.Friendly, o.D.Friendly));
+            if (sharedEntry || overlaps) more.Add(Hint(sharedEntry ? "Evening warmth is set on the first monitor that uses this entry in config.json." : "This monitor's name overlaps another monitor's, so evening warmth is set in config.json."));
             else {
             var warmBox = new TextBox { Text = spec?.Warmth is double wv ? Fmt(wv) : "" };
             var warmNight = new CheckBox { Content = "Only after sunset", IsChecked = spec?.WarmthNightOnly == true, Margin = new Thickness(0, 4, 0, 4),

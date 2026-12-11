@@ -437,6 +437,8 @@ static class Gamma {
     public static bool IsStopped(Display d) { lock (gate) return stopped.Contains(d.Key); }
     /// A config reload: Daylit may dim this display again.
     public static void Resume(Display d) { lock (gate) stopped.Remove(d.Key); }
+    static readonly Dictionary<string, ushort[]> lastRead = new();   // by GDI name: the ramp read back after Daylit's last write there
+    static bool Close(ushort[] a, ushort[] b, int tolerance) { for (int i = 0; i < Size; i++) if (Math.Abs(a[i] - b[i]) > tolerance) return false; return true; }
     static bool Close(ushort[] a, ushort[] b) { for (int i = 0; i < Size; i++) if (Math.Abs(a[i] - b[i]) > Tolerance) return false; return true; }
     static ushort[] Scaled(ushort[] orig, double f, (double r, double g, double b) tint) {
         var ramp = new ushort[Size];
@@ -464,7 +466,9 @@ static class Gamma {
             if (!SetDeviceGammaRamp(dc, ramp)) return Put.Refused;
             var now = new ushort[Size];
             if (!GetDeviceGammaRamp(dc, now)) return Put.Error;
-            return Close(now, ramp) ? Put.Ok : Put.Refused;
+            if (!Close(now, ramp)) return Put.Refused;
+            lastRead[gdi] = now;
+            return Put.Ok;
         } catch { return Put.Error; } finally { DeleteDC(dc); }
     }
 
@@ -557,9 +561,10 @@ static class Gamma {
     static void ResetStale(string key, string gdi, IReadOnlyList<Display> current) {
         var holder = current.FirstOrDefault(x => x.Gdi == gdi);
         if (holder == null || holder.Key == key || applied.ContainsKey(holder.Key) || holder.Hdr) return;
-        // Only a ramp that is still our own is taken off: whatever the new holder has loaded since (its own calibration) is left alone.
+        // Only the very ramp Daylit last wrote to that name (within a few counts) is taken off: whatever the new holder has loaded
+        // since, its own calibration even if it is close to ours, is left alone.
         var cur = new ushort[Size];
-        if (!applied.TryGetValue(key, out var f) || !saved.TryGetValue(key, out var orig) || !Get(gdi, cur) || !Close(cur, Scaled(orig, f, TintOf(key)))) return;
+        if (!lastRead.TryGetValue(gdi, out var wrote) || !Get(gdi, cur) || !Close(cur, wrote, 4)) return;
         var linear = new ushort[Size];
         for (int c = 0; c < 3; c++) for (int i = 0; i < 256; i++) linear[c * 256 + i] = (ushort)(i * 257);
         Install(gdi, linear);
@@ -615,9 +620,15 @@ static class Gamma {
             saved[key] = now;
             // The copy must follow the new original: if it cannot be saved the warmth is dropped for now (the dimming keeps its
             // older rule), and asked for again later, so a hard kill never brings back the previous profile's ramp with a tint on.
-            if (!Persist() && !IsNeutral(t)) { t = Neutral; Log.Write($"gamma: could not save a copy of the ramp of {d.Gdi}; warmth is off for it until it can"); }
+            if (!Persist()) {
+                // The copy in the file is the previous profile's ramp: it must not outlive this one (a crash would put it back over
+                // the new profile). Daylit lets go of this display; the next write starts again from the ramp it holds then.
+                saved.Remove(key); applied.Remove(key); at.Remove(key); tintWanted.Remove(key); tintIn.Remove(key);
+                if (!Persist()) { try { File.Delete(File_); } catch { } }
+                Log.Write($"gamma: could not save a copy of the new ramp of {d.Gdi}; Daylit lets go of it until it can");
+                return false;
+            }
             if (Install(d.Gdi, Scaled(now, f, t)) != Put.Ok) { applied.Remove(key); at.Remove(key); tintWanted.Remove(key); tintIn.Remove(key); return false; }
-            tintIn[key] = t;
             return true;
         }
     }

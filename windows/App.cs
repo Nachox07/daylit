@@ -309,7 +309,7 @@ sealed partial class Controller {
 
     // SystemEvents may raise on another thread: always hop to the UI thread.
     void OnPower(object? s, PowerModeChangedEventArgs e) => ui.BeginInvoke(() => {
-        if (e.Mode == PowerModes.Resume) { ForgetHandSet(); push?.ReconnectSoon("wake", 3); _ = Later(5000, "wake", ForgetContrast); }   // DDC needs a moment after wake
+        if (e.Mode == PowerModes.Resume) { displaysSettling = true; ForgetHandSet(); push?.ReconnectSoon("wake", 3); _ = Later(5000, "wake", ForgetContrast); }   // DDC needs a moment after wake
         else if (e.Mode == PowerModes.StatusChange) {   // plugged in / unplugged
             bool was = timer.IsEnabled;
             StartTimers();
@@ -318,7 +318,10 @@ sealed partial class Controller {
             else if (panel.IsVisible) panel.Sync();
         }
     });
-    void OnDisplays(object? s, EventArgs e) => ui.BeginInvoke(() => { WatchScreensOff(extend: true); _ = Later(1500, "displays changed", ForgetContrast); });
+    /// From a display change or a wake until the monitors were listed again (ReapplyGamma): the names in use may belong to other
+    /// monitors by now, so warmth does nothing in that gap.
+    volatile bool displaysSettling;
+    void OnDisplays(object? s, EventArgs e) => ui.BeginInvoke(() => { displaysSettling = true; WatchScreensOff(extend: true); _ = Later(1500, "displays changed", ForgetContrast); });
     /// The configured contrast is written again on the next tick. Called when the delayed tick after a
     /// display change or wake runs, so a tick in between can't use up the write before DDC is ready.
     void ForgetContrast() { foreach (var m in Mons) { m.ContrastSet = null; m.FailedProfile = m.FailedPreset = null; m.RestoreFailed = false; m.ResetCaps(); } _ = ReapplyGamma(); }
@@ -346,7 +349,7 @@ sealed partial class Controller {
     /// wake: the ramp is written where the glide was). The HDR state is the one the last display check saw.
     void ApplyWarmth(double? seconds = null) {
         SyncWarmTimer();
-        if (!warmTimer.IsEnabled) return;
+        if (!warmTimer.IsEnabled || displaysSettling) return;
         var now = DateTime.UtcNow;
         double dt = seconds ?? Math.Min(10, Math.Max(0, (now - lastWarmAt).TotalSeconds));
         lastWarmAt = now;
@@ -394,10 +397,12 @@ sealed partial class Controller {
     /// says what is in HDR), then put the dimming back on the same device paths only, and bring the monitors up to date with that
     /// enumeration before warmth looks at them (the list from the last tick can be a display behind).
     async Task ReapplyGamma() {
-        var found = await Task.Run(Native.ActiveDisplays);
-        var ext = found.Where(d => !d.Internal).ToList();
-        Gamma.Reapply(ext);
-        RefreshDisplays(found);
+        try {
+            var found = await Task.Run(Native.ActiveDisplays);
+            var ext = found.Where(d => !d.Internal).ToList();
+            Gamma.Reapply(ext);
+            RefreshDisplays(found);
+        } finally { displaysSettling = false; }
         foreach (var m in Mons) m.WarmFailedAt = null;   // a display change or wake: another go
         ApplyWarmth(seconds: 0);
     }
@@ -1055,7 +1060,9 @@ sealed partial class Controller {
 
             // No profile chosen any more (cleared in Settings or the file; a dark profile counts only with the switch on): put back what Daylit changed, nothing else.
             if (!m.RestoreFailed && ColorRule.ProfileCleared(spec?.ColorProfile, spec?.ColorProfileDark, by) && ColorProfiles.AnyChanges) {
-                var undone = await Task.Run(() => { try { return ColorProfiles.HasChanges(d) ? ColorProfiles.Restore(d) : null; } catch (Exception e) { return e.Message; } });
+                m.ColorWriting = true;
+                var undone = await Task.Run(() => { try { return ColorProfiles.HasChanges(d) ? ColorProfiles.Restore(d) : null; } catch (Exception e) { return e.Message; } finally { m.ColorWriting = false; } });
+                m.ColorChangedAt = DateTime.UtcNow;
                 if (undone == null) m.ColorChangedAt = DateTime.UtcNow;
                 if (undone != null) { m.RestoreFailed = true; Log.Write($"color: {m.Label} could not put its profile back: {undone}"); }
             }

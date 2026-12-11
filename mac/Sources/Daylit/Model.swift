@@ -401,9 +401,6 @@ import DaylitCore
     /// call, which sets how far the glide may move (0 after a display change or wake: the tables are written where it was).
     func applyWarmth(seconds: Double? = nil) {
         guard mons.contains(where: { $0.warmth > 0 || $0.warmDegree > 0 || !Gamma.isNeutral(Gamma.tint($0.id)) }) else { return }   // nothing warm: no work
-        // First look at what is in the tables: a colour profile that was just set, or another program, may have replaced them,
-        // and a step written over that would make the old table the one that comes back.
-        verifyPictures()
         let now = Date()
         let dt = seconds ?? min(10, max(0, now.timeIntervalSince(lastWarmAt ?? now)))
         lastWarmAt = now
@@ -513,8 +510,9 @@ import DaylitCore
         if probe != lastProbe { let first = lastProbe == nil; lastProbe = probe; if !first { redetect(); return } }
         applyContrast()   // one left pending while idle, also with no source or paused on battery
         applyColor()      // a switch of light / dark mode, from the system or from Daylit
-        // A colour profile Daylit just set resets the tables: look again at once, not at the next tick (30 s), warmth or not.
-        if colorChangedAt.values.contains(where: { Date().timeIntervalSince($0) < 60 }) { verifyPictures() }
+        // Another program (or a colour profile) may have replaced the tables of a dimmed or warmed display: looked at on every check
+        // (it only reads displays Daylit holds), also with no source, so a reset never leaves a dimmed screen at full light.
+        verifyPictures()
         applyWarmth()     // local to this Mac and follows the sun: runs with no source, paused on battery and with Automatic off too
         let battery = Power.onBattery
         if battery != onBattery {

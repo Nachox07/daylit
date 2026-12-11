@@ -182,6 +182,7 @@ enum DDC {
     private static var saved: [CGDirectDisplayID: Tables] = [:]
     private static var factors: [CGDirectDisplayID: Double] = [:]      // the dim factor in force on a display Daylit changed
     private static var tints: [CGDirectDisplayID: Tint] = [:]          // the warmth in force there
+    private static var sizeOff: [CGDirectDisplayID: Int] = [:]        // reads in a row that came back with another table size
     private static var stopped: Set<CGDirectDisplayID> = []            // another program keeps changing the tables: hands off until a display change or reload
     private static var foreignAt: [CGDirectDisplayID: Date] = [:]      // when the tables were last found changed by another program
     /// A display change or reload: Daylit may dim the displays it gave up on again.
@@ -277,7 +278,10 @@ enum DDC {
         var r = [CGGammaValue](repeating: 0, count: t.r.count), g = r, b = r
         var got: UInt32 = 0
         guard CGGetDisplayTransferByTable(id, UInt32(t.r.count), &r, &g, &b, &got) == .success, got > 0 else { return nil }
-        guard Int(got) == t.r.count else { return nil }   // a table of another size is not a verdict either: never adopted from a short read
+        // A table of another size is not a verdict at once (a short read can be a glitch): never adopted from one read. The same size
+        // twice in a row is a real change (a new profile), and counts as foreign so it is adopted rather than stalling for ever.
+        guard Int(got) == t.r.count else { sizeOff[id, default: 0] += 1; return sizeOff[id]! >= 2 ? false : nil }
+        sizeOff[id] = nil
         let m = Warmth.tableFactors(dim: factor, tint: tint(id))
         let (fr, fg, fb) = (Float(m.r), Float(m.g), Float(m.b))
         return zip(r, t.r).allSatisfy { abs($0 - $1 * fr) < 0.02 } && zip(g, t.g).allSatisfy { abs($0 - $1 * fg) < 0.02 }
