@@ -113,7 +113,7 @@ flowchart LR
 
 Every 30 seconds, every 2 minutes on battery (and at once after wake, a display change or opening the panel; with
 [push updates](docs/setup.md#push-updates-from-home-assistant), within about 2 seconds of a change in Home Assistant) each app works out
-a target per monitor from three levels you choose: *day*, *blind closed* and *night*, in this order:
+a target per monitor from three levels you choose: *day*, *blind closed* and *night*, in this order. Settings → Home Assistant → Updates shows whether push updates are connected (read-only); turning them off (`homeAssistant.push: false`, for a proxy that blocks WebSockets) is a config-file option that Settings leaves as you wrote it:
 
 1. **The blind** picks the daytime level, between *blind closed* and *day*.
 2. **The sun** blends it with *night*: night below −3° elevation, full daytime from 12°.
@@ -140,7 +140,7 @@ and when night starts, and shows each step with the numbers right now
 - **Sync monitors.** With two or more monitors, the link button at the top of the panel makes them all move together: each keeps
   how much brighter or darker it was when you switched it on ([details](docs/setup.md#sync-monitors)).
 - **A short panel.** It holds what you touch every day: a slider per monitor and *Automatic*.
-  The gear menu (on macOS, right-click or control-click the menu-bar icon for the same menu) holds each monitor's own actions (turn its picture off, switch its input), light/dark mode and its daylight switch, **Settings…**, shortcuts (including one that switches light and dark mode) and update checks. What is set once is in **Settings…**: source, location, levels per monitor, Home Assistant, pause on battery, open at login, iCloud and the config file. Levels you set by hand survive a restart.
+  The gear menu (on macOS, right-click or control-click the menu-bar icon for the same menu) holds each monitor's own actions (turn its picture off, switch its input), light/dark mode and its daylight switch, **Settings…**, shortcuts (including one that switches light and dark mode) and update checks. What is set once is in **Settings…**: source, location, levels per monitor, Home Assistant, pause on battery, open at login, iCloud and the config file. Levels you set by hand survive a restart. Opening the panel leaves Daylit's other windows, such as Settings, where they are.
 - **The built-in screen is left to the system**, whose light sensor does a better job than any
   schedule. On a Mac with the lid open, the panel still shows its slider for quick manual changes
   (on Windows, the quick-settings slider covers it).
@@ -163,7 +163,10 @@ and when night starts, and shows each step with the numbers right now
   of the desktop instead, so it goes to standby with USB on. Macs use a private call, Windows detaches the display; the last
   active screen is never turned off (a closed laptop lid leaves the Mac asleep and offline with no screen), so asking for it
   puts the screens to sleep instead, which keeps the computer awake, the same as *Sleep Screens* in the gear menu,
-  `⌃⌥⌘S` / `Ctrl+Alt+S` and `Daylit --display sleep` (a mouse move or key wakes them); the main screen can be (another screen becomes the main one first and gets it back
+  `⌃⌥⌘S` / `Ctrl+Alt+S` and `Daylit --display sleep` (a mouse move or key wakes them). The menu and the shortcut wait 5 seconds
+  first (`sleepScreens.delay`, 0 to 60, Settings → General) so you can switch off a Bluetooth keyboard or mouse; choosing it
+  again cancels. A wake within 2 seconds from a mouse move or touch puts them back to sleep once, and a keyboard or mouse that
+  disconnected within a minute of their going to sleep wakes them when it connects again (`sleepScreens.wakeOnDevices`); the main screen can be (another screen becomes the main one first and gets it back
   when the screen returns), and everything comes back when Daylit quits
   ([details](docs/setup.md#turning-a-monitors-picture-off-and-keeping-its-usb-on)).
 - **Dim below the monitor's lowest level**, optional: a per-monitor `dimBelow` (Settings → Brightness → More, or `"dimBelow": 60` in the

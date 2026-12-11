@@ -87,10 +87,6 @@ public struct SettingsEdit: Equatable {
     public var monitors: [Monitor]
     public var haURL, autoSwitch, sun, cover, lights: String
     public var light = ""                     // homeAssistant.light: the daylight sensor
-    /// The window shows the Instant updates switch. When false, `homeAssistant.push` in the file is kept as it is.
-    public var pushEditable = false
-    /// homeAssistant.push; nil removes the key (on is the default), true or false is written as is.
-    public var push: Bool? = nil
     /// The window shows the "Automatically check for updates" switch. When false, `checkUpdates` in the file is kept as it is.
     public var checkUpdatesEditable = false
     /// checkUpdates; nil or true removes the key (on is the default), false is written as false.
@@ -136,7 +132,6 @@ public enum ConfigPatch {
             let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
             ha[k] = t.isEmpty ? nil : t
         }
-        if e.pushEditable { ha["push"] = e.push }
         root["homeAssistant"] = ha.isEmpty ? nil : ha
         if e.checkUpdatesEditable { root["checkUpdates"] = e.checkUpdates == false ? false : nil }
 
@@ -287,6 +282,29 @@ extension ConfigPatch {
             root = o
         }
         root["checkUpdates"] = on ? nil : false
+        root = asTyped(root) as? [String: Any] ?? root
+        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        let c = try JSONDecoder().decode(Config.self, from: out)
+        if let err = c.validate() { throw ConfigEditError.invalid(err) }
+        return out
+    }
+
+    /// The file with only `sleepScreens` changed: the wait is written when it is not 5 s and `wakeOnDevices` when it is off (the
+    /// defaults leave no key behind, and an empty block goes). Other keys in the block and everything else are kept; comments
+    /// are not. Throws when the file is not a JSON object or the result would not load.
+    public static func setSleepScreens(delay: Int, wakeOnDevices: Bool, in original: Data?) throws -> Data {
+        var root: [String: Any] = [:]
+        if let d = original, !d.isEmpty {
+            guard let o = try JSONSerialization.jsonObject(with: ConfigText.relaxed(d)) as? [String: Any] else {
+                throw ConfigEditError.notAnObject
+            }
+            root = o
+        }
+        var block = root["sleepScreens"] as? [String: Any] ?? [:]
+        let wait = SleepScreensRule.delay(Double(delay))
+        block["delay"] = wait == SleepScreensRule.defaultDelay ? nil : wait
+        block["wakeOnDevices"] = wakeOnDevices ? nil : false
+        root["sleepScreens"] = block.isEmpty ? nil : block
         root = asTyped(root) as? [String: Any] ?? root
         let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         let c = try JSONDecoder().decode(Config.self, from: out)

@@ -133,6 +133,7 @@ in the same place. On macOS Daylit also notices the change within a few seconds.
 | `pauseOnBattery` | Starting value of *Pause on battery* in Settings → General (default `true`); the app remembers your choice. |
 | `ddcTool` | macOS only: path to `m1ddc` (Apple silicon only). Only Homebrew's `m1ddc` is run: `/opt/homebrew/bin/m1ddc` or `/usr/local/bin/m1ddc`, or the place one of those links points to under the Homebrew `Cellar`. Any other value (a bare `m1ddc` too: the app started at login has a shorter `PATH` than a terminal) is ignored, with a note in the panel, in `--check-config` and in the log. |
 | `builtIn` | macOS only: `false` hides the built-in screen's slider (shown while the lid is open; manual only, automatic mode never changes it). |
+| `sleepScreens` | `delay`: seconds *Sleep Screens* waits before sleeping the screens, 0 to 60 (default `5`); `wakeOnDevices`: `false` stops a keyboard or mouse that comes back from waking the screens (default `true`). Also Settings → General, [details](#sleeping-the-screens). |
 | `usbSwitch` | macOS only: the USB devices the gear menu, `⌃⌥⌘U` and `Daylit --usb` switch off and on together ([USB switch](#usb-switch-macos)). Windows ignores it. |
 | `tv` | macOS only: the TV mode screen size, refresh rate, dimming and grace time ([TV mode](#changing-the-screen-the-dimming-and-the-grace-time)). |
 
@@ -439,7 +440,34 @@ off the screen holding the focused window); and on macOS `Daylit --display list 
   key wakes the screens. Measured on a MacBook with the lid closed and one external monitor: the monitor went to standby, the Mac
   stayed awake for 90 s and a mouse move woke it. macOS runs `/usr/bin/pmset displaysleepnow` (documented; no public IOKit call asks
   for display sleep); Windows sends `WM_SYSCOMMAND` / `SC_MONITORPOWER` (2) to all top-level windows with a timeout. It
-  needs no running Daylit and changes nothing Daylit has to undo.
+  needs no running Daylit and changes nothing Daylit has to undo. `Daylit --display sleep` sleeps at once, with no wait and none of
+  the three behaviours below; they belong to the gear menu item, the shortcut and the last-screen turn-off.
+
+<a id="sleeping-the-screens"></a>
+
+- **Wait before sleeping** (`sleepScreens.delay`, default 5 s, 0 to 60; Settings → General). Choosing Sleep Screens starts the wait, so
+  the Bluetooth keyboard and mouse can be switched off first. During it the menu-bar icon (tray icon on Windows) is a moon and the
+  item reads *Cancel Sleep Screens*; choosing it again, or pressing the shortcut again, cancels. With 0 the screens sleep at once.
+- **Accidental wake guard.** A touch or nudge of the mouse right after the click woke the displays 1 s later (the power log,
+  `pmset -g log`, showed a user-activity event from the mouse 1 s after "Display is turned off"). When the screens wake within 2 s of
+  being put to sleep (measured at the wake itself) and no key press belongs to the wake, Daylit puts them back to sleep once. A key
+  press belongs to it when it came since the wake or up to 1 s before it, even if the mouse moved after it; the check is made again
+  right before the retry, so a key pressed in between cancels it. A key press is a real wake and is left alone. The decisions are
+  `SleepScreensRule.keyDuringWake` and `shouldSleepAgain`. macOS reads the age of the last key event
+  (`CGEventSourceSecondsSinceLastEventType`) when `screensDidWake` arrives; a touch on a Magic Mouse that does not move it leaves no
+  event, so it counts as "no key" and is put back to sleep too. Windows watches raw input (only whether a keyboard sent something,
+  never what) and the console display state (`GUID_CONSOLE_DISPLAY_STATE`); if Windows will not report the display state, neither
+  the guard nor the device wake is installed, and the log says so. Every retry and timer belongs to one sleep: one left over from an
+  earlier sleep does nothing. The calls that put the displays to sleep or wake them run off the UI thread.
+- **Wake when a keyboard or mouse comes back** (`sleepScreens.wakeOnDevices`, default on). While the screens sleep from Sleep
+  Screens, Daylit notes each keyboard or mouse that disconnects (macOS: `IOHIDManager` matching and removal callbacks for the keyboard
+  and mouse usages, never opened, so no Input Monitoring permission and no keystrokes; Windows: raw input device notifications). When
+  one of those connects again, it wakes the screens (macOS: `IOPMAssertionDeclareUserActivity` with `kIOPMUserActiveLocal`;
+  Windows: `SC_MONITORPOWER` -1 and a zero mouse move). Only a device that disconnects within 60 s of the screens going to sleep is
+  armed (`DeviceWake.armWindow`): that is you switching your devices off as you leave. A device that was connected the whole time, that
+  disconnected before the sleep, or that drops later (a Bluetooth blip at 02:00) wakes nothing, so a keyboard that reconnects on its
+  own at night leaves the screens asleep. Once the screens are awake, nothing
+  stays armed. Each step is logged with a `display sleep:` line.
 - **Turn Off on the last screen sleeps instead.** The last active screen is never taken out of the desktop: with the lid closed and no
   screen left the Mac sleeps within seconds and drops Ethernet. So when Turn Off (gear menu, `⌃⌥⌘O`, `--display off`, Layouts pane)
   is asked for a screen that is refused **only** because it is the last one showing a picture (a closed lid's built-in panel does not
@@ -679,8 +707,11 @@ An idle computer, or one paused on battery, leaves the appearance alone.
 
 ## Push updates from Home Assistant
 
-On by default when the source is Home Assistant. To turn it off, switch off Settings → Home Assistant →
-Instant updates (Save applies it at once), or set `push: false` in the config file:
+On by default when the source is Home Assistant. Settings → Home Assistant → Updates shows what it is doing
+right now, for example *Live updates: connected — the screens follow Home Assistant within about a second.*,
+*Live updates: reconnecting — checking every 30 seconds meanwhile.* or *Live updates need a token.* There is no
+switch. If your proxy does not pass WebSockets, set `push: false` in the config file (Settings keeps the key as
+you wrote it, and the line then says the updates are off in the config file and how often Daylit checks):
 
 ```json
 "homeAssistant": {

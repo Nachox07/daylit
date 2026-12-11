@@ -201,10 +201,10 @@ struct SettingsView: View {
     @State private var tvLoaded: [String: String] = [:]   // the file's text, so an untouched box keeps the file's value
     @State private var tvHiDPI = true
     @State private var tvHiDPILoaded: Bool? = nil
-    @State private var pushOn = false
-    @State private var pushLoaded: Bool? = nil
     @State private var usbConfig: UsbSwitchConfig? = nil   // the file's usbSwitch block; Settings → USB Switch saves it by itself
     @State private var checkUpdatesOn = true   // what the file said; General applies a change at once (Daylit.setCheckUpdates)
+    @State private var sleepDelay = SleepScreensRule.defaultDelay   // Sleep Screens, what the file said; General applies a change at once
+    @State private var sleepWake = true
     @State private var moreOpen: Set<String> = []   // monitors whose "More" is open (open from the start when one of its values is set)
     @State private var loadedSignature = ""         // the draft as load left it: a different one is an unsaved edit
     @StateObject private var virtualDraft = VirtualScreenDraft()
@@ -227,6 +227,7 @@ struct SettingsView: View {
     nonisolated(unsafe) static var fixedNow: Date?
     /// Snapshots: a made-up token state, so the keychain of the machine that renders them does not matter.
     nonisolated(unsafe) static var fixedTokenStored: Bool?
+    nonisolated(unsafe) static var fixedAddressApproved: Bool?   // snapshots: not this Mac's approvals
     static var now: Date { fixedNow ?? Date() }
     @ObservedObject var locator: Locator   // made by the caller: CI's older Swift rejects a main-actor @State default
 
@@ -285,8 +286,14 @@ struct SettingsView: View {
     /// Everything typed in the window, as one text: it differs from what load left when there is something to save.
     var draftSignature: String {
         let numbers = { (d: [String: String]) in d.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",") }
-        return [source, lat, lon, haURL, autoSwitch, sun, cover, lights, daylightSensor, String(themeRoom), String(pushOn),
+        return [source, lat, lon, haURL, autoSwitch, sun, cover, lights, daylightSensor, String(themeRoom),
                 numbers(tune), numbers(tvText), String(tvHiDPI), monitors.map(\.signature).joined(separator: ";")].joined(separator: "|")
+    }
+    /// The live-updates line for what is running now (PushRule.statusLine).
+    var pushStatus: String {
+        PushRule.statusLine(push: m.config.homeAssistant?.push, source: m.source, auto: m.auto, paused: m.paused, hasMonitors: !m.mons.isEmpty,
+                            tokenStored: tokenStored, addressApproved: Self.fixedAddressApproved ?? TokenGate.allows(m.config.homeAssistant), rejected: m.push.problem != nil, connected: m.push.healthy, onBattery: m.onBattery,
+                            pollSeconds: m.config.tuned.pollSeconds, batteryPollSeconds: m.config.tuned.batteryPollSeconds)
     }
     var dirty: Bool { !loadedSignature.isEmpty && draftSignature != loadedSignature }
 
@@ -479,9 +486,10 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
-                Toggle(isOn: $pushOn) { Row("Instant updates", "bolt") }
-                Text("Home Assistant tells Daylit when the blind, lights or a level changes, so the screen follows in about a second.")
-                    .font(.caption).foregroundStyle(.secondary)
+                // Read-only: homeAssistant.push is a config-file option and Settings never rewrites it. Refreshed while the window is open.
+                TimelineView(.periodic(from: .now, by: 2)) { _ in
+                    Text(pushStatus).font(.caption).foregroundStyle(.secondary)
+                }
             } header: { Text("Updates") }
             Section {
                 entity("Daylight sensor", "cloud.sun", $daylightSensor, "sensor.solar_power")
@@ -524,6 +532,17 @@ struct SettingsView: View {
                 }
             } header: { Text("Updates") } footer: {
                 Text("Once a day Daylit asks GitHub whether a newer version is out and shows it in the panel. Nothing about you or your setup is sent. Check Now works either way.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                Stepper(value: Binding(get: { sleepDelay }, set: { setSleepScreens(delay: $0, wake: sleepWake) }), in: 0...SleepScreensRule.maxDelay) {
+                    Row("Wait before sleeping: \(sleepDelay) s", "moon.zzz")
+                }
+                Toggle(isOn: Binding(get: { sleepWake }, set: { setSleepScreens(delay: sleepDelay, wake: $0) })) {
+                    Row("Wake when a keyboard or mouse comes back", "keyboard")
+                }
+            } header: { Text("Sleep Screens") } footer: {
+                Text("Sleep Screens waits this long, so you can switch off a Bluetooth keyboard or mouse first; choose it again, or press its shortcut again, to cancel. If the screens wake within 2 seconds from a mouse move or touch, Daylit puts them back to sleep once. A keyboard or mouse that disconnected while they slept wakes them when it connects again.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
@@ -616,6 +635,34 @@ struct SettingsView: View {
             opened = o; usbConfig = c; error = nil
             m.reload()
             return true
+        }
+    }
+
+    /// Applies the Sleep Screens settings now, writing only the `sleepScreens` block (the same care as setCheckUpdates).
+    func setSleepScreens(delay: Int, wake: Bool) {
+        let p = path
+        let now = ConfigLocation.open(at: p)
+        if let why = now.blockedReason { error = why + "; nothing was changed"; return }
+        if now != opened { error = "config.json changed while this window was open. Reload Config shows the new file."; return }
+        if now.data.map(ConfigText.hasComments) == true {
+            error = "config.json has comments, which this change would remove. Set \"sleepScreens\" with Open Config File instead, or remove the comments."
+            return
+        }
+        do {
+            let out = try ConfigPatch.setSleepScreens(delay: delay, wakeOnDevices: wake, in: now.data)
+            try FileManager.default.createDirectory(at: p.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try out.write(to: p, options: .atomic)
+            Log.write("settings: sleepScreens delay \(SleepScreensRule.delay(Double(delay))) s, wake on devices \(wake ? "on" : "off")")
+            sleepDelay = SleepScreensRule.delay(Double(delay)); sleepWake = wake
+            opened = ConfigLocation.open(at: p)
+            error = nil
+            m.reload()
+        } catch ConfigEditError.invalid(let why) {
+            error = why.replacingOccurrences(of: "config.json: ", with: "")
+        } catch ConfigEditError.notAnObject {
+            error = "config.json is not a JSON object; fix it with Open Config File."
+        } catch {
+            self.error = "config.json could not be read or saved: \(error.localizedDescription)"
         }
     }
 
@@ -852,9 +899,9 @@ struct SettingsView: View {
         if let l = c.location { lat = String(format: "%.2f", l.latitude); lon = String(format: "%.2f", l.longitude) } else { lat = ""; lon = "" }
         let h = c.homeAssistant
         haURL = h?.url ?? ""; haURLLoaded = haURL; tokenNameLoaded = h?.tokenName; autoSwitch = h?.autoSwitch ?? ""; sun = h?.sun ?? ""; cover = h?.cover ?? ""; lights = h?.lights ?? ""; daylightSensor = h?.light ?? ""
-        pushLoaded = h?.push; pushOn = PushRule.isOn(h?.push)
         checkUpdatesOn = c.checkUpdates ?? true
         usbConfig = c.usbSwitch
+        sleepDelay = c.sleepDelay; sleepWake = c.wakeOnDevices
         tune = (c.tuning?.setValues ?? [:]).mapValues(Self.fmt)
         themeRoom = c.tuning?.theme?.room ?? true
         let tvNumbers: [String: Double?] = ["width": c.tv?.width, "height": c.tv?.height, "refresh": c.tv?.refresh, "dim": c.tv?.dim, "grace": c.tv?.grace]
@@ -948,8 +995,6 @@ struct SettingsView: View {
                             monitors: mons,
                             haURL: haURL, autoSwitch: autoSwitch, sun: sun, cover: cover, lights: lights)
         e.light = daylightSensor
-        e.pushEditable = source == "homeAssistant"
-        e.push = PushRule.saved(on: pushOn, loaded: pushLoaded)
         e.tuning = values
         e.themeRoom = themeRoom
         e.tv = tv

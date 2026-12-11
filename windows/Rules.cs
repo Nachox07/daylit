@@ -932,3 +932,57 @@ static class Motion {
     /// The level shown `elapsed` seconds into a glide from `from` to `to`.
     public static double Shown(double from, double to, double elapsed) => from + (to - from) * Ease(elapsed / GlideSeconds);
 }
+
+/// Sleep Screens (tray menu, Ctrl+Alt+S): the wait before the screens sleep, the guard against a wake the user did not ask for,
+/// and waking the screens when a keyboard or mouse that went away comes back. `mac/Sources/DaylitCore/Rules.swift`
+/// (`SleepScreensRule`) is the twin; tests/parity/sleep-screens.json runs the same cases on both.
+static class SleepScreensRule {
+    public const int DefaultDelay = 5, MaxDelay = 60;
+    /// Screens that wake this soon after being put to sleep were woken by accident (a touch or nudge right after the click).
+    public const double GuardWindow = 2.0;
+    /// A key press this long before the wake still counts as what woke the screens (the wake notice can trail the key).
+    public const double KeyLookback = 1.0;
+
+    /// The wait in whole seconds from `sleepScreens.delay`: 5 when missing or not a number, else clamped to 0…60.
+    public static int Delay(double? configured) =>
+        configured is not { } d || !double.IsFinite(d) ? DefaultDelay : (int)Math.Round(Math.Min(MaxDelay, Math.Max(0, d)), MidpointRounding.AwayFromZero);
+
+    /// The line shown when turning off the last screen starts a wait for Sleep Screens (without a wait: DisplayOff.SleptInsteadText).
+    public static string SleepsInsteadText(int seconds) =>
+        $"That's the only screen left, so Daylit will put the screens to sleep in {seconds} s instead; choose Sleep Screens again to cancel.";
+
+    /// Whether a key press belongs to this wake: any key event since the wake, or within `KeyLookback` before it. `keyAgo` is how
+    /// long ago the newest key event was (null: none on record), `sinceWake` how long ago the screens woke. A mouse move after the
+    /// key does not hide it, and a key pressed after the guard decided to retry still counts when this is asked again.
+    public static bool KeyDuringWake(double? keyAgo, double sinceWake) =>
+        keyAgo is { } k && double.IsFinite(k) && k >= 0 && double.IsFinite(sinceWake) && k <= Math.Max(0, sinceWake) + KeyLookback;
+
+    /// Put the screens back to sleep: they woke within `GuardWindow` of going to sleep (`wokeAfter`, measured at the wake itself),
+    /// no key press belongs to the wake (a mouse move or touch, or nothing that can be told), and this has not been done once
+    /// already for this sleep. A key press is a real wake.
+    public static bool ShouldSleepAgain(double wokeAfter, bool keyPressed, bool alreadyRetried) =>
+        !alreadyRetried && !keyPressed && double.IsFinite(wokeAfter) && wokeAfter >= 0 && wokeAfter <= GuardWindow;
+}
+
+/// Which keyboard or mouse coming back wakes the screens: only one that went away while the screens were asleep from
+/// Sleep Screens, so a device that reconnects on its own at night does not. Identities are whatever the OS calls the device.
+sealed class DeviceWake {
+    public bool Enabled;
+    public bool Sleeping { get; private set; }
+    /// Only a device that goes away this soon after the screens went to sleep is armed: that is someone switching their devices
+    /// off as they leave. One that drops later (a Bluetooth blip at 02:00) is never armed.
+    public const double ArmWindow = 60.0;
+    readonly HashSet<string> armed = [];
+    public IReadOnlyCollection<string> Armed => armed;
+    public DeviceWake(bool enabled) { Enabled = enabled; }
+
+    /// The screens were put to sleep: nothing is armed yet.
+    public void SleepBegan() { Sleeping = true; armed.Clear(); }
+    /// The screens woke (by anything): nothing stays armed.
+    public void SleepEnded() { Sleeping = false; armed.Clear(); }
+    /// A keyboard or mouse went away `afterSleep` seconds after the screens went to sleep. Armed only while the screens sleep, the
+    /// setting is on and that was within `ArmWindow`.
+    public void Removed(string id, double afterSleep) { if (Enabled && Sleeping && double.IsFinite(afterSleep) && afterSleep >= 0 && afterSleep <= ArmWindow) armed.Add(id); }
+    /// A keyboard or mouse appeared. True when the screens should wake: it is one that went away during this sleep.
+    public bool Added(string id) => Enabled && Sleeping && armed.Remove(id);
+}

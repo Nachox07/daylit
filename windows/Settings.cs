@@ -31,8 +31,10 @@ sealed class SettingsWindow : Window {
     readonly Button locate = new() { Content = "Locate me" };
     readonly TextBox haUrl = new(), cover = new(), lights = new(), autoSwitch = new(), sun = new(), daylightSensor = new();
     readonly TextBlock lightStatus = Hint("");
-    readonly CheckBox pushBox = new() { Content = "Instant updates", Margin = new Thickness(0, 2, 0, 2) };
-    bool? pushLoaded;   // what the file said, so an explicit false stays false
+    readonly TextBox sleepDelayBox = new() { Width = 56, MaxLength = 3, VerticalContentAlignment = VerticalAlignment.Center };
+    readonly CheckBox sleepWakeBox = new() { Content = "Wake when a keyboard or mouse comes back", Margin = new Thickness(0, 6, 0, 2) };
+    int sleepDelayShown = SleepScreensRule.DefaultDelay;   // what the file said, and what the box shows after a refused entry
+    readonly TextBlock pushStatus = Hint("");   // read-only: homeAssistant.push is a config-file option and is never rewritten
     readonly CheckBox checkUpdatesBox = new() { Content = "Automatically check for updates", Margin = new Thickness(0, 2, 0, 2) };
     readonly Button test = new() { Content = "Test connection" };
     readonly TextBlock tokenState = Hint("");
@@ -151,6 +153,7 @@ sealed class SettingsWindow : Window {
     public static DateTimeOffset? FixedNow;
     /// Snapshots: a made-up token state, so the machine that renders them does not matter.
     public static bool? FixedTokenStored;
+    public static bool? FixedOnBattery;   // snapshots: not this PC's power source
 
     /// `path` is the config file to edit; snapshots pass a made-up one.
     public SettingsWindow(Controller app, string? path = null, string? pane = null) {
@@ -184,7 +187,7 @@ sealed class SettingsWindow : Window {
             Card("Room", Field("Blind", cover, "cover.office_blind"), Field("Lights", lights, "light.office"),
                  Field("Automatic switch", autoSwitch, "input_boolean.daylit_auto"), Field("Sun", sun, "sun.sun"),
                  Hint("All optional. Entity ids as shown in Home Assistant → Settings → Entities. Per-monitor helpers stay in the config file.")),
-            Card("Updates", pushBox, Hint("Home Assistant tells Daylit when the blind, lights or a level changes, so the screen follows in about a second.")),
+            Card("Updates", pushStatus),
             Card("Clouds", Field("Daylight sensor", daylightSensor, "sensor.solar_power"), lightStatus,
                  Hint("Optional. Solar panel power, or an outdoor light sensor: on a cloudy day the monitors stay dimmer. Daylit learns what a clear sky reads from the sensor's last 10 days in Home Assistant. Needs a location.")));
         // The sensor's state, live from the app while the window is open.
@@ -192,6 +195,13 @@ sealed class SettingsWindow : Window {
         ShowLightStatus();
         app.LightStatusChanged += ShowLightStatus;
         Closed += (_, _) => app.LightStatusChanged -= ShowLightStatus;
+        // The live-updates line follows the connection while the window is open.
+        void ShowPushStatus() => pushStatus.Text = app.PushStatusLine();
+        ShowPushStatus();
+        var pushTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        pushTimer.Tick += (_, _) => ShowPushStatus();
+        pushTimer.Start();
+        Closed += (_, _) => pushTimer.Stop();
         // The chart's "right now" follows each tick while the window is open.
         void ShowLive() => (dayCurve.Content as BrightnessChart)?.Update();
         app.LiveChanged += ShowLive;
@@ -214,12 +224,20 @@ sealed class SettingsWindow : Window {
             Card(null, new Expander { Header = "Exact values", Content = TuningRows(TuningField.Appearance) }));
         // General: everything here applies the moment it is changed (nothing waits for Save).
         checkUpdatesBox.Click += (_, _) => ApplyCheckUpdates(checkUpdatesBox.IsChecked == true);
+        sleepWakeBox.Click += (_, _) => ApplySleepScreens();
+        sleepDelayBox.LostFocus += (_, _) => ApplySleepScreens();
+        sleepDelayBox.KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Enter) ApplySleepScreens(); };
         var checkNow = new Button { Content = "Check now", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };
         checkNow.Click += (_, _) => app.CheckUpdatesNow();
         var reload = new Button { Content = "Reload config", Margin = new Thickness(8, 0, 0, 0) };
         reload.Click += (_, _) => { app.Reload(); Load(); UpdateFooter(); Say("Reloaded config.json.", false); };
         var generalPane = Pane(Card("About", AboutRow()),
             Card("Startup", login, pause),
+            Card("Sleep screens", new StackPanel { Orientation = Orientation.Horizontal, Children = {
+                    new TextBlock { Text = "Wait before sleeping", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) },
+                    sleepDelayBox, new TextBlock { Text = "seconds (0 to 60)", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) } } },
+                 sleepWakeBox,
+                 Hint("Sleep screens waits this long, so you can switch off a Bluetooth keyboard or mouse first; choose it again, or press its shortcut again, to cancel. If the screens wake within 2 seconds from a mouse move or touch, Daylit puts them back to sleep once. A keyboard or mouse that disconnected while they slept wakes them when it connects again.")),
             Card("Updates", checkUpdatesBox, checkNow,
                  Hint("Once a day Daylit asks GitHub whether a newer version is out and shows it in the panel. Nothing about you or your setup is sent. Check now works either way.")),
             Card("Config", new StackPanel { Orientation = Orientation.Horizontal, Children = { openFile, reload } }, Hint(Config.DisplayPath),
@@ -276,7 +294,7 @@ sealed class SettingsWindow : Window {
 
     /// Everything typed in the window, as one text: it differs from what Load left when there is something to save.
     string DraftSignature() => string.Join("|", new[] { SourceTag, lat.Text, lon.Text, haUrl.Text, cover.Text, lights.Text, autoSwitch.Text, sun.Text, daylightSensor.Text,
-        pushBox.IsChecked.ToString(), roomBox.IsChecked.ToString(), string.Join(",", tuneRows.OrderBy(r => r.Key).Select(r => r.Key + "=" + r.Value.box.Text)),
+        roomBox.IsChecked.ToString(), string.Join(",", tuneRows.OrderBy(r => r.Key).Select(r => r.Key + "=" + r.Value.box.Text)),
         string.Join(";", rows.Select(r => string.Join("/", r.label.Text, r.day.Value, r.blind.Value, r.night.Value, r.contrast?.Text, r.nightLights.Text, r.dim?.Text, r.soft?.IsChecked))),
         // the color pickers too: Save writes them, so a change there is an unsaved edit
         string.Join(";", colors.OrderBy(c => c.Key).Select(c => string.Join("/", Pick(c.Value.Profile), Pick(c.Value.ProfileDark), Pick(c.Value.Preset), Pick(c.Value.PresetDark), c.Value.ByAppearance.IsChecked))) });
@@ -328,6 +346,40 @@ sealed class SettingsWindow : Window {
             checkUpdatesBox.IsChecked = !on;
             Say(e is InvalidDataException ? e.Message : "config.json could not be read or saved: " + e.Message, true);
         }
+    }
+
+    /// Applies the Sleep screens settings at once, writing only the `sleepScreens` block (the same care as ApplyCheckUpdates).
+    void ApplySleepScreens() {
+        int wait = int.TryParse(sleepDelayBox.Text.Trim(), out var typed) ? SleepScreensRule.Delay(typed) : sleepDelayShown;
+        bool wake = sleepWakeBox.IsChecked == true;
+        sleepDelayBox.Text = wait.ToString();
+        try {
+            string? now = File.Exists(path) ? File.ReadAllText(path) : null;
+            var (cur, _) = Config.Load(path);
+            if (wait == cur.SleepDelay && wake == cur.WakeOnDevices) return;   // nothing changed (also a focus change with no edit)
+            if (now != opened) { Revert(cur); Say("config.json changed while this window was open. Reload config shows the new file.", true); return; }
+            if (now != null && ConfigPatch.HasComments(now)) {
+                Revert(cur);
+                Say("config.json has comments, which this change would remove. Set \"sleepScreens\" with Open config file instead, or remove the comments.", true);
+                return;
+            }
+            var text = ConfigPatch.SetSleepScreens(wait, wake, now);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            string tmp = path + ".tmp";
+            File.WriteAllText(tmp, text);
+            File.Move(tmp, path, overwrite: true);
+            opened = text;
+            sleepDelayShown = wait;
+            Log.Write($"settings: sleepScreens delay {wait} s, wake on devices {(wake ? "on" : "off")}");
+            Say("", false);
+            app.Reload(askToken: false);
+            UpdateFooter();
+        } catch (Exception e) {
+            var (cur, _) = Config.Load(path);
+            Revert(cur);
+            Say(e is InvalidDataException ? e.Message : "config.json could not be read or saved: " + e.Message, true);
+        }
+        void Revert(Config c) { sleepDelayBox.Text = c.SleepDelay.ToString(); sleepWakeBox.IsChecked = c.WakeOnDevices; sleepDelayShown = c.SleepDelay; }
     }
 
     readonly ListBox nav = new() { BorderThickness = new Thickness(0), Background = Brushes.Transparent };
@@ -632,8 +684,8 @@ sealed class SettingsWindow : Window {
         var h = c.HomeAssistant;
         ShowTokenState(c.TokenName);
         haUrl.Text = h?.Url ?? ""; cover.Text = h?.Cover ?? ""; lights.Text = h?.Lights ?? ""; autoSwitch.Text = h?.AutoSwitch ?? ""; sun.Text = h?.Sun ?? ""; daylightSensor.Text = h?.Light ?? "";
-        pushLoaded = h?.Push; pushBox.IsChecked = PushRule.IsOn(h?.Push);
         checkUpdatesBox.IsChecked = c.CheckUpdates ?? true;
+        sleepDelayShown = c.SleepDelay; sleepDelayBox.Text = c.SleepDelay.ToString(); sleepWakeBox.IsChecked = c.WakeOnDevices;
         var set = TuningField.SetValues(c.Tuning);
         loadedTune = set;
         foreach (var (id, r) in tuneRows) r.box.Text = set.TryGetValue(id, out var v) ? Fmt(v) : "";
@@ -795,9 +847,7 @@ sealed class SettingsWindow : Window {
         }
         var edit = new SettingsEdit(SourceTag, Coords?.lat, Coords?.lon, mons,
             haUrl.Text, autoSwitch.Text, sun.Text, cover.Text, lights.Text, values, roomBox.IsChecked == true) {
-            Light = daylightSensor.Text, PushEditable = SourceTag == "homeAssistant",
-            Push = PushRule.Saved(pushBox.IsChecked == true, pushLoaded),
-            };
+            Light = daylightSensor.Text };
         try {
             string? now = File.Exists(path) ? File.ReadAllText(path) : null;
             if (now != opened) {

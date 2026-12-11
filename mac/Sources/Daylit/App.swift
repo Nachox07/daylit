@@ -88,7 +88,8 @@ import AppKit
     func show() {
         model.refresh()
         place()
-        NSApp.activate(ignoringOtherApps: true)
+        // No NSApp.activate: activating Daylit raises all its windows, so an open Settings window would jump in front of
+        // the app the user is in. The non-activating panel still takes keys (Esc, arrows) and closes when it loses key.
         panel.makeKeyAndOrderFront(nil)
         DispatchQueue.main.async { self.panel.invalidateShadow() }   // shadow from the drawn, rounded content
         item.button?.highlight(true)
