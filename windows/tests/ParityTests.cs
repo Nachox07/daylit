@@ -226,21 +226,17 @@ public class ParityTests {
     }
 
     static JsonNode? SleepScreensCases(string fn, JsonObject i) {
-        static string Name(SleepScreensRule.Input k) => k == SleepScreensRule.Input.Key ? "key" : k == SleepScreensRule.Input.Pointer ? "pointer" : "unknown";
         switch (fn) {
             case "delay": return SleepScreensRule.Delay(OptNum(i["configured"]));
-            case "lastInput": return Name(SleepScreensRule.LastInput(OptNum(i["mouseAgo"]), OptNum(i["keyAgo"])));
-            case "sleepAgain": {
-                var input = Str(i["input"]) == "key" ? SleepScreensRule.Input.Key : Str(i["input"]) == "pointer" ? SleepScreensRule.Input.Pointer : SleepScreensRule.Input.Unknown;
-                return SleepScreensRule.ShouldSleepAgain(Num(i["wokeAfter"]), input, Bool(i["retried"]));
-            }
+            case "keyDuringWake": return SleepScreensRule.KeyDuringWake(OptNum(i["keyAgo"]), Num(i["sinceWake"]));
+            case "sleepAgain": return SleepScreensRule.ShouldSleepAgain(Num(i["wokeAfter"]), Bool(i["keyPressed"]), Bool(i["retried"]));
             case "deviceWake": {
                 var w = new DeviceWake(Bool(i["enabled"])); var woke = new JsonArray();
                 foreach (var s in (i["steps"]?.AsArray() ?? new JsonArray()).OfType<JsonObject>()) {
                     switch (Str(s["op"])) {
                         case "sleep": w.SleepBegan(); break;
                         case "wake": w.SleepEnded(); break;
-                        case "removed": w.Removed(Str(s["id"])); break;
+                        case "removed": w.Removed(Str(s["id"]), OptNum(s["at"]) ?? 0); break;
                         case "added": woke.Add(w.Added(Str(s["id"]))); break;
                         default: throw new UnknownFunction(Str(s["op"]));
                     }

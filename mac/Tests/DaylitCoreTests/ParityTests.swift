@@ -399,18 +399,15 @@ final class ParityTests: XCTestCase {
     static func sleepScreens(_ fn: String, _ i: [String: Any]) throws -> Any {
         switch fn {
         case "delay": return SleepScreensRule.delay(optNum(i["configured"]))
-        case "lastInput", "sleepAgain":
-            func name(_ k: SleepScreensRule.Input) -> String { k == .key ? "key" : k == .pointer ? "pointer" : "unknown" }
-            if fn == "lastInput" { return name(SleepScreensRule.lastInput(mouseAgo: optNum(i["mouseAgo"]), keyAgo: optNum(i["keyAgo"]))) }
-            let input: SleepScreensRule.Input = str(i["input"]) == "key" ? .key : str(i["input"]) == "pointer" ? .pointer : .unknown
-            return SleepScreensRule.shouldSleepAgain(wokeAfter: num(i["wokeAfter"]), input: input, alreadyRetried: bool(i["retried"]))
+        case "keyDuringWake": return SleepScreensRule.keyDuringWake(keyAgo: optNum(i["keyAgo"]), sinceWake: num(i["sinceWake"]))
+        case "sleepAgain": return SleepScreensRule.shouldSleepAgain(wokeAfter: num(i["wokeAfter"]), keyPressed: bool(i["keyPressed"]), alreadyRetried: bool(i["retried"]))
         case "deviceWake":
             var w = DeviceWake(enabled: bool(i["enabled"])), woke: [Bool] = []
             for case let s as [String: Any] in i["steps"] as? [Any] ?? [] {
                 switch str(s["op"]) {
                 case "sleep": w.sleepBegan()
                 case "wake": w.sleepEnded()
-                case "removed": w.removed(str(s["id"]))
+                case "removed": w.removed(str(s["id"]), afterSleep: optNum(s["at"]) ?? 0)
                 case "added": woke.append(w.added(str(s["id"])))
                 default: throw UnknownFunction(fn: str(s["op"]))
                 }

@@ -940,8 +940,8 @@ static class SleepScreensRule {
     public const int DefaultDelay = 5, MaxDelay = 60;
     /// Screens that wake this soon after being put to sleep were woken by accident (a touch or nudge right after the click).
     public const double GuardWindow = 2.0;
-    /// How recent the last key or mouse event must be to count as what woke the screens.
-    public const double InputWindow = 3.0;
+    /// A key press this long before the wake still counts as what woke the screens (the wake notice can trail the key).
+    public const double KeyLookback = 1.0;
 
     /// The wait in whole seconds from `sleepScreens.delay`: 5 when missing or not a number, else clamped to 0…60.
     public static int Delay(double? configured) =>
@@ -951,25 +951,17 @@ static class SleepScreensRule {
     public static string SleepsInsteadText(int seconds) =>
         $"That's the only screen left, so Daylit will put the screens to sleep in {seconds} s instead; choose Sleep Screens again to cancel.";
 
-    /// What the last input was when the screens woke.
-    public enum Input { Key, Pointer, Unknown }
+    /// Whether a key press belongs to this wake: any key event since the wake, or within `KeyLookback` before it. `keyAgo` is how
+    /// long ago the newest key event was (null: none on record), `sinceWake` how long ago the screens woke. A mouse move after the
+    /// key does not hide it, and a key pressed after the guard decided to retry still counts when this is asked again.
+    public static bool KeyDuringWake(double? keyAgo, double sinceWake) =>
+        keyAgo is { } k && double.IsFinite(k) && k >= 0 && double.IsFinite(sinceWake) && k <= Math.Max(0, sinceWake) + KeyLookback;
 
-    /// The input that woke the screens, from how long ago the last key press and the last mouse move, click or touch happened
-    /// (null: none seen). Only an event within `InputWindow` counts. A key wins a tie. Neither: unknown.
-    public static Input LastInput(double? mouseAgo, double? keyAgo) {
-        static double? Recent(double? v) => v is { } x && double.IsFinite(x) && x >= 0 && x <= InputWindow ? x : null;
-        return (Recent(mouseAgo), Recent(keyAgo)) switch {
-            ({ } m, { } k) => k <= m ? Input.Key : Input.Pointer,
-            (null, { }) => Input.Key,
-            ({ }, null) => Input.Pointer,
-            _ => Input.Unknown,
-        };
-    }
-
-    /// Put the screens back to sleep: they woke within `GuardWindow` of going to sleep, the input was not a key press (a mouse
-    /// move or touch, or not known), and this has not been done once already for this sleep. A key press is a real wake.
-    public static bool ShouldSleepAgain(double wokeAfter, Input input, bool alreadyRetried) =>
-        !alreadyRetried && double.IsFinite(wokeAfter) && wokeAfter >= 0 && wokeAfter <= GuardWindow && input != Input.Key;
+    /// Put the screens back to sleep: they woke within `GuardWindow` of going to sleep (`wokeAfter`, measured at the wake itself),
+    /// no key press belongs to the wake (a mouse move or touch, or nothing that can be told), and this has not been done once
+    /// already for this sleep. A key press is a real wake.
+    public static bool ShouldSleepAgain(double wokeAfter, bool keyPressed, bool alreadyRetried) =>
+        !alreadyRetried && !keyPressed && double.IsFinite(wokeAfter) && wokeAfter >= 0 && wokeAfter <= GuardWindow;
 }
 
 /// Which keyboard or mouse coming back wakes the screens: only one that went away while the screens were asleep from
@@ -977,6 +969,9 @@ static class SleepScreensRule {
 sealed class DeviceWake {
     public bool Enabled;
     public bool Sleeping { get; private set; }
+    /// Only a device that goes away this soon after the screens went to sleep is armed: that is someone switching their devices
+    /// off as they leave. One that drops later (a Bluetooth blip at 02:00) is never armed.
+    public const double ArmWindow = 60.0;
     readonly HashSet<string> armed = [];
     public IReadOnlyCollection<string> Armed => armed;
     public DeviceWake(bool enabled) { Enabled = enabled; }
@@ -985,8 +980,9 @@ sealed class DeviceWake {
     public void SleepBegan() { Sleeping = true; armed.Clear(); }
     /// The screens woke (by anything): nothing stays armed.
     public void SleepEnded() { Sleeping = false; armed.Clear(); }
-    /// A keyboard or mouse went away. Armed only while the screens sleep and the setting is on.
-    public void Removed(string id) { if (Enabled && Sleeping) armed.Add(id); }
+    /// A keyboard or mouse went away `afterSleep` seconds after the screens went to sleep. Armed only while the screens sleep, the
+    /// setting is on and that was within `ArmWindow`.
+    public void Removed(string id, double afterSleep) { if (Enabled && Sleeping && double.IsFinite(afterSleep) && afterSleep >= 0 && afterSleep <= ArmWindow) armed.Add(id); }
     /// A keyboard or mouse appeared. True when the screens should wake: it is one that went away during this sleep.
     public bool Added(string id) => Enabled && Sleeping && armed.Remove(id);
 }

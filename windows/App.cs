@@ -112,7 +112,7 @@ sealed partial class Controller {
         var menu = new WF.ContextMenuStrip();
         menu.Opening += (_, _) => FillTray(menu);
         menu.Items.Add("Open Daylit", null, (_, _) => ShowPanel());   // never empty: Opening then fills it in
-        sleep = new SleepScreensFlow(ui, () => Cfg, ShowSleepWaiting);
+        sleep = new SleepScreensFlow(ui, () => Cfg, ShowSleepWaiting, Notice);
         tray = new WF.NotifyIcon { Icon = Theme.SunIcon(), Text = "Daylit", Visible = true, ContextMenuStrip = menu };
         tray.MouseClick += (_, e) => { if (e.Button == WF.MouseButtons.Left) TogglePanel(); };
 
@@ -382,12 +382,12 @@ sealed partial class Controller {
             // The last screen that shows a picture is slept instead (DisplayOff.Action): its item says so.
             var act = DisplayOff.Action(m.Key, m.D.Internal, active, offKeys);
             if (act == TurnOffAction.TurnOff) items.Add(("Turn off (keep USB)", () => TurnOffPicture(m.Key, m.Label)));
-            else if (act == TurnOffAction.SleepScreens) { sleepShown = true; items.Add((SleepTitle, SleepScreens)); }
+            else if (act == TurnOffAction.SleepScreens) { sleepShown = true; items.Add(SleepItem()); }
             foreach (var c in m.Inputs) { var value = c.Value; items.Add(($"Switch to {c.Name}", () => SwitchInput(m, value))); }
             if (items.Count > 0) groups.Add(new MonitorMenu(labels[n], items));
         }
         var turnOn = off.Select(e => ($"Turn on {e.Name}", (Action)(() => TurnOnPicture(e.Key)))).ToList();
-        if (!sleepShown) turnOn.Add((SleepTitle, SleepScreens));   // once, at the top level, when no monitor's own item sleeps
+        if (!sleepShown) turnOn.Add(SleepItem());   // once, at the top level, when no monitor's own item sleeps
         return new MonitorMenus(groups, InputRule.MenuIsFlat(Mons.Count + off.Count), turnOn);   // a screen held off is still a screen
     }
 
@@ -470,8 +470,10 @@ sealed partial class Controller {
     /// Sleep Screens (SleepScreens.cs): waits sleepScreens.delay seconds, then puts every screen to sleep; choosing it during the
     /// wait cancels it. Windows wakes the screens on a mouse move or key.
     public void SleepScreens() { if (sleep?.Request() is { Kind: SleepKind.Failed } f) Notice(f.Why!); }
-    /// The menu item: Sleep screens, or Cancel Sleep screens during the wait.
-    string SleepTitle => sleep?.Waiting == true ? "Cancel Sleep screens" : "Sleep screens";
+    /// The menu item: Sleep screens, or Cancel Sleep screens during the wait. Each does only what its title says, also when the
+    /// menu stays open past the end of the wait.
+    (string, Action) SleepItem() => sleep?.Waiting == true ? ("Cancel Sleep screens", () => sleep.Cancel())
+        : ("Sleep screens", () => { if (sleep?.Request(cancelIfWaiting: false) is { Kind: SleepKind.Failed } f) Notice(f.Why!); });
     SleepScreensFlow? sleep;
     /// The tray's moon during the wait, the sun otherwise.
     void ShowSleepWaiting(bool on) {

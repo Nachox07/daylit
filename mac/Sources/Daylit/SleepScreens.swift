@@ -16,14 +16,16 @@ enum SleepRequest {
 }
 
 /// Sleep Screens: waits `sleepScreens.delay` seconds (so the keyboard and mouse can be switched off first), sleeps the displays,
-/// then watches for two things while they sleep. A wake within 2 s that was not a key press is put back to sleep once (a touch or
-/// nudge right after the click). A keyboard or mouse that disconnected during the sleep and connects again wakes them.
+/// then watches for two things while they sleep. A wake within 2 s that no key press belongs to is put back to sleep once (a touch
+/// or nudge right after the click). A keyboard or mouse that disconnected within a minute of the sleep and connects again wakes
+/// them. Every timer and retry carries the sleep's session number: one from an earlier sleep does nothing.
 @MainActor final class SleepScreens {
     static let shared = SleepScreens()
 
     /// True during the wait: the menu offers Cancel Sleep Screens and the menu-bar icon is a moon.
     private(set) var waiting = false
     private var timer: Timer?
+    private var session = 0                      // bumped when a sleep starts and when one ends
     private var asleep = false                   // put to sleep by this class and not seen awake since
     private var sleptAt = 0.0                    // system uptime
     private var retried = false
@@ -33,17 +35,15 @@ enum SleepRequest {
     private var observer: NSObjectProtocol?
     private var assertion = IOPMAssertionID(0)
 
-    /// The gear menu's title for the item.
-    var menuTitle: String { waiting ? "Cancel Sleep Screens" : "Sleep Screens" }
-
-    /// Choosing Sleep Screens (menu, shortcut, the last screen's Turn Off): starts the wait, or cancels it when one is running
-    /// (`cancelIfWaiting`). With a wait of 0 the displays sleep at once.
+    /// Choosing Sleep Screens from the shortcut: starts the wait, or cancels it when one is running. A menu item built during
+    /// the wait calls `cancelWait()` and one built before it calls this with `cancelIfWaiting: false`, so a stale item never
+    /// does the opposite of its title. With a wait of 0 the displays sleep at once.
     @discardableResult func request(cancelIfWaiting: Bool = true) -> SleepRequest {
         let config = Config.load().0
         let delay = config.sleepDelay
         if waiting {
             guard cancelIfWaiting else { return .waiting(delay) }
-            cancel(); return .cancelled
+            cancelWait(); return .cancelled
         }
         if delay == 0 { return sleepNow(config) }
         waiting = true
@@ -55,15 +55,18 @@ enum SleepRequest {
         return .waiting(delay)
     }
 
-    private func cancel() {
+    /// Only cancels: does nothing when no wait is running.
+    func cancelWait() {
+        guard waiting else { return }
         timer?.invalidate(); timer = nil
         waiting = false; showWaiting(false)
         Log.write("display sleep: cancelled before the screens slept")
     }
 
     private func waitOver() {
+        guard waiting else { return }
         timer = nil; waiting = false; showWaiting(false)
-        if let why = sleepNow(Config.load().0).error { NSSound.beep(); Log.write("display sleep: after the wait: \(why)") }
+        _ = sleepNow(Config.load().0)
     }
 
     private func showWaiting(_ on: Bool) {
@@ -72,50 +75,79 @@ enum SleepRequest {
         b.toolTip = on ? "Daylit: the screens go to sleep soon. Choose Sleep Screens again to cancel." : nil
     }
 
+    /// Starts a sleep: the displays are asked off the main thread (pmset can take seconds), and watching starts once they slept.
     private func sleepNow(_ config: Config) -> SleepRequest {
-        if let why = DisplaySleep.now() { return .failed(why) }
-        end()   // a sleep still being watched from before
+        end()
+        let id = session
+        Task.detached {
+            let why = DisplaySleep.now()
+            await MainActor.run { SleepScreens.shared.slept(id, config, why) }
+        }
+        return .slept
+    }
+
+    private func slept(_ id: Int, _ config: Config, _ why: String?) {
+        guard id == session else { return }   // ended or replaced while pmset ran
+        if let why { Log.write("display sleep: \(why)"); NSSound.beep(); ScreenOff.report(why); return }
         asleep = true; retried = false; wakingItself = false
         sleptAt = ProcessInfo.processInfo.systemUptime
         devices = DeviceWake(enabled: config.wakeOnDevices)
         devices.sleepBegan()
         observer = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { _ in
-            // A short pause: the input that woke the screens is counted a moment after the notification.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { MainActor.assumeIsolated { SleepScreens.shared.screensWoke() } }
+            MainActor.assumeIsolated { SleepScreens.shared.woke(id, at: ProcessInfo.processInfo.systemUptime) }
         }
         if config.wakeOnDevices {
-            let w = HIDWatcher(removed: { [weak self] id, name in
-                guard let self, self.asleep else { return }
-                self.devices.removed(id)
-                Log.write("display sleep: \(name) disconnected; the screens wake when it connects again")
-            }, added: { [weak self] id, name in
-                guard let self, self.asleep, self.devices.added(id) else { return }
+            let w = HIDWatcher(removed: { [weak self] key, name in
+                guard let self, self.asleep, id == self.session else { return }
+                let after = ProcessInfo.processInfo.systemUptime - self.sleptAt
+                self.devices.removed(key, afterSleep: after)
+                if self.devices.armed.contains(key) { Log.write("display sleep: \(name) disconnected \(Int(after)) s after sleeping; the screens wake when it connects again") }
+            }, added: { [weak self] key, name in
+                guard let self, self.asleep, id == self.session, self.devices.added(key) else { return }
                 self.wake("\(name) connected again")
             })
             w.start(); watcher = w
         }
-        Log.write("display sleep: screens asleep; guard on for \(Int(SleepScreensRule.guardWindow)) s\(config.wakeOnDevices ? ", waking when a keyboard or mouse that goes away comes back" : "")")
-        return .slept
+        Log.write("display sleep: screens asleep; guard on for \(Int(SleepScreensRule.guardWindow)) s\(config.wakeOnDevices ? ", waking when a keyboard or mouse switched off within \(Int(DeviceWake.armWindow)) s comes back" : "")")
     }
 
-    /// The screens came on. Within the guard window, from a mouse move or touch: back to sleep, once. Otherwise they stay on.
-    private func screensWoke() {
-        guard asleep else { return }
+    /// The screens came on at `wakeAt` (system uptime). The 2 s guard is measured to that moment; a short pause then lets the
+    /// input that woke them be counted.
+    private func woke(_ id: Int, at wakeAt: Double) {
+        guard asleep, id == session else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { MainActor.assumeIsolated { SleepScreens.shared.judge(id, wakeAt: wakeAt) } }
+    }
+
+    private func keyPressed(since wakeAt: Double) -> Bool {
+        SleepScreensRule.keyDuringWake(keyAgo: Self.ago(Self.keyEvents), sinceWake: ProcessInfo.processInfo.systemUptime - wakeAt)
+    }
+
+    /// Within the guard window and no key press: back to sleep, once. Otherwise they stay on.
+    private func judge(_ id: Int, wakeAt: Double) {
+        guard asleep, id == session else { return }
         if wakingItself { Log.write("display sleep: the screens woke"); end(); return }
-        let after = ProcessInfo.processInfo.systemUptime - sleptAt
-        let input = SleepScreensRule.lastInput(mouseAgo: Self.ago(Self.mouseEvents), keyAgo: Self.ago(Self.keyEvents))
-        let name = input == .key ? "a key press" : input == .pointer ? "a mouse move or click" : "no input it could see"
-        guard SleepScreensRule.shouldSleepAgain(wokeAfter: after, input: input, alreadyRetried: retried) else {
-            Log.write("display sleep: the screens woke \(String(format: "%.1f", after)) s after sleeping (\(name)); leaving them on")
+        let after = wakeAt - sleptAt
+        let key = keyPressed(since: wakeAt)
+        guard SleepScreensRule.shouldSleepAgain(wokeAfter: after, keyPressed: key, alreadyRetried: retried) else {
+            Log.write("display sleep: the screens woke \(String(format: "%.1f", after)) s after sleeping (\(key ? "a key press" : "not within the guard or already retried")); leaving them on")
             end(); return
         }
         retried = true
-        Log.write("display sleep: the screens woke \(String(format: "%.1f", after)) s after sleeping (\(name)); putting them back to sleep once")
+        Log.write("display sleep: the screens woke \(String(format: "%.1f", after)) s after sleeping with no key press; putting them back to sleep once")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             MainActor.assumeIsolated {
                 let me = SleepScreens.shared
-                if let why = DisplaySleep.now() { Log.write("display sleep: could not sleep them again: \(why)"); me.end() }
-                else { me.sleptAt = ProcessInfo.processInfo.systemUptime }
+                guard me.asleep, id == me.session else { return }
+                if me.keyPressed(since: wakeAt) { Log.write("display sleep: a key was pressed meanwhile; leaving the screens on"); me.end(); return }
+                Task.detached {
+                    let why = DisplaySleep.now()
+                    await MainActor.run {
+                        let me = SleepScreens.shared
+                        guard id == me.session else { return }
+                        if let why { Log.write("display sleep: could not sleep them again: \(why)"); me.end() }
+                        else { me.sleptAt = ProcessInfo.processInfo.systemUptime }
+                    }
+                }
             }
         }
     }
@@ -128,14 +160,15 @@ enum SleepRequest {
         if r != kIOReturnSuccess { wakingItself = false }
     }
 
+    /// Ends the watch of this sleep; anything still scheduled for it finds a newer session and does nothing.
     private func end() {
+        session += 1
         asleep = false; wakingItself = false
         devices.sleepEnded()
         watcher?.stop(); watcher = nil
         if let o = observer { NSWorkspace.shared.notificationCenter.removeObserver(o); observer = nil }
     }
 
-    private static let mouseEvents: [CGEventType] = [.mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .leftMouseDragged]
     private static let keyEvents: [CGEventType] = [.keyDown, .flagsChanged]
     /// Seconds since the newest event of these types, nil when none is on record.
     private static func ago(_ types: [CGEventType]) -> Double? {

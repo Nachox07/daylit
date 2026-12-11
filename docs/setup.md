@@ -450,17 +450,23 @@ off the screen holding the focused window); and on macOS `Daylit --display list 
   item reads *Cancel Sleep Screens*; choosing it again, or pressing the shortcut again, cancels. With 0 the screens sleep at once.
 - **Accidental wake guard.** A touch or nudge of the mouse right after the click woke the displays 1 s later (the power log,
   `pmset -g log`, showed a user-activity event from the mouse 1 s after "Display is turned off"). When the screens wake within 2 s of
-  being put to sleep and the last input was a mouse move, click or touch (or none that can be told), Daylit puts them back to sleep
-  once. A key press is a real wake and is left alone. The decision is `SleepScreensRule.shouldSleepAgain`. macOS reads the age of the
-  last key and mouse events (`CGEventSourceSecondsSinceLastEventType`) when `screensDidWake` arrives; a touch on a Magic Mouse that does
-  not move it leaves no event, so it counts as "not a key" and is put back to sleep too. Windows watches raw input (which kind of
-  device sent something, never what) and the console display state (`GUID_CONSOLE_DISPLAY_STATE`).
+  being put to sleep (measured at the wake itself) and no key press belongs to the wake, Daylit puts them back to sleep once. A key
+  press belongs to it when it came since the wake or up to 1 s before it, even if the mouse moved after it; the check is made again
+  right before the retry, so a key pressed in between cancels it. A key press is a real wake and is left alone. The decisions are
+  `SleepScreensRule.keyDuringWake` and `shouldSleepAgain`. macOS reads the age of the last key event
+  (`CGEventSourceSecondsSinceLastEventType`) when `screensDidWake` arrives; a touch on a Magic Mouse that does not move it leaves no
+  event, so it counts as "no key" and is put back to sleep too. Windows watches raw input (only whether a keyboard sent something,
+  never what) and the console display state (`GUID_CONSOLE_DISPLAY_STATE`); if Windows will not report the display state, neither
+  the guard nor the device wake is installed, and the log says so. Every retry and timer belongs to one sleep: one left over from an
+  earlier sleep does nothing. The calls that put the displays to sleep or wake them run off the UI thread.
 - **Wake when a keyboard or mouse comes back** (`sleepScreens.wakeOnDevices`, default on). While the screens sleep from Sleep
   Screens, Daylit notes each keyboard or mouse that disconnects (macOS: `IOHIDManager` matching and removal callbacks for the keyboard
   and mouse usages, never opened, so no Input Monitoring permission and no keystrokes; Windows: raw input device notifications). When
   one of those connects again, it wakes the screens (macOS: `IOPMAssertionDeclareUserActivity` with `kIOPMUserActiveLocal`;
-  Windows: `SC_MONITORPOWER` -1 and a zero mouse move). A device that was connected the whole time, or that disconnected before the
-  sleep, wakes nothing, so a keyboard that reconnects on its own at night leaves the screens asleep. Once the screens are awake, nothing
+  Windows: `SC_MONITORPOWER` -1 and a zero mouse move). Only a device that disconnects within 60 s of the screens going to sleep is
+  armed (`DeviceWake.armWindow`): that is you switching your devices off as you leave. A device that was connected the whole time, that
+  disconnected before the sleep, or that drops later (a Bluetooth blip at 02:00) wakes nothing, so a keyboard that reconnects on its
+  own at night leaves the screens asleep. Once the screens are awake, nothing
   stays armed. Each step is logged with a `display sleep:` line.
 - **Turn Off on the last screen sleeps instead.** The last active screen is never taken out of the desktop: with the lid closed and no
   screen left the Mac sleeps within seconds and drops Ethernet. So when Turn Off (gear menu, `⌃⌥⌘O`, `--display off`, Layouts pane)

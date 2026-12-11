@@ -1,5 +1,5 @@
 {
-  "about": "Sleep Screens (SleepScreensRule / DeviceWake in Rules.swift and Rules.cs): the wait before sleeping (`delay`, whole seconds 0-60, 5 when missing), what the last input was when the screens woke (`lastInput`: key, pointer or unknown; ages in seconds, null = none seen, only the last 3 s count), whether to put the screens back to sleep (`sleepAgain`: woke within 2 s, not by a key press, only once per sleep) and which returning keyboard or mouse wakes them (`deviceWake`: only one that went away during this sleep, with the setting on).",
+  "about": "Sleep Screens (SleepScreensRule / DeviceWake in Rules.swift and Rules.cs): the wait before sleeping (`delay`, whole seconds 0-60, 5 when missing), whether a key press belongs to a wake (`keyDuringWake`: any key event since the wake or up to 1 s before it; ages in seconds, null = none seen), whether to put the screens back to sleep (`sleepAgain`: woke within 2 s of sleeping, no key press, only once per sleep) and which returning keyboard or mouse wakes them (`deviceWake`: only one that went away within 60 s of the sleep, with the setting on; `at` is the seconds after the sleep, default 0).",
   "cases": [
     {"name": "a missing delay is 5 seconds", "fn": "delay", "in": {"configured": null}, "out": 5},
     {"name": "a delay of 0 sleeps at once", "fn": "delay", "in": {"configured": 0}, "out": 0},
@@ -9,24 +9,6 @@
     {"name": "a negative delay becomes 0", "fn": "delay", "in": {"configured": -3}, "out": 0},
     {"name": "a fraction rounds to whole seconds", "fn": "delay", "in": {"configured": 2.5}, "out": 3},
     {"name": "a delay that is not a number is the default", "fn": "delay", "in": {"configured": "NaN"}, "out": 5},
-
-    {"name": "a recent mouse move is a pointer", "fn": "lastInput", "in": {"mouseAgo": 0.2, "keyAgo": null}, "out": "pointer"},
-    {"name": "a recent key press is a key", "fn": "lastInput", "in": {"mouseAgo": null, "keyAgo": 0.4}, "out": "key"},
-    {"name": "the newer of key and mouse wins: key", "fn": "lastInput", "in": {"mouseAgo": 1.5, "keyAgo": 0.3}, "out": "key"},
-    {"name": "the newer of key and mouse wins: mouse", "fn": "lastInput", "in": {"mouseAgo": 0.1, "keyAgo": 2}, "out": "pointer"},
-    {"name": "a key and a mouse at the same moment count as a key", "fn": "lastInput", "in": {"mouseAgo": 0.5, "keyAgo": 0.5}, "out": "key"},
-    {"name": "input older than 3 s is not what woke the screens", "fn": "lastInput", "in": {"mouseAgo": 3.5, "keyAgo": 9}, "out": "unknown"},
-    {"name": "an old key press does not hide a recent mouse move", "fn": "lastInput", "in": {"mouseAgo": 0.3, "keyAgo": 40}, "out": "pointer"},
-    {"name": "no input seen is unknown", "fn": "lastInput", "in": {"mouseAgo": null, "keyAgo": null}, "out": "unknown"},
-
-    {"name": "a mouse wake one second after the sleep goes back to sleep", "fn": "sleepAgain", "in": {"wokeAfter": 1, "input": "pointer", "retried": false}, "out": true},
-    {"name": "a wake with no known input within 2 s goes back to sleep", "fn": "sleepAgain", "in": {"wokeAfter": 0.5, "input": "unknown", "retried": false}, "out": true},
-    {"name": "exactly 2 s still counts as accidental", "fn": "sleepAgain", "in": {"wokeAfter": 2, "input": "pointer", "retried": false}, "out": true},
-    {"name": "a key press is a real wake", "fn": "sleepAgain", "in": {"wokeAfter": 1, "input": "key", "retried": false}, "out": false},
-    {"name": "a wake after 2 s is real", "fn": "sleepAgain", "in": {"wokeAfter": 2.1, "input": "pointer", "retried": false}, "out": false},
-    {"name": "it goes back to sleep only once", "fn": "sleepAgain", "in": {"wokeAfter": 1, "input": "pointer", "retried": true}, "out": false},
-    {"name": "a negative time is not a wake to undo", "fn": "sleepAgain", "in": {"wokeAfter": -1, "input": "pointer", "retried": false}, "out": false},
-
     {"name": "a keyboard that went away and came back wakes the screens", "fn": "deviceWake", "in": {"enabled": true, "steps": [{"op": "sleep"}, {"op": "removed", "id": "kb"}, {"op": "added", "id": "kb"}]}, "out": [true]},
     {"name": "a device that was never away does not wake them", "fn": "deviceWake", "in": {"enabled": true, "steps": [{"op": "sleep"}, {"op": "added", "id": "kb"}]}, "out": [false]},
     {"name": "a different device coming in does not wake them", "fn": "deviceWake", "in": {"enabled": true, "steps": [{"op": "sleep"}, {"op": "removed", "id": "kb"}, {"op": "added", "id": "mouse"}]}, "out": [false]},
@@ -34,6 +16,25 @@
     {"name": "the setting off wakes nothing", "fn": "deviceWake", "in": {"enabled": false, "steps": [{"op": "sleep"}, {"op": "removed", "id": "kb"}, {"op": "added", "id": "kb"}]}, "out": [false]},
     {"name": "a wake clears what was armed", "fn": "deviceWake", "in": {"enabled": true, "steps": [{"op": "sleep"}, {"op": "removed", "id": "kb"}, {"op": "wake"}, {"op": "sleep"}, {"op": "added", "id": "kb"}]}, "out": [false]},
     {"name": "each device wakes them once", "fn": "deviceWake", "in": {"enabled": true, "steps": [{"op": "sleep"}, {"op": "removed", "id": "kb"}, {"op": "removed", "id": "mouse"}, {"op": "added", "id": "mouse"}, {"op": "added", "id": "mouse"}, {"op": "added", "id": "kb"}]}, "out": [true, false, true]},
-    {"name": "nothing wakes them once they are awake", "fn": "deviceWake", "in": {"enabled": true, "steps": [{"op": "sleep"}, {"op": "removed", "id": "kb"}, {"op": "wake"}, {"op": "added", "id": "kb"}]}, "out": [false]}
+    {"name": "nothing wakes them once they are awake", "fn": "deviceWake", "in": {"enabled": true, "steps": [{"op": "sleep"}, {"op": "removed", "id": "kb"}, {"op": "wake"}, {"op": "added", "id": "kb"}]}, "out": [false]},
+    {"name": "a key press since the wake counts", "fn": "keyDuringWake", "in": {"keyAgo": 0.1, "sinceWake": 0.3}, "out": true},
+    {"name": "a key press just before the wake counts", "fn": "keyDuringWake", "in": {"keyAgo": 1.2, "sinceWake": 0.3}, "out": true},
+    {"name": "a key press more than a second before the wake does not", "fn": "keyDuringWake", "in": {"keyAgo": 1.5, "sinceWake": 0.3}, "out": false},
+    {"name": "a key press exactly a second before the wake counts", "fn": "keyDuringWake", "in": {"keyAgo": 1.3, "sinceWake": 0.3}, "out": true},
+    {"name": "a key press after the wake and before the retry still counts", "fn": "keyDuringWake", "in": {"keyAgo": 0.45, "sinceWake": 0.45}, "out": true},
+    {"name": "no key on record is no key press", "fn": "keyDuringWake", "in": {"keyAgo": null, "sinceWake": 0.3}, "out": false},
+    {"name": "an old key press is not this wake", "fn": "keyDuringWake", "in": {"keyAgo": 60, "sinceWake": 0.3}, "out": false},
+    {"name": "a negative age is ignored", "fn": "keyDuringWake", "in": {"keyAgo": -1, "sinceWake": 0.3}, "out": false},
+    {"name": "a wake one second after the sleep without a key goes back to sleep", "fn": "sleepAgain", "in": {"wokeAfter": 1, "keyPressed": false, "retried": false}, "out": true},
+    {"name": "a wake at 1.9 s is still accidental", "fn": "sleepAgain", "in": {"wokeAfter": 1.9, "keyPressed": false, "retried": false}, "out": true},
+    {"name": "exactly 2 s still counts as accidental", "fn": "sleepAgain", "in": {"wokeAfter": 2, "keyPressed": false, "retried": false}, "out": true},
+    {"name": "a key press is a real wake", "fn": "sleepAgain", "in": {"wokeAfter": 1, "keyPressed": true, "retried": false}, "out": false},
+    {"name": "a wake after 2 s is real", "fn": "sleepAgain", "in": {"wokeAfter": 2.1, "keyPressed": false, "retried": false}, "out": false},
+    {"name": "it goes back to sleep only once", "fn": "sleepAgain", "in": {"wokeAfter": 1, "keyPressed": false, "retried": true}, "out": false},
+    {"name": "a negative time is not a wake to undo", "fn": "sleepAgain", "in": {"wokeAfter": -1, "keyPressed": false, "retried": false}, "out": false},
+    {"name": "a device that goes away within 60 s of the sleep is armed", "fn": "deviceWake", "in": {"enabled": true, "steps": [{"op": "sleep"}, {"op": "removed", "id": "kb", "at": 59}, {"op": "added", "id": "kb"}]}, "out": [true]},
+    {"name": "exactly 60 s still counts", "fn": "deviceWake", "in": {"enabled": true, "steps": [{"op": "sleep"}, {"op": "removed", "id": "kb", "at": 60}, {"op": "added", "id": "kb"}]}, "out": [true]},
+    {"name": "a device that drops later, such as a night-time blip, is never armed", "fn": "deviceWake", "in": {"enabled": true, "steps": [{"op": "sleep"}, {"op": "removed", "id": "kb", "at": 7200}, {"op": "added", "id": "kb"}]}, "out": [false]},
+    {"name": "just past 60 s is too late", "fn": "deviceWake", "in": {"enabled": true, "steps": [{"op": "sleep"}, {"op": "removed", "id": "kb", "at": 60.5}, {"op": "added", "id": "kb"}]}, "out": [false]}
   ]
 }

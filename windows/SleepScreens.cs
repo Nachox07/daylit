@@ -12,67 +12,99 @@ enum SleepKind { Slept, Waiting, Cancelled, Failed }
 readonly record struct SleepResult(SleepKind Kind, int Seconds = 0, string? Why = null);
 
 /// Sleep Screens: waits `sleepScreens.delay` seconds (so the keyboard and mouse can be switched off first), sleeps the displays,
-/// then watches for two things while they sleep. A wake within 2 s that was not a key press is put back to sleep once (a touch or
-/// nudge right after the click). A keyboard or mouse that disconnected during the sleep and connects again wakes them.
+/// then watches for two things while they sleep. A wake within 2 s that no key press belongs to is put back to sleep once (a touch
+/// or nudge right after the click). A keyboard or mouse that disconnected within a minute of the sleep and connects again wakes
+/// them. Every timer and retry carries the sleep's session number: one from an earlier sleep does nothing. The power calls
+/// (they can block for seconds) run off the UI thread.
 sealed class SleepScreensFlow {
     readonly Dispatcher ui;
     readonly Func<Config> config;
     readonly Action<bool> showWaiting;
+    readonly Action<string> say;
     DispatcherTimer? timer;
     SleepWatch? watch;
     DeviceWake devices = new(false);
     readonly Stopwatch clock = Stopwatch.StartNew();
-    double sleptAt, lastMouse = double.NegativeInfinity, lastKey = double.NegativeInfinity;
+    double sleptAt, lastKey = double.NegativeInfinity;
+    int session;   // bumped when a sleep starts and when one ends
     bool asleep, retried, wakingItself, sawOff;
 
     /// True during the wait: the menu offers Cancel Sleep screens and the tray icon is a moon.
     public bool Waiting { get; private set; }
 
-    public SleepScreensFlow(Dispatcher ui, Func<Config> config, Action<bool> showWaiting) { this.ui = ui; this.config = config; this.showWaiting = showWaiting; }
+    public SleepScreensFlow(Dispatcher ui, Func<Config> config, Action<bool> showWaiting, Action<string> say) {
+        this.ui = ui; this.config = config; this.showWaiting = showWaiting; this.say = say;
+    }
 
-    /// Choosing Sleep Screens (menu, shortcut, the last screen's turn-off): starts the wait, or cancels it when one is running
-    /// (`cancelIfWaiting`). With a wait of 0 the displays sleep at once.
+    /// Choosing Sleep Screens from the shortcut: starts the wait, or cancels it when one is running. A menu item built during the
+    /// wait calls `Cancel()` and one built before it calls this with `cancelIfWaiting: false`, so a stale item never does the
+    /// opposite of its title. With a wait of 0 the displays sleep at once.
     public SleepResult Request(bool cancelIfWaiting = true) {
         var cfg = config();
         int delay = cfg.SleepDelay;
         if (Waiting) {
             if (!cancelIfWaiting) return new(SleepKind.Waiting, delay);
-            timer?.Stop(); timer = null; Waiting = false; showWaiting(false);
-            Log.Write("display sleep: cancelled before the screens slept");
+            Cancel();
             return new(SleepKind.Cancelled);
         }
         if (delay == 0) return SleepNow(cfg);
         Waiting = true; showWaiting(true);
         Log.Write($"display sleep: waiting {delay} s before sleeping the screens; choosing Sleep screens again cancels");
-        timer = new DispatcherTimer(DispatcherPriority.Normal, ui) { Interval = TimeSpan.FromSeconds(delay) };
-        timer.Tick += (_, _) => {
-            timer!.Stop(); timer = null; Waiting = false; showWaiting(false);
-            if (SleepNow(config()) is { Kind: SleepKind.Failed } f) Log.Write($"display sleep: after the wait: {f.Why}");
+        var t = timer = new DispatcherTimer(DispatcherPriority.Normal, ui) { Interval = TimeSpan.FromSeconds(delay) };
+        t.Tick += (_, _) => {
+            t.Stop();
+            if (timer != t || !Waiting) return;
+            timer = null; Waiting = false; showWaiting(false);
+            SleepNow(config());
         };
-        timer.Start();
+        t.Start();
         return new(SleepKind.Waiting, delay);
     }
 
+    /// Only cancels: does nothing when no wait is running.
+    public void Cancel() {
+        if (!Waiting) return;
+        timer?.Stop(); timer = null; Waiting = false; showWaiting(false);
+        Log.Write("display sleep: cancelled before the screens slept");
+    }
+
     SleepResult SleepNow(Config cfg) {
-        End();   // a sleep still being watched from before
-        devices = new DeviceWake(cfg.WakeOnDevices);
-        // Watching starts before the displays sleep: the keyboard or mouse may be switched off right after.
-        watch = new SleepWatch(OnDevice, OnInput, OnDisplayState);
-        if (Win.SleepDisplays() is { } why) { End(); return new(SleepKind.Failed, Why: why); }
-        asleep = true; retried = false; wakingItself = false; sawOff = false;
-        sleptAt = clock.Elapsed.TotalSeconds; lastMouse = lastKey = double.NegativeInfinity;
-        devices.SleepBegan();
-        Log.Write($"display sleep: screens asleep; guard on for {(int)SleepScreensRule.GuardWindow} s{(cfg.WakeOnDevices ? ", waking when a keyboard or mouse that goes away comes back" : "")}");
+        End();
+        int id = session;
+        // Watching starts before the displays sleep: the keyboard or mouse may be switched off right after. Without the display
+        // state it cannot tell a wake from a sleep, so it is not installed at all.
+        var w = new SleepWatch(OnDevice, OnKey, OnDisplayState);
+        if (w.PowerOk) watch = w;
+        else {
+            w.Dispose();
+            Log.Write("display sleep: Windows would not report the display state, so the wake guard and waking on a returning keyboard or mouse are off for this sleep");
+            if (cfg.WakeOnDevices) say("Waking the screens when a keyboard or mouse comes back is not available right now.");
+        }
+        Task.Run(Win.SleepDisplays).ContinueWith(t => ui.BeginInvoke(() => Slept(id, cfg, t.IsCompletedSuccessfully ? t.Result : "Daylit could not put the screens to sleep.")));
         return new(SleepKind.Slept);
     }
 
-    void OnInput(bool key) { double now = clock.Elapsed.TotalSeconds; if (key) lastKey = now; else lastMouse = now; }
+    void Slept(int id, Config cfg, string? why) {
+        if (id != session) return;   // ended or replaced while the call ran
+        if (why != null) { End(); say(why); return; }
+        if (watch == null) return;   // nothing to watch with
+        asleep = true; retried = false; wakingItself = false; sawOff = false;
+        sleptAt = clock.Elapsed.TotalSeconds; lastKey = double.NegativeInfinity;
+        devices = new DeviceWake(cfg.WakeOnDevices);
+        devices.SleepBegan();
+        Log.Write($"display sleep: screens asleep; guard on for {(int)SleepScreensRule.GuardWindow} s{(cfg.WakeOnDevices ? $", waking when a keyboard or mouse switched off within {(int)DeviceWake.ArmWindow} s comes back" : "")}");
+    }
+
+    void OnKey() => lastKey = clock.Elapsed.TotalSeconds;
 
     /// A keyboard or mouse connected or disconnected.
     void OnDevice(bool arrived, string id, string kind) {
         if (!asleep) return;
-        if (!arrived) { devices.Removed(id); if (devices.Armed.Contains(id)) Log.Write($"display sleep: a {kind} disconnected; the screens wake when it connects again"); }
-        else if (devices.Added(id)) Wake($"a {kind} connected again");
+        double after = clock.Elapsed.TotalSeconds - sleptAt;
+        if (!arrived) {
+            devices.Removed(id, after);
+            if (devices.Armed.Contains(id)) Log.Write($"display sleep: a {kind} disconnected {(int)after} s after sleeping; the screens wake when it connects again");
+        } else if (devices.Added(id)) Wake($"a {kind} connected again");
     }
 
     /// Windows says the display is off (state 0) or on (1, or 2 dimmed). The first message after the watch starts is the
@@ -81,31 +113,41 @@ sealed class SleepScreensFlow {
         if (!asleep) return;
         if (state == 0) { sawOff = true; return; }
         if (!sawOff) return;
-        // A short pause: the input that woke the screens may be counted a moment after the message.
+        int id = session; double wakeAt = clock.Elapsed.TotalSeconds;   // the 2 s guard is measured to this moment
+        // A short pause: the key that woke the screens may be counted a moment after the message.
         var t = new DispatcherTimer(DispatcherPriority.Normal, ui) { Interval = TimeSpan.FromMilliseconds(150) };
-        t.Tick += (_, _) => { t.Stop(); ScreensWoke(); };
+        t.Tick += (_, _) => { t.Stop(); Judge(id, wakeAt); };
         t.Start();
     }
 
-    /// The screens came on. Within the guard window, from a mouse move or touch: back to sleep, once. Otherwise they stay on.
-    void ScreensWoke() {
-        if (!asleep) return;
+    bool KeyPressed(double wakeAt) {
+        double now = clock.Elapsed.TotalSeconds;
+        return SleepScreensRule.KeyDuringWake(double.IsFinite(lastKey) ? now - lastKey : null, now - wakeAt);
+    }
+
+    /// Within the guard window and no key press: back to sleep, once. Otherwise they stay on.
+    void Judge(int id, double wakeAt) {
+        if (!asleep || id != session) return;
         if (wakingItself) { Log.Write("display sleep: the screens woke"); End(); return; }
-        double now = clock.Elapsed.TotalSeconds, after = now - sleptAt;
-        var input = SleepScreensRule.LastInput(double.IsFinite(lastMouse) ? now - lastMouse : null, double.IsFinite(lastKey) ? now - lastKey : null);
-        string name = input == SleepScreensRule.Input.Key ? "a key press" : input == SleepScreensRule.Input.Pointer ? "a mouse move or click" : "no input it could see";
-        if (!SleepScreensRule.ShouldSleepAgain(after, input, retried)) {
-            Log.Write($"display sleep: the screens woke {after:0.0} s after sleeping ({name}); leaving them on");
+        double after = wakeAt - sleptAt;
+        bool key = KeyPressed(wakeAt);
+        if (!SleepScreensRule.ShouldSleepAgain(after, key, retried)) {
+            Log.Write($"display sleep: the screens woke {after:0.0} s after sleeping ({(key ? "a key press" : "not within the guard or already retried")}); leaving them on");
             End(); return;
         }
         retried = true; sawOff = false;
-        Log.Write($"display sleep: the screens woke {after:0.0} s after sleeping ({name}); putting them back to sleep once");
+        Log.Write($"display sleep: the screens woke {after:0.0} s after sleeping with no key press; putting them back to sleep once");
         var t = new DispatcherTimer(DispatcherPriority.Normal, ui) { Interval = TimeSpan.FromMilliseconds(300) };
         t.Tick += (_, _) => {
             t.Stop();
-            if (!asleep) return;
-            if (Win.SleepDisplays() is { } why) { Log.Write($"display sleep: could not sleep them again: {why}"); End(); }
-            else sleptAt = clock.Elapsed.TotalSeconds;
+            if (!asleep || id != session) return;
+            if (KeyPressed(wakeAt)) { Log.Write("display sleep: a key was pressed meanwhile; leaving the screens on"); End(); return; }
+            Task.Run(Win.SleepDisplays).ContinueWith(r => ui.BeginInvoke(() => {
+                if (id != session) return;
+                var why = r.IsCompletedSuccessfully ? r.Result : "the call failed";
+                if (why != null) { Log.Write($"display sleep: could not sleep them again: {why}"); End(); }
+                else sleptAt = clock.Elapsed.TotalSeconds;
+            }));
         };
         t.Start();
     }
@@ -113,12 +155,17 @@ sealed class SleepScreensFlow {
     /// Wakes the displays the way a key press would: SC_MONITORPOWER -1, then a mouse move of zero.
     void Wake(string why) {
         wakingItself = true;
-        bool sent = Win.WakeDisplays();
-        Log.Write($"display sleep: {why}; waking the screens (SC_MONITORPOWER -1 and a zero mouse move{(sent ? "" : ", which Windows did not take")})");
-        if (!sent) wakingItself = false;
+        int id = session;
+        Task.Run(Win.WakeDisplays).ContinueWith(r => ui.BeginInvoke(() => {
+            bool sent = r.IsCompletedSuccessfully && r.Result;
+            Log.Write($"display sleep: {why}; waking the screens (SC_MONITORPOWER -1 and a zero mouse move{(sent ? "" : ", which Windows did not take")})");
+            if (!sent && id == session) wakingItself = false;
+        }));
     }
 
+    /// Ends the watch of this sleep; anything still scheduled for it finds a newer session and does nothing.
     void End() {
+        session++;
         asleep = false; wakingItself = false;
         devices.SleepEnded();
         watch?.Dispose(); watch = null;
@@ -139,13 +186,13 @@ sealed class SleepWatch : WF.NativeWindow, IDisposable {
     static Guid DisplayState = new("6FE69556-704A-47A0-8F24-C28D936FDA47");   // GUID_CONSOLE_DISPLAY_STATE
 
     readonly Action<bool, string, string> onDevice;
-    readonly Action<bool> onInput;
+    readonly Action onKey;
     readonly Action<int> onDisplay;
     readonly Dictionary<IntPtr, (string id, string kind)> known = [];
     IntPtr powerHandle;
 
-    public SleepWatch(Action<bool, string, string> onDevice, Action<bool> onInput, Action<int> onDisplay) {
-        this.onDevice = onDevice; this.onInput = onInput; this.onDisplay = onDisplay;
+    public SleepWatch(Action<bool, string, string> onDevice, Action onKey, Action<int> onDisplay) {
+        this.onDevice = onDevice; this.onKey = onKey; this.onDisplay = onDisplay;
         CreateHandle(new WF.CreateParams { Parent = new IntPtr(-3) });   // HWND_MESSAGE
         // Keyboards and mice (generic desktop usages 6 and 2), also while another app has the focus (RIDEV_INPUTSINK), and told
         // when one arrives or goes (RIDEV_DEVNOTIFY). Raw input only says which kind of device sent something, never what.
@@ -161,6 +208,9 @@ sealed class SleepWatch : WF.NativeWindow, IDisposable {
         }
         powerHandle = RegisterPowerSettingNotification(Handle, ref DisplayState, 0 /* DEVICE_NOTIFY_WINDOW_HANDLE */);
     }
+
+    /// Whether Windows will report the display state; without it the watch cannot tell a wake from a sleep.
+    public bool PowerOk => powerHandle != IntPtr.Zero;
 
     /// Remembers a keyboard or mouse by its device path. Other kinds of device are left out.
     (string id, string kind)? Learn(IntPtr device) {
@@ -192,13 +242,13 @@ sealed class SleepWatch : WF.NativeWindow, IDisposable {
                 if (who is { } d && d.Item1 != "") onDevice(arrived, d.Item1, d.Item2);
                 break;
             }
-            case 0x00FF: {   // WM_INPUT: only the kind of device matters
+            case 0x00FF: {   // WM_INPUT: only whether a keyboard sent something matters
                 uint size = 0, header = (uint)(8 + 2 * IntPtr.Size);
                 var buf = Marshal.AllocHGlobal((int)header);
                 try {
                     size = header;
                     if (GetRawInputData(m.LParam, 0x10000005 /* RID_HEADER */, buf, ref size, header) != uint.MaxValue)
-                        switch (Marshal.ReadInt32(buf, 0)) { case 0: onInput(false); break; case 1: onInput(true); break; }
+                        if (Marshal.ReadInt32(buf, 0) == 1 /* RIM_TYPEKEYBOARD */) onKey();
                 } finally { Marshal.FreeHGlobal(buf); }
                 break;
             }
