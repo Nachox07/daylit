@@ -498,9 +498,30 @@ off the screen holding the focused window); and on macOS `Daylit --display list 
 
 Switches the USB power of a few devices off and back on together, for example a microphone and a webcam that hang off a
 monitor's USB hub, without touching the rest of that hub (Ethernet on it stays up). It uses [`uhubctl`](https://github.com/mvp/uhubctl)
-(`brew install uhubctl`; Daylit looks in `/opt/homebrew/bin` and `/usr/local/bin`). Without it the menu item says so instead of
-doing nothing. It needs a hub that can switch each port's power on its own; `uhubctl` lists the ones it can. It ran without
+(`brew install uhubctl`; Daylit looks in `/opt/homebrew/bin` and `/usr/local/bin`). Without it the menu item and the shortcut are not offered
+(`--usb` says it is missing). It needs a hub that can switch each port's power on its own; `uhubctl` lists the ones it can. It ran without
 `sudo` on the Mac this was built on; another Mac may differ.
+
+### Setting it up from Settings
+
+Settings → **USB Switch** (in the *Screens* group) does the config for you. It lists the USB devices behind each hub whose ports
+`uhubctl` can switch, one group per hub, titled with the monitor's name when Daylit can match it (otherwise `Hub 1-1.3`), one
+checkbox per device with its product name and `vendor:product` under it. Tick the devices to switch, check the name (default: the
+ticked product names joined with ` & `, at most 40 characters; it is the menu text, shown under the field with the shortcut), and
+choose **Save USB Switch**. Ethernet adapters and hubs are in the list too, so you can see what stays on.
+
+- Saving writes only `usbSwitch.devices` and `name`; nothing else in the file changes, and a `hub` and `ports` you set by hand are
+  kept. With nothing ticked the button removes the `usbSwitch` block (or only `devices`, when `hub` and `ports` are there).
+  **Saving never switches a port.** Like every Settings write it refuses a file with comments.
+- A ticked device whose port also carries a device that is not ticked cannot be saved: its row says `Shares a port with <device>` and
+  Save stays off until you tick that device too or untick this one. It is the same check the switch makes before a write
+  (including the companion USB3 hub), so the pane never allows what the switch would refuse.
+- Devices are matched by vendor:product only, so two connected devices with the same ID cannot be told apart: ticking one ticks both,
+  and the pane says so. A configured device that is not plugged in stays listed under *Not connected now*.
+- Without `uhubctl` the pane shows `brew install uhubctl` with *Copy* and *Check Again*, and the gear-menu item and `⌃⌥⌘U` are not
+  offered, even when `usbSwitch` is configured.
+
+### By hand
 
 ```json
 { "usbSwitch": { "name": "Webcam & Mic", "devices": ["0fd9:0070", "046d:085c"] } }

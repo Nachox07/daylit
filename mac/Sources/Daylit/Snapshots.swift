@@ -96,6 +96,8 @@ import DaylitCore
             ("settings-screens", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), layoutScreens: ScreenLayouts(preview: layoutScreens, layouts: savedLayouts), windowChoices: [(1, "LG 27UP850"), (2, "Dell U2723QE")], locator: Locator(), initialPane: .screens))),
             ("settings-virtual", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .virtual))),
             ("settings-general", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .general))),
+            ("settings-usb", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), usbFixed: (usbInventory, true), height: 820, locator: Locator(), initialPane: .usb))),
+            ("settings-usb-missing", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), usbFixed: (usbInventory, false), locator: Locator(), initialPane: .usb))),
         ] + chartScenes()
     }
 
@@ -178,6 +180,19 @@ import DaylitCore
     }
 
     /// A made-up config for the settings window scene.
+    /// Made-up USB devices for the USB Switch pane: a monitor's hub with a webcam and a lamp sharing a port, a microphone, and an
+    /// Ethernet adapter on the hub's other half.
+    static let usbInventory = UsbInventory(
+        hubs: [UsbHub(location: "1-1.3", ports: [UsbPort(number: 2, powered: true, device: "1a40:0101", deviceIsHub: true),
+                                                 UsbPort(number: 3, powered: true, device: "0fd9:0070", deviceIsHub: false)]),
+               UsbHub(location: "1-2.3", ports: [UsbPort(number: 4, powered: true, device: "0b95:1790", deviceIsHub: false)])],
+        seen: [UsbSeen(id: "05e3:0610", location: "1-1.3", isHub: true, name: "Dell U2723QE Hub"),
+               UsbSeen(id: "1a40:0101", location: "1-1.3.2", isHub: true, name: "USB 2.0 Hub"),
+               UsbSeen(id: "046d:085c", location: "1-1.3.2.4", isHub: false, name: "Webcam"),
+               UsbSeen(id: "1111:2222", location: "1-1.3.2.3", isHub: false, name: "Desk Lamp"),
+               UsbSeen(id: "0fd9:0070", location: "1-1.3.3", isHub: false, name: "Microphone"),
+               UsbSeen(id: "0b95:1790", location: "1-2.3.4", isHub: false, name: "Ethernet Adapter")])
+
     static func settingsFile() -> URL {
         let u = FileManager.default.temporaryDirectory.appendingPathComponent("daylit-snapshot-settings.json")
         try? Data("""
@@ -186,6 +201,7 @@ import DaylitCore
           "monitors": [ { "match": "27UP850", "day": 75, "blindDown": 45, "night": 25 },
                         { "match": "U2723QE", "contrast": 60, "colorProfile": "sRGB IEC61966-2.1", "colorProfileDark": "Display P3", "colorByAppearance": true,
                           "homeAssistant": { "day": "input_number.dell_day" } } ],
+          "usbSwitch": { "name": "Webcam & Mic", "devices": ["046d:085c", "0fd9:0070"] },
           "tuning": { "brightness": { "sunDay": 15 }, "theme": { "lightSunAbove": 6 } } }
         """.utf8).write(to: u)
         return u

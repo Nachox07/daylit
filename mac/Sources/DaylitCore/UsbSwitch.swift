@@ -33,20 +33,31 @@ public struct UsbPort: Equatable, Sendable {
     public var device: String?
     /// The device is a hub (its description says `N ports`): a connector, not something to protect.
     public var deviceIsHub: Bool
+    public init(number: Int, powered: Bool, device: String?, deviceIsHub: Bool) { self.number = number; self.powered = powered; self.device = device; self.deviceIsHub = deviceIsHub }
 }
 
 /// A hub `uhubctl` can switch the ports of (it lists only those).
 public struct UsbHub: Equatable, Sendable {
     public var location: String
     public var ports: [UsbPort]
+    public init(location: String, ports: [UsbPort]) { self.location = location; self.ports = ports }
 }
 
-/// A device in IORegistry: its ID, where it sits (`1-1.3.2.4`) and whether it is a hub.
-public struct UsbSeen: Equatable {
+/// A device in IORegistry: its ID, where it sits (`1-1.3.2.4`), whether it is a hub and its product name (for the setup pane only).
+public struct UsbSeen: Equatable, Sendable {
     public var id: String
     public var location: String
     public var isHub: Bool
-    public init(id: String, location: String, isHub: Bool) { self.id = id; self.location = location; self.isHub = isHub }
+    public var name: String?
+    public init(id: String, location: String, isHub: Bool, name: String? = nil) { self.id = id; self.location = location; self.isHub = isHub; self.name = name }
+}
+
+/// Something on a switchable port that is not one of the configured devices.
+public struct UsbForeign: Equatable, Sendable {
+    public var hub: String
+    public var port: Int
+    public var id: String
+    var text: String { "port \(port) of hub \(hub) also carries \(id), which is not in usbSwitch.devices" }
 }
 
 /// Ports to switch on one hub.
@@ -219,7 +230,10 @@ public enum UsbSwitch {
             if let v = d["idVendor"] as? Int, let p = d["idProduct"] as? Int, let l = d["locationID"] as? Int,
                (0...0xFFFF).contains(v), (0...0xFFFF).contains(p), (0...Int(UInt32.max)).contains(l),
                let loc = location(ofLocationID: UInt32(l)) {
-                out.append(UsbSeen(id: String(format: "%04x:%04x", v, p), location: loc, isHub: (d["bDeviceClass"] as? Int) == 9))
+                let name = ((d["USB Product Name"] as? String) ?? (d["kUSBProductString"] as? String) ?? (d["IORegistryEntryName"] as? String))?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                out.append(UsbSeen(id: String(format: "%04x:%04x", v, p), location: loc, isHub: (d["bDeviceClass"] as? Int) == 9,
+                                   name: name?.isEmpty == false ? name : nil))
             }
             if let kids = d["IORegistryEntryChildren"] { walk(kids) }
         }
@@ -231,7 +245,7 @@ public enum UsbSwitch {
 
     /// The nearest hub that can switch ports above this location, and the port of it the location is behind: for
     /// `1-1.3.2.4` with hubs `1-1.3` and `1-1`, port 2 of `1-1.3`. Matching is by whole hops (`1-1` is not above `1-10.2`).
-    static func port(above location: String, in hubs: [UsbHub]) -> (hub: UsbHub, port: Int)? {
+    public static func port(above location: String, in hubs: [UsbHub]) -> (hub: UsbHub, port: Int)? {
         guard let hub = hubs.filter({ location.hasPrefix($0.location + ".") }).max(by: { $0.location.count < $1.location.count }) else { return nil }
         let hop = location.dropFirst(hub.location.count + 1).prefix { $0 != "." }
         guard let n = Int(hop) else { return nil }
@@ -241,14 +255,19 @@ public enum UsbSwitch {
     /// Something other than the configured devices on any of these hubs' listed ports: a device that would go down with them.
     /// Hubs are only connectors. Both the device uhubctl shows on a port and everything IORegistry lists below it count.
     static func foreignDevice(in affected: [UsbHub], devices: [String], seen: [UsbSeen]) -> String? {
+        foreignMatch(in: affected, devices: devices, seen: seen)?.text
+    }
+
+    /// The same check, as the port and the device found (the setup pane names the device it shares a port with).
+    static func foreignMatch(in affected: [UsbHub], devices: [String], seen: [UsbSeen]) -> UsbForeign? {
         for hub in affected {
             for port in hub.ports {
                 let below = "\(hub.location).\(port.number)"
                 if let s = seen.first(where: { ($0.location == below || $0.location.hasPrefix(below + ".")) && !$0.isHub && !devices.contains($0.id) }) {
-                    return "port \(port.number) of hub \(hub.location) also carries \(s.id), which is not in usbSwitch.devices"
+                    return UsbForeign(hub: hub.location, port: port.number, id: s.id)
                 }
                 if let d = port.device, !port.deviceIsHub, !devices.contains(d) {
-                    return "port \(port.number) of hub \(hub.location) also carries \(d), which is not in usbSwitch.devices"
+                    return UsbForeign(hub: hub.location, port: port.number, id: d)
                 }
             }
         }
@@ -270,6 +289,13 @@ public enum UsbSwitch {
         }
         if let why = foreignDevice(in: dryRun, devices: devices, seen: seen) { return "not switching: " + why }
         return nil
+    }
+
+    /// What `checkWrite` would refuse on for one port, as the device found, or nil when the port is fine (or `dryRun` does not list
+    /// it). The setup pane asks this per ticked device: one rule for the pane and for the write.
+    public static func sharer(_ t: UsbTarget, dryRun: [UsbHub], devices: [String], seen: [UsbSeen]) -> UsbForeign? {
+        guard dryRun.contains(where: { $0.location == t.hub }) else { return nil }
+        return foreignMatch(in: dryRun, devices: devices, seen: seen)
     }
 
     /// Which hub ports the devices are behind. Refuses rather than switch a port that also carries something else, which is

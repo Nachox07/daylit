@@ -45,6 +45,7 @@ indirect enum GearEntry {
         if !sleepShown { e.append(.button("Sleep Screens") { ScreenOff.report(DisplaySleep.now()) }) }
         // The USB switch (config usbSwitch): the title follows the ports' real state, read in the background when the menu is built.
         let usb = UsbSwitchController.shared
+        usb.recheckInstalled()   // uhubctl installed or removed since the last time
         if usb.enabled {
             usb.refresh()
             let turnOn = usb.state == .off || usb.state == .mixed
