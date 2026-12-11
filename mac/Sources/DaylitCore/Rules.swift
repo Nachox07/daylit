@@ -877,3 +877,67 @@ public enum Motion {
         from + (to - from) * ease(elapsed / glideSeconds)
     }
 }
+
+/// Sleep Screens (gear menu, `⌃⌥⌘S`): the wait before the screens sleep, the guard against a wake the user did not ask for,
+/// and waking the screens when a keyboard or mouse that went away comes back. `windows/Rules.cs` (`SleepScreensRule`) is the
+/// twin; tests/parity/sleep-screens.json runs the same cases on both.
+public enum SleepScreensRule {
+    public static let defaultDelay = 5
+    public static let maxDelay = 60
+    /// Screens that wake this soon after being put to sleep were woken by accident (a touch or nudge right after the click).
+    public static let guardWindow = 2.0
+    /// How recent the last key or mouse event must be to count as what woke the screens.
+    public static let inputWindow = 3.0
+
+    /// The wait in whole seconds from `sleepScreens.delay`: 5 when missing or not a number, else clamped to 0…60.
+    public static func delay(_ configured: Double?) -> Int {
+        guard let d = configured, d.isFinite else { return defaultDelay }
+        return Int(min(Double(maxDelay), max(0, d)).rounded(.toNearestOrAwayFromZero))
+    }
+
+    /// The line shown when turning off the last screen starts a wait for Sleep Screens (without a wait: DisplayOff.sleptInsteadText).
+    public static func sleepsInsteadText(after seconds: Int) -> String {
+        "That's the only screen left, so Daylit will put the screens to sleep in \(seconds) s instead; choose Sleep Screens again to cancel."
+    }
+
+    /// What the last input was when the screens woke.
+    public enum Input { case key, pointer, unknown }
+
+    /// The input that woke the screens, from how long ago the last key press and the last mouse move, click or touch happened
+    /// (nil: none seen). Only an event within `inputWindow` counts. A key wins a tie. Neither: unknown (a touch on a Magic
+    /// Mouse that does not move it leaves no event behind).
+    public static func lastInput(mouseAgo: Double?, keyAgo: Double?) -> Input {
+        func recent(_ v: Double?) -> Double? { v.flatMap { $0.isFinite && $0 >= 0 && $0 <= inputWindow ? $0 : nil } }
+        switch (recent(mouseAgo), recent(keyAgo)) {
+        case let (m?, k?): return k <= m ? .key : .pointer
+        case (nil, _?): return .key
+        case (_?, nil): return .pointer
+        case (nil, nil): return .unknown
+        }
+    }
+
+    /// Put the screens back to sleep: they woke within `guardWindow` of going to sleep, the input was not a key press (a mouse
+    /// move or touch, or not known), and this has not been done once already for this sleep. A key press is a real wake.
+    public static func shouldSleepAgain(wokeAfter: Double, input: Input, alreadyRetried: Bool) -> Bool {
+        guard !alreadyRetried, wokeAfter.isFinite, wokeAfter >= 0, wokeAfter <= guardWindow else { return false }
+        return input != .key
+    }
+}
+
+/// Which keyboard or mouse coming back wakes the screens: only one that went away while the screens were asleep from
+/// Sleep Screens, so a device that reconnects on its own at night does not. Identities are whatever the OS calls the device.
+public struct DeviceWake {
+    public var enabled: Bool
+    public private(set) var sleeping = false
+    public private(set) var armed: Set<String> = []
+    public init(enabled: Bool) { self.enabled = enabled }
+
+    /// The screens were put to sleep: nothing is armed yet.
+    public mutating func sleepBegan() { sleeping = true; armed = [] }
+    /// The screens woke (by anything): nothing stays armed.
+    public mutating func sleepEnded() { sleeping = false; armed = [] }
+    /// A keyboard or mouse went away. Armed only while the screens sleep and the setting is on.
+    public mutating func removed(_ id: String) { if enabled && sleeping { armed.insert(id) } }
+    /// A keyboard or mouse appeared. True when the screens should wake: it is one that went away during this sleep.
+    public mutating func added(_ id: String) -> Bool { enabled && sleeping && armed.remove(id) != nil }
+}

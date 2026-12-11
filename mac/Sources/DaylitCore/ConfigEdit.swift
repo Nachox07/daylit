@@ -293,4 +293,27 @@ extension ConfigPatch {
         if let err = c.validate() { throw ConfigEditError.invalid(err) }
         return out
     }
+
+    /// The file with only `sleepScreens` changed: the wait is written when it is not 5 s and `wakeOnDevices` when it is off (the
+    /// defaults leave no key behind, and an empty block goes). Other keys in the block and everything else are kept; comments
+    /// are not. Throws when the file is not a JSON object or the result would not load.
+    public static func setSleepScreens(delay: Int, wakeOnDevices: Bool, in original: Data?) throws -> Data {
+        var root: [String: Any] = [:]
+        if let d = original, !d.isEmpty {
+            guard let o = try JSONSerialization.jsonObject(with: ConfigText.relaxed(d)) as? [String: Any] else {
+                throw ConfigEditError.notAnObject
+            }
+            root = o
+        }
+        var block = root["sleepScreens"] as? [String: Any] ?? [:]
+        let wait = SleepScreensRule.delay(Double(delay))
+        block["delay"] = wait == SleepScreensRule.defaultDelay ? nil : wait
+        block["wakeOnDevices"] = wakeOnDevices ? nil : false
+        root["sleepScreens"] = block.isEmpty ? nil : block
+        root = asTyped(root) as? [String: Any] ?? root
+        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        let c = try JSONDecoder().decode(Config.self, from: out)
+        if let err = c.validate() { throw ConfigEditError.invalid(err) }
+        return out
+    }
 }

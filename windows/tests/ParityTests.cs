@@ -24,6 +24,7 @@ public class ParityTests {
         ["dim-below.json"] = DimBelowCases,
         ["soft-dim.json"] = SoftDimCases,
         ["motion.json"] = MotionCases,
+        ["sleep-screens.json"] = SleepScreensCases,
     };
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -224,6 +225,32 @@ public class ParityTests {
         }
     }
 
+    static JsonNode? SleepScreensCases(string fn, JsonObject i) {
+        static string Name(SleepScreensRule.Input k) => k == SleepScreensRule.Input.Key ? "key" : k == SleepScreensRule.Input.Pointer ? "pointer" : "unknown";
+        switch (fn) {
+            case "delay": return SleepScreensRule.Delay(OptNum(i["configured"]));
+            case "lastInput": return Name(SleepScreensRule.LastInput(OptNum(i["mouseAgo"]), OptNum(i["keyAgo"])));
+            case "sleepAgain": {
+                var input = Str(i["input"]) == "key" ? SleepScreensRule.Input.Key : Str(i["input"]) == "pointer" ? SleepScreensRule.Input.Pointer : SleepScreensRule.Input.Unknown;
+                return SleepScreensRule.ShouldSleepAgain(Num(i["wokeAfter"]), input, Bool(i["retried"]));
+            }
+            case "deviceWake": {
+                var w = new DeviceWake(Bool(i["enabled"])); var woke = new JsonArray();
+                foreach (var s in (i["steps"]?.AsArray() ?? new JsonArray()).OfType<JsonObject>()) {
+                    switch (Str(s["op"])) {
+                        case "sleep": w.SleepBegan(); break;
+                        case "wake": w.SleepEnded(); break;
+                        case "removed": w.Removed(Str(s["id"])); break;
+                        case "added": woke.Add(w.Added(Str(s["id"]))); break;
+                        default: throw new UnknownFunction(Str(s["op"]));
+                    }
+                }
+                return woke;
+            }
+            default: throw new UnknownFunction(fn);
+        }
+    }
+
     static JsonNode? DisplayOffCases(string fn, JsonObject i) {
         List<string> Strings(JsonNode? n) => (n?.AsArray() ?? new JsonArray()).Select(Str).ToList();
         DisplayOffEntry Entry(JsonObject o) => new(Str(o["key"]), Str(o["name"]), Str(o["restore"]));
@@ -289,6 +316,8 @@ public class ParityTests {
                 return Saved(() => ConfigPatch.SetLevels(levels, Str(i["display"]), Str(i["suggestedMatch"]), original));
             case "setCheckUpdates":
                 return Saved(() => ConfigPatch.SetCheckUpdates(Bool(i["on"]), original));
+            case "setSleepScreens":
+                return Saved(() => ConfigPatch.SetSleepScreens(Int(i["delay"]), Bool(i["wakeOnDevices"]), original));
             case "apply":
                 var e = i["edit"]!.AsObject();
                 var monitors = (e["monitors"]?.AsArray() ?? new JsonArray()).Select(x => x!.AsObject()).Select(m =>

@@ -40,6 +40,17 @@ static class Win {
         return null;
     }
 
+    [StructLayout(LayoutKind.Sequential)] struct MouseInput { public IntPtr Type; public int Dx, Dy; public uint Data, Flags, Time; public IntPtr Extra; }
+    [DllImport("user32")] static extern uint SendInput(uint n, MouseInput[] inputs, int size);
+
+    /// Wakes the displays the way a key press or mouse move would: SC_MONITORPOWER -1 (on) to every top-level window, then a
+    /// mouse move of zero (SendInput), which counts as user input and also ends the screen saver. False when Windows took neither.
+    public static bool WakeDisplays() {
+        var on = SendMessageTimeoutW(new IntPtr(0xFFFF), 0x0112, new IntPtr(0xF170), new IntPtr(-1), 0x2, 2000, out _) != IntPtr.Zero;
+        var moved = SendInput(1, [new MouseInput { Type = IntPtr.Zero /* INPUT_MOUSE */, Flags = 0x0001 /* MOUSEEVENTF_MOVE */ }], Marshal.SizeOf<MouseInput>()) == 1;
+        return on || moved;
+    }
+
     public static string? ForegroundScreen() => Ddc.DeviceOf(MonitorFromWindow(GetForegroundWindow(), 2 /* NEAREST */));
 
     /// Desktops report no system battery: the pause-on-battery switch is hidden there.
@@ -212,6 +223,26 @@ static class Theme {
                 double a = i * Math.PI / 4;
                 g.DrawLine(pen, 16 + (float)Math.Cos(a) * 10, 16 + (float)Math.Sin(a) * 10, 16 + (float)Math.Cos(a) * 14, 16 + (float)Math.Sin(a) * 14);
             }
+        }
+        var h = bmp.GetHicon();
+        var icon = (SD.Icon)SD.Icon.FromHandle(h).Clone();
+        DestroyIcon(h);
+        olderIcon?.Dispose();
+        olderIcon = lastIcon; lastIcon = icon;
+        return icon;
+    }
+
+    /// Tray icon while Sleep Screens waits: a crescent moon in the same colour.
+    public static SD.Icon SleepIcon() {
+        using var bmp = new SD.Bitmap(32, 32);
+        using (var g = SD.Graphics.FromImage(bmp)) {
+            g.SmoothingMode = SD2.SmoothingMode.AntiAlias;
+            var c = DarkTaskbar ? SD.Color.White : SD.Color.FromArgb(32, 32, 32);
+            using var br = new SD.SolidBrush(c);
+            g.FillEllipse(br, 5, 5, 22, 22);
+            g.CompositingMode = SD2.CompositingMode.SourceCopy;
+            using var cut = new SD.SolidBrush(SD.Color.Transparent);
+            g.FillEllipse(cut, 12, 1, 22, 22);   // the bite that leaves a crescent
         }
         var h = bmp.GetHicon();
         var icon = (SD.Icon)SD.Icon.FromHandle(h).Clone();

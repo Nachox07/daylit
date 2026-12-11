@@ -163,7 +163,10 @@ and when night starts, and shows each step with the numbers right now
   of the desktop instead, so it goes to standby with USB on. Macs use a private call, Windows detaches the display; the last
   active screen is never turned off (a closed laptop lid leaves the Mac asleep and offline with no screen), so asking for it
   puts the screens to sleep instead, which keeps the computer awake, the same as *Sleep Screens* in the gear menu,
-  `⌃⌥⌘S` / `Ctrl+Alt+S` and `Daylit --display sleep` (a mouse move or key wakes them); the main screen can be (another screen becomes the main one first and gets it back
+  `⌃⌥⌘S` / `Ctrl+Alt+S` and `Daylit --display sleep` (a mouse move or key wakes them). The menu and the shortcut wait 5 seconds
+  first (`sleepScreens.delay`, 0 to 60, Settings → General) so you can switch off a Bluetooth keyboard or mouse; choosing it
+  again cancels. A wake within 2 seconds from a mouse move or touch puts them back to sleep once, and a keyboard or mouse that
+  disconnected while they slept wakes them when it connects again (`sleepScreens.wakeOnDevices`); the main screen can be (another screen becomes the main one first and gets it back
   when the screen returns), and everything comes back when Daylit quits
   ([details](docs/setup.md#turning-a-monitors-picture-off-and-keeping-its-usb-on)).
 - **Dim below the monitor's lowest level**, optional: a per-monitor `dimBelow` (Settings → Brightness → More, or `"dimBelow": 60` in the

@@ -239,8 +239,10 @@ enum DisplaySleep {
     /// the screens to sleep. `error` is why nothing happened; `note` is the one line to show when it slept instead.
     func turnOffOrSleep(_ uuid: String) -> (error: String?, note: String?) {
         if sleepsInstead(uuid) {
-            if let why = DisplaySleep.now() { return (why, nil) }
-            Log.write("display off: the only screen left was not turned off; the screens were put to sleep instead")
+            let r = SleepScreens.shared.request(cancelIfWaiting: false)
+            if let why = r.error { return (why, nil) }
+            Log.write("display off: the only screen left was not turned off; the screens go to sleep instead")
+            if case .waiting(let n) = r { return (nil, SleepScreensRule.sleepsInsteadText(after: n)) }
             return (nil, DisplayOff.sleptInsteadText)
         }
         return (turnOff(uuid), nil)
@@ -332,7 +334,7 @@ enum DisplaySleep {
     }
 
     /// The sleep hotkey: every display goes to sleep.
-    func sleepHotkey() { if DisplaySleep.now() != nil { NSSound.beep() } }
+    func sleepHotkey() { if SleepScreens.shared.request().error != nil { NSSound.beep() } }
 
     /// Everything Daylit turned off comes back. At quit and when no screen is left. A screen that will not come back stays
     /// in the file for the next launch.
