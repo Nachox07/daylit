@@ -174,6 +174,10 @@ and when night starts, and shows each step with the numbers right now
   (Settings → Brightness shows the box only for such a monitor) lets the slider, the keys and automatic mode dim the
   picture itself: 100 is the full picture, 0 keeps 10 % of its light. It never turns the picture black, is off
   while the display is in HDR, and does nothing without the key ([details](docs/setup.md#software-brightness)).
+- **USB switch (macOS)**, optional (`usbSwitch` in the config): one gear-menu item (`Turn Off <name>` / `Turn On <name>`), `⌃⌥⌘U` and
+  `Daylit --usb status|off|on` switch the USB power of chosen devices (say a mic and a webcam on a monitor's hub) off and on
+  together through `uhubctl`, leaving the rest of the hub (Ethernet) up and refusing a port that also carries anything else. Daylit
+  leaves the ports as they are when it quits ([details](docs/setup.md#usb-switch-macos)). Windows ignores the key.
 - **TV mode (macOS)** for streaming the Mac to a 16:9 TV: `Daylit --tv on` adds a 16:9 virtual screen,
   makes it the main screen, mirrors and dims the monitors and pauses automatic brightness; `--tv off`
   (or the program that asked quitting, or 90 s with no streaming client) puts everything back ([details](docs/setup.md#tv-mode-for-streaming-macos)).

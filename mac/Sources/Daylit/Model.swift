@@ -124,7 +124,7 @@ import DaylitCore
         if ProcessInfo.processInfo.environment["DAYLIT_NO_KEYS"] != "1" { Keys.shared.start(self) }   // tests: no Accessibility prompt
         HotKeys.shared.start({ [weak self] up, fine in self?.hotkey(up: up, fine: fine) }, theme: { [weak self] in self?.toggleDark() },
                             input: { [weak self] in self?.inputHotkey() },
-                            fixed: { [weak self] id in if id == 9 { ScreenOff.shared.hotkey() } else if id == 10 { ScreenOff.shared.sleepHotkey() } else { self?.volumeHotkey(up: id == 7) } })
+                            fixed: { [weak self] id in if id == 9 { ScreenOff.shared.hotkey() } else if id == 10 { ScreenOff.shared.sleepHotkey() } else if id == 11 { UsbSwitchController.shared.request(on: nil) } else { self?.volumeHotkey(up: id == 7) } })
         // A cheap check every 5 s; the real work runs every 30 s (120 s on battery) or on an event.
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in Task { @MainActor in self.check() } }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
@@ -170,6 +170,7 @@ import DaylitCore
         // Outside Home Assistant mode the local Automatic setting decides again, not the switch HA last gave
         // (as on Windows); in it, the next tick takes HA's switch.
         if src != .homeAssistant { auto = UserDefaults.standard.object(forKey: "auto") as? Bool ?? true }
+        UsbSwitchController.shared.configure(c.usbSwitch)
         let ddcNote = DDC.configure(c.ddcTool)
         if let ddcNote { log(ddcNote) }
         configProblem = err ?? srcErr ?? ddcNote   // shown in the panel too: an ignored ddcTool is easy to miss in the file

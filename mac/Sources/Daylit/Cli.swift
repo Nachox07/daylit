@@ -15,6 +15,7 @@ import VirtualDisplay
           Daylit --tv on|off|status   TV mode for streaming: a 16:9 main screen, monitors mirrored and dimmed
           Daylit --screen add <width>x<height> [--hidpi] [--refresh <Hz>] [--force] | list | remove <number>   extra virtual screens (--force: even with no monitor plugged in)
           Daylit --display list | off <screen> | on <screen>   turn a screen's picture off with its USB kept on, and back (changes the real screens)
+          Daylit --usb status | off | on   switch the USB devices named in config.json → usbSwitch off and on together (needs uhubctl; changes the real devices)
           Daylit --render-snapshots <dir>               UI snapshots for the visual tests
           Daylit --compare-snapshots <baseline> <dir>   compare them; exit 1 on a change
           Daylit --render-chart-frames <dir> [dark]     frames of the brightness chart animation (docs)
@@ -23,10 +24,11 @@ import VirtualDisplay
 
     static func run(_ args: [String]) -> Int32? {
         // Launch Services may pass -psn_… or -NSDocumentRevisionsDebugMode; only our flags count.
-        guard let cmd = args.first?.lowercased(), ["--list-monitors", "--check-config", "--render-snapshots", "--compare-snapshots", "--render-chart-frames", "--version", "--tv", "--screen", "--display", "--help", "-h"].contains(cmd) else { return nil }
+        guard let cmd = args.first?.lowercased(), ["--list-monitors", "--check-config", "--render-snapshots", "--compare-snapshots", "--render-chart-frames", "--version", "--tv", "--screen", "--display", "--usb", "--help", "-h"].contains(cmd) else { return nil }
         if cmd == "--tv" { return TVClient.run(Array(args.dropFirst())) }   // talks to the running app; needs no app object
         if cmd == "--screen" { return ScreenClient.run(Array(args.dropFirst())) }   // like --tv: talks to the running app
         if cmd == "--display" { return DisplayOffClient.run(Array(args.dropFirst())) }   // like --tv: talks to the running app
+        if cmd == "--usb" { return UsbSwitchClient.run(Array(args.dropFirst())) }   // runs uhubctl itself; needs no running app
         if cmd == "--version" { print(UpdateCheck.versionLine(Daylit.appVersion)); return 0 }   // no app object needed
         _ = NSApplication.shared   // NSScreen needs the app object
         switch cmd {
@@ -111,12 +113,22 @@ import VirtualDisplay
             if hit == nil { notes.append("monitor \"\(m.match)\" is not connected right now (fine if it is used elsewhere)") }
             monitors.append(["match": m.match, "label": (m.label ?? NSNull()) as Any, "connected": (hit ?? NSNull()) as Any])
         }
+        var usb: Any = NSNull()
+        if let u = cfg.usbSwitch {
+            if let why = UsbSwitch.validate(u) { problems.append(why) }
+            else {
+                let path = UsbSwitchRun.uhubctl
+                if path == nil { notes.append("usbSwitch: " + UsbSwitchRun.missing) }
+                usb = ["name": UsbSwitch.displayName(u), "devices": UsbSwitch.deviceIDs(u), "hub": (u.hub ?? NSNull()) as Any,
+                       "ports": (UsbSwitch.explicitTarget(u)?.ports ?? []) as Any, "uhubctl": (path ?? NSNull()) as Any] as [String: Any]
+            }
+        }
         if !exists { notes.append("no config.json: Daylit runs with sliders and brightness keys only") }
         if (cfg.monitors ?? []).contains(where: { $0.control != "native" }) || cfg.monitors == nil, !DDC.available {
             notes.append(DDC.missingNote)
         }
         var result: [String: Any] = ["ok": problems.isEmpty, "path": Config.displayPath, "exists": exists,
-                                     "source": "\(src)", "problems": problems, "notes": notes, "monitors": monitors,
+                                     "source": "\(src)", "problems": problems, "notes": notes, "monitors": monitors, "usbSwitch": usb,
                                      // TV mode (macOS): the values in use, defaults included
                                      "tv": ["width": tv.mode.width, "height": tv.mode.height, "refresh": tv.mode.refresh, "hiDPI": tv.mode.hiDPI,
                                             "dim": tv.dim, "grace": tv.grace] as [String: Any],

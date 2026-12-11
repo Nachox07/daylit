@@ -133,6 +133,7 @@ in the same place. On macOS Daylit also notices the change within a few seconds.
 | `pauseOnBattery` | Starting value of *Pause on battery* in Settings → General (default `true`); the app remembers your choice. |
 | `ddcTool` | macOS only: path to `m1ddc` (Apple silicon only). Only Homebrew's `m1ddc` is run: `/opt/homebrew/bin/m1ddc` or `/usr/local/bin/m1ddc`, or the place one of those links points to under the Homebrew `Cellar`. Any other value (a bare `m1ddc` too: the app started at login has a shorter `PATH` than a terminal) is ignored, with a note in the panel, in `--check-config` and in the log. |
 | `builtIn` | macOS only: `false` hides the built-in screen's slider (shown while the lid is open; manual only, automatic mode never changes it). |
+| `usbSwitch` | macOS only: the USB devices the gear menu, `⌃⌥⌘U` and `Daylit --usb` switch off and on together ([USB switch](#usb-switch-macos)). Windows ignores it. |
 | `tv` | macOS only: the TV mode screen size, refresh rate, dimming and grace time ([TV mode](#changing-the-screen-the-dimming-and-the-grace-time)). |
 
 Find the `match` text for your monitors with the built-in commands:
@@ -259,7 +260,7 @@ The Settings window's *Home Assistant* pane has the field and shows what the sen
 - Both: gear menu → *Keyboard shortcuts…* to change them.
 - Fixed shortcuts (not in that window, registered only while they can do something): `⌃⌥⌘I` / `Ctrl+Alt+I` switch input,
   `⌃⌥⌘→` / `⌃⌥⌘←` (Windows `Ctrl+Alt+Right/Left`) monitor volume up and down, `⌃⌥⌘O` / `Ctrl+Alt+O` turn a screen's
-  picture off or back on, `⌃⌥⌘S` / `Ctrl+Alt+S` put every screen to sleep (always on). The shortcuts window lists the fixed ones. Details under [volume](#monitor-volume) and [turning a screen off](#turning-a-monitors-picture-off-and-keeping-its-usb-on).
+  picture off or back on, `⌃⌥⌘S` / `Ctrl+Alt+S` put every screen to sleep (always on), `⌃⌥⌘U` (macOS only, with a `usbSwitch` block) turns the [USB switch](#usb-switch-macos) off or on. The shortcuts window lists the fixed ones. Details under [volume](#monitor-volume) and [turning a screen off](#turning-a-monitors-picture-off-and-keeping-its-usb-on).
 
 ## Sync monitors
 
@@ -424,6 +425,9 @@ The monitor's own power button also switches off its USB hub (webcam, microphone
 the manual says the ports work only while the monitor is on or in standby. Taking the screen out of the desktop instead
 leaves the monitor with no signal, so it goes to standby, with the hub (and laptop charging over USB-C) still on.
 
+Daylit refuses, and switches nothing, when `uhubctl` or `ioreg` fails or answers partly, when only some of `devices` can be
+seen (the saved ports could be stale), or when the layout or the `usbSwitch` config changes between the request and a write.
+
 Use: gear menu → `Turn Off (Keep USB)` (in the monitor's submenu when there are several monitors) and, while a screen is off, `Turn On <monitor>`; the same in Settings →
 Screens; the hotkey `⌃⌥⌘O` (Windows `Ctrl+Alt+O`: with any screen held off it turns them all back on, otherwise it turns
 off the screen holding the focused window); and on macOS `Daylit --display list | off <screen> | on <screen>`
@@ -489,6 +493,47 @@ off the screen holding the focused window); and on macOS `Daylit --display list 
   main one (public API, the monitor stays lit). *Turn Off (Keep USB)* sits next to it for the case where you want the
   monitor dark. A screen is either mirrored or off, never both.
 - Log lines start with `display off:`.
+
+## USB switch (macOS)
+
+Switches the USB power of a few devices off and back on together, for example a microphone and a webcam that hang off a
+monitor's USB hub, without touching the rest of that hub (Ethernet on it stays up). It uses [`uhubctl`](https://github.com/mvp/uhubctl)
+(`brew install uhubctl`; Daylit looks in `/opt/homebrew/bin` and `/usr/local/bin`). Without it the menu item says so instead of
+doing nothing. It needs a hub that can switch each port's power on its own; `uhubctl` lists the ones it can. It ran without
+`sudo` on the Mac this was built on; another Mac may differ.
+
+```json
+{ "usbSwitch": { "name": "Webcam & Mic", "devices": ["0fd9:0070", "046d:085c"] } }
+```
+
+- `devices`: vendor:product IDs (`ioreg -p IOUSB -l` or System Information → USB show them). Daylit finds the hub and port each
+  one sits behind. A device behind a hub that cannot switch ports is switched through the port above it, on the nearest hub that can.
+  Daylit **refuses** (and says why in the log and in the message) when that port also carries a device that is not in `devices`:
+  that is what keeps Ethernet and everything else on the hub up. `uhubctl -l HUB -p PORTS` also switches the same-numbered ports of
+  the companion USB3 hub, so right before every write Daylit runs that command without `-a` (it only lists what it would act on) and
+  checks every hub and port in the answer, both halves, against `devices`, again with what IORegistry shows below them.
+- `hub` and `ports` (instead of `devices`, and they win if both are given): `{ "hub": "1-1.3", "ports": [2, 3] }`, the hub's
+  location as `uhubctl` prints it. Use it when the devices cannot be seen. It goes through the same check as `devices`, so
+  also list the devices in `devices`: they are what may sit on those ports, and anything else visible there (Ethernet, say) makes
+  Daylit refuse.
+- `name` (default "USB devices"): the menu text, `Turn Off <name>` / `Turn On <name>`.
+
+Use: gear menu → `Turn Off <name>` / `Turn On <name>` (below *Sleep Screens*), the fixed shortcut `⌃⌥⌘U`, and
+`Daylit --usb status | off | on` (works without Daylit running). The menu text follows `uhubctl`'s own port state, read in the background when the menu is
+built; a device that IORegistry still lists is not proof it is working. After *on*, the devices need about 8 s to come back.
+
+- A port that is off shows no device, so Daylit learns which ports a device is on while it is on and remembers that in
+  `~/Library/Application Support/Daylit/usb-switch.json`. It is only written by a switch (never by `--usb status` or the menu), and
+  a turn-off is refused if it cannot be saved. The remembered ports are used only when **none** of the devices is visible, and are
+  checked again before every use. macOS keeps listing a device for a while after its port went off, so while `uhubctl` shows every saved port off, a listed device seen under one of them counts as not visible (this is what lets *on* work after *off*). Limit: `uhubctl` shows a device only on a powered port, so a device plugged into a saved port
+  while it is off is seen only through IORegistry, and not at all if that does not list it either.
+- If the mic is on and the webcam off (or the other way round), the item says `Turn On <name>` and turns everything on.
+- The app and `--usb` take turns through a lock file (`usb-switch.lock` next to the saved mapping); every hub is read back after
+  a switch, including after a failure part-way.
+- `uhubctl` runs off the main thread with a deadline. Each action and its result is a `usb switch:` line in the log.
+- **Quitting Daylit leaves the ports as they are**: if you turned the devices off, they stay off until you turn them on
+  (menu, shortcut or `Daylit --usb on`). Daylit never turns them back on by itself.
+- `--check-config` validates the block and notes a missing `uhubctl`.
 
 ## Dim below minimum
 

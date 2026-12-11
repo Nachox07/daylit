@@ -53,6 +53,8 @@
     "mac/Sources/DaylitCore/DisplayOffFlow.swift": "the order of steps of the macOS turn-off and restore (record, last check, call with the last display number), tested with fake system calls; Windows has its own flow in windows/Displays.cs on the shared DisplayOff rules (issue #115)",
     "mac/Sources/Daylit/InstanceLock.swift": "a per-user lock for the screen-off recovery file, needed because an unbundled macOS executable slips past the bundle-identifier single-instance check (issue #115); Windows uses a named mutex in its own code",
     "mac/Sources/Daylit/ScreenOffCommand.swift": "the app and command-line sides of `Daylit --display` (see DisplayOffCommand.swift); Windows has no such command (issue #115)",
+    "mac/Sources/DaylitCore/UsbSwitch.swift": "USB switch: uhubctl and IORegistry (macOS tools) switch the USB power of ports; Windows ignores the usbSwitch config key",
+    "mac/Sources/Daylit/UsbSwitchControl.swift": "USB switch: runs uhubctl and ioreg, the menu item, the shortcut and `Daylit --usb`; Windows ignores the usbSwitch config key",
     "mac/Sources/Daylit/AppMenu.swift": "the macOS menu bar (About Daylit, Settings…, Edit) while a window is open; Windows apps have no such menu",
     "mac/Sources/Daylit/Demo.swift": "scripted panel demo for README recordings, made on the Mac"
   },

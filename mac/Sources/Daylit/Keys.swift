@@ -128,6 +128,7 @@ final class Keys {
         Fixed(id: 8, combo: Combo(key: UInt32(kVK_LeftArrow), mods: mods, char: "←"), what: "volume down"),
         Fixed(id: 9, combo: Combo(key: UInt32(kVK_ANSI_O), mods: mods, char: "O"), what: "turn a screen off or on"),
         Fixed(id: 10, combo: Combo(key: UInt32(kVK_ANSI_S), mods: mods, char: "S"), what: "put the screens to sleep"),
+        Fixed(id: 11, combo: Combo(key: UInt32(kVK_ANSI_U), mods: mods, char: "U"), what: "turn the USB switch off or on"),
     ]
     var fixedAction: ((UInt32) -> Void)?
 
@@ -220,7 +221,7 @@ final class Keys {
         registerFixed()
     }
 
-    /// The fixed shortcuts (ids 7 to 10): registered while wanted, otherwise released. Nothing before `start` installs the handler.
+    /// The fixed shortcuts (ids 7 to 11): registered while wanted, otherwise released. Nothing before `start` installs the handler.
     func registerFixed(log: Bool = true) {
         guard handler != nil, !editing else { return }
         for i in fixed.indices {

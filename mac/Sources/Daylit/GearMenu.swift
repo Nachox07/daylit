@@ -43,6 +43,13 @@ indirect enum GearEntry {
         // A screen Daylit holds off comes back from here, not from a submenu: it is not in the monitor list while it is off.
         for off in power.list.entries { e.append(.button("Turn On \(off.name)") { ScreenOff.report(power.turnOn(off.key)) }) }
         if !sleepShown { e.append(.button("Sleep Screens") { ScreenOff.report(DisplaySleep.now()) }) }
+        // The USB switch (config usbSwitch): the title follows the ports' real state, read in the background when the menu is built.
+        let usb = UsbSwitchController.shared
+        if usb.enabled {
+            usb.refresh()
+            let turnOn = usb.state == .off || usb.state == .mixed
+            e.append(.button(usb.menuTitle) { usb.request(on: turnOn) })
+        }
         if !e.isEmpty { e.append(.divider) }
         if m.tvOn { e.append(.button("Turn Off TV Mode") { TVMode.shared.stop("turned off from the menu") }) }
         else { e.append(.button("Turn On TV Mode") { TVMode.shared.turnOnFromMenu() }) }
@@ -104,6 +111,7 @@ indirect enum GearEntry {
 /// The gear button's menu content, drawn from `GearMenu.entries`.
 struct GearMenuContent: View {
     @ObservedObject var m: Daylit
+    @ObservedObject var usb = UsbSwitchController.shared   // the item's title follows the ports
     var body: some View { GearEntries(entries: GearMenu.entries(m)) }
 }
 
