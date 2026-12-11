@@ -283,6 +283,7 @@ final class ParityTests: XCTestCase {
                                     haURL: optStr(e["haURL"]) ?? "", autoSwitch: optStr(e["autoSwitch"]) ?? "", sun: optStr(e["sun"]) ?? "",
                                     cover: optStr(e["cover"]) ?? "", lights: optStr(e["lights"]) ?? "")
             return saved { try ConfigPatch.apply(edit, to: original) }
+        case "setCheckUpdates": return saved { try ConfigPatch.setCheckUpdates(bool(i["on"]), in: original) }
         case "hasComments": return ConfigText.hasComments(Data(str(i["text"]).utf8))
         default: throw UnknownFunction(fn: fn)
         }
@@ -323,6 +324,7 @@ final class ParityTests: XCTestCase {
         case "capabilities": return InputRule.capabilities(str(i["text"])).map { $0 as Any } ?? NSNull()
         case "choices":
             return InputRule.choices(listed: listed, configured: configured()).map { ["value": $0.value, "name": $0.name] as [String: Any] }
+        case "menuIsFlat": return InputRule.menuIsFlat(monitorCount: int(i["monitorCount"]))
         case "menuLabels": return InputRule.menuLabels((i["labels"] as? [Any] ?? []).map { str($0) })
         case "target":
             let c = InputRule.choices(listed: listed, configured: configured())

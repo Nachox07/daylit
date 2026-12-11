@@ -207,6 +207,10 @@ public enum InputRule {
         }
     }
 
+    /// The gear menu lists a monitor's own actions (turn off, inputs) flat only when exactly one screen is in play (connected,
+    /// or held off by Daylit): with more, every monitor with an action gets a submenu named after it, so no item ever loses its monitor's name.
+    public static func menuIsFlat(monitorCount: Int) -> Bool { monitorCount == 1 }
+
     /// The first problem in a monitor's input settings, or nil.
     public static func validate(inputs: [InputConfig?]?, switchTo: Int?, match: String) -> String? {
         var values: [Int] = []

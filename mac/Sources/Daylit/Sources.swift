@@ -153,7 +153,7 @@ enum HAClient {
     }
     static func describe(_ f: Failure, _ ha: HAConfig) -> String {
         switch f {
-        case .noToken: return "No Home Assistant token in the keychain (\"\(ha.tokenName ?? "daylit-home-assistant")\", gear menu → Home Assistant Token…)"
+        case .noToken: return "No Home Assistant token in the keychain (\"\(ha.tokenName ?? "daylit-home-assistant")\", Settings → Home Assistant → Token…)"
         case .rejected: return "Home Assistant rejected the token"
         case .unreachable: return "Cannot reach Home Assistant"
         case .http(let code): return "Home Assistant answered \(code)"

@@ -108,31 +108,10 @@ sealed partial class Controller {
         panel = new Flyout(this);
         panel.IsVisibleChanged += (_, _) => { if (!panel.IsVisible) panelHidden = DateTime.UtcNow; };
 
+        // Rebuilt each time it opens: the monitors, what is turned off and the appearance change between two openings.
         var menu = new WF.ContextMenuStrip();
-        var token = new WF.ToolStripMenuItem("Home Assistant token…", null, (_, _) => AskToken());
-        menu.Items.Add("Open Daylit", null, (_, _) => ShowPanel());
-        menu.Items.Add("Settings…", null, (_, _) => ShowSettings());
-        menu.Items.Add(new WF.ToolStripSeparator());
-        menu.Items.Add("Open config file", null, (_, _) => OpenConfig());
-        menu.Items.Add("Reload config", null, (_, _) => Reload());
-        menu.Items.Add("Keyboard shortcuts…", null, (_, _) => EditShortcuts());
-        menu.Items.Add(token);
-        menu.Items.Add("Check for updates…", null, (_, _) => { ShowPanel(); _ = CheckForUpdates(manual: true); });
-        menu.Items.Add(new WF.ToolStripSeparator());
-        menu.Items.Add("Quit", null, (_, _) => Quit());
-        var inputItems = new List<WF.ToolStripItem>();
-        menu.Opening += (_, _) => {
-            token.Visible = Source == Source.HomeAssistant;
-            foreach (var old in inputItems) menu.Items.Remove(old);
-            inputItems.Clear();
-            int at = 2;   // after Open Daylit and Settings…; the separator that was there follows the monitor items
-            var actions = MonitorActions();
-            if (actions.Count > 0) { var sep = new WF.ToolStripSeparator(); inputItems.Add(sep); menu.Items.Insert(at++, sep); }
-            foreach (var (text, run) in actions) {
-                var item = new WF.ToolStripMenuItem(text, null, (_, _) => run());
-                inputItems.Add(item); menu.Items.Insert(at++, item);
-            }
-        };
+        menu.Opening += (_, _) => FillTray(menu);
+        menu.Items.Add("Open Daylit", null, (_, _) => ShowPanel());   // never empty: Opening then fills it in
         tray = new WF.NotifyIcon { Icon = Theme.SunIcon(), Text = "Daylit", Visible = true, ContextMenuStrip = menu };
         tray.MouseClick += (_, e) => { if (e.Button == WF.MouseButtons.Left) TogglePanel(); };
 
@@ -197,14 +176,15 @@ sealed partial class Controller {
 
     static string? LevelsKey(MonitorHa? h) => HaCacheRule.LevelsKey(h?.Day, h?.BlindDown, h?.Night, h?.NightLights);
 
-    public void Reload() {
+    /// `askToken: false` for a change that has nothing to do with Home Assistant (the update-check switch in Settings).
+    public void Reload(bool askToken = true) {
         Load();
         RefreshUpdateLine();   // checkUpdates turned off hides the line
         panel.Rebuild();
         forcePush = true;   // a reload rebuilds the entity list and resubscribes (StartTimers → SyncPush, once)
         StartTimers();
         _ = Tick("reload");
-        if (Source == Source.HomeAssistant && HAClient.Token == null) AskToken();
+        if (askToken && Source == Source.HomeAssistant && HAClient.Token == null) AskToken();
     }
 
     public void OpenConfig() {
@@ -216,6 +196,9 @@ sealed partial class Controller {
         } catch (Exception e) { Log.Write("open config: " + e.Message); }
     }
 
+    /// Check for updates…, Check now: the answer shows in the panel, so it opens.
+    public void CheckUpdatesNow() { ShowPanel(); _ = CheckForUpdates(manual: true); }
+
     public void ShowSettings() { panel.Hide(); SettingsWindow.Open(this); }
 
     public void AskToken() {
@@ -225,7 +208,7 @@ sealed partial class Controller {
         if (t == null) return;
         if (!Cred.Write(Cfg.TokenName, "homeassistant", t)) {
             Log.Write("token: Credential Manager refused to store it");
-            System.Windows.MessageBox.Show("Windows could not save the token in Credential Manager, so Daylit can't use it. Try again from the tray menu.",
+            System.Windows.MessageBox.Show("Windows could not save the token in Credential Manager, so Daylit can't use it. Try again with Token… in Settings → Home Assistant.",
                 "Daylit", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
             return;
         }
@@ -376,16 +359,67 @@ sealed partial class Controller {
     /// Asks the monitor for its capabilities string (inputs, volume; see Mon.EnsureCaps).
     void WantCaps(Mon m) => m.EnsureCaps(() => { UpdateFixedKeys(); if (panel?.IsVisible == true) panel.Sync(); }, () => Mons.Contains(m));
 
-    /// The monitor items of the tray and gear menus: input switching, then turning pictures off and on.
-    public List<(string Text, Action Run)> MonitorActions() => [.. InputActions(), .. PictureActions()];
+    /// One monitor's own menu items (turn off, inputs), under its name.
+    public sealed record MonitorMenu(string Name, List<(string Text, Action Run)> Items);
 
-    /// "Switch to HDMI 1" for each monitor with inputs to offer; with several monitors the monitor's name goes first
-    /// (and a place number when two have the same name).
-    public List<(string Text, Action Run)> InputActions() {
-        var shown = Mons.Where(m => m.Inputs.Count > 0).ToList();
-        var labels = InputRule.MenuLabels(shown.Select(m => m.Label).ToList());
-        return shown.SelectMany((m, n) => m.Inputs.Select(c => ((shown.Count > 1 ? $"{labels[n]}: " : "") + $"Switch to {c.Name}",
-            (Action)(() => SwitchInput(m, c.Value))))).ToList();
+    /// What the tray and gear menus list for the monitors. `Flat`: exactly one monitor is connected, so its items stand on their own;
+    /// otherwise each monitor with an item has a submenu named after it (and a place number when two have the same name).
+    /// `TurnOn`: "Turn on <name>" for each screen Daylit holds off, and "Sleep screens" when no monitor's own item does, always at the top level.
+    public sealed record MonitorMenus(List<MonitorMenu> Monitors, bool Flat, List<(string Text, Action Run)> TurnOn);
+
+    public MonitorMenus GetMonitorMenus() {
+        var off = ScreenOff.Off;
+        var offKeys = off.Select(e => e.Key).ToList();
+        var active = ScreenOff.Active(lastFound);
+        var labels = InputRule.MenuLabels(Mons.Select(m => m.Label).ToList());
+        var groups = new List<MonitorMenu>();
+        bool sleepShown = false;
+        for (int n = 0; n < Mons.Count; n++) {
+            var m = Mons[n];
+            var items = new List<(string Text, Action Run)>();
+            // Turn off (keep USB) for a monitor that may be turned off now (DisplayOff.Problem); every action checks again.
+            // The last screen that shows a picture is slept instead (DisplayOff.Action): its item says so.
+            var act = DisplayOff.Action(m.Key, m.D.Internal, active, offKeys);
+            if (act == TurnOffAction.TurnOff) items.Add(("Turn off (keep USB)", () => TurnOffPicture(m.Key, m.Label)));
+            else if (act == TurnOffAction.SleepScreens) { sleepShown = true; items.Add(("Sleep screens", SleepScreens)); }
+            foreach (var c in m.Inputs) { var value = c.Value; items.Add(($"Switch to {c.Name}", () => SwitchInput(m, value))); }
+            if (items.Count > 0) groups.Add(new MonitorMenu(labels[n], items));
+        }
+        var turnOn = off.Select(e => ($"Turn on {e.Name}", (Action)(() => TurnOnPicture(e.Key)))).ToList();
+        if (!sleepShown) turnOn.Add(("Sleep screens", SleepScreens));   // once, at the top level, when no monitor's own item sleeps
+        return new MonitorMenus(groups, InputRule.MenuIsFlat(Mons.Count + off.Count), turnOn);   // a screen held off is still a screen
+    }
+
+    /// The tray menu: Open Daylit; the monitors' items; light and dark mode; Settings…, Keyboard shortcuts…, Check for updates…; Quit.
+    /// The same order as the gear menu. What is set once (pause on battery, open at sign-in, the token, the config file) is in Settings.
+    void FillTray(WF.ContextMenuStrip menu) {
+        foreach (var old in menu.Items.Cast<WF.ToolStripItem>().ToList()) old.Dispose();   // a copy: disposing an item takes it out of the list
+        menu.Items.Clear();
+        WF.ToolStripMenuItem Item(string text, Action run) => new(text, null, (_, _) => run());
+        menu.Items.Add(Item("Open Daylit", ShowPanel));
+        menu.Items.Add(new WF.ToolStripSeparator());
+        var mm = GetMonitorMenus();
+        int before = menu.Items.Count;
+        if (mm.Flat) { foreach (var g in mm.Monitors) foreach (var (text, run) in g.Items) menu.Items.Add(Item(text, run)); }
+        else {
+            foreach (var g in mm.Monitors) {
+                var sub = new WF.ToolStripMenuItem(g.Name);
+                foreach (var (text, run) in g.Items) sub.DropDownItems.Add(Item(text, run));
+                menu.Items.Add(sub);
+            }
+        }
+        foreach (var (text, run) in mm.TurnOn) menu.Items.Add(Item(text, run));
+        if (menu.Items.Count > before) menu.Items.Add(new WF.ToolStripSeparator());
+        menu.Items.Add(Item(Theme.Dark ? "Switch to light mode" : "Switch to dark mode", ToggleDark));
+        var look = Item("Light or dark mode from daylight", () => SetLook(!Settings.AutoLook));
+        look.Checked = Settings.AutoLook; look.Enabled = Source != Source.Off;
+        menu.Items.Add(look);
+        menu.Items.Add(new WF.ToolStripSeparator());
+        menu.Items.Add(Item("Settings…", ShowSettings));
+        menu.Items.Add(Item("Keyboard shortcuts…", EditShortcuts));
+        menu.Items.Add(Item("Check for updates…", CheckUpdatesNow));
+        menu.Items.Add(new WF.ToolStripSeparator());
+        menu.Items.Add(Item("Quit", Quit));
     }
 
     /// Sends the monitor to `value` over DDC, only when it is one of its choices. Off the UI thread: DDC is slow. The
@@ -431,25 +465,6 @@ sealed partial class Controller {
     /// The last enumeration of the displays (internal ones too): what the menus offer. Every action checks again.
     List<Display> lastFound = [];
     bool pictureBusy;
-
-    /// "Turn off picture (keep USB)" for each external monitor that may be turned off (DisplayOff.Action), with its name first
-    /// when there are several; "Sleep <name>" for the one that is the last screen showing a picture (turning it off puts the
-    /// screens to sleep instead); "Sleep screens" once when no such item is shown; and "Turn on <name>" for each screen on
-    /// Daylit's list that does not show.
-    public List<(string Text, Action Run)> PictureActions() {
-        var off = ScreenOff.Off;
-        var offKeys = off.Select(e => e.Key).ToList();
-        var active = ScreenOff.Active(lastFound);
-        TurnOffAction Act(Mon m) => DisplayOff.Action(m.Key, m.D.Internal, active, offKeys);
-        var can = Mons.Where(m => Act(m) == TurnOffAction.TurnOff).ToList();
-        var sleeps = Mons.Where(m => Act(m) == TurnOffAction.SleepScreens).ToList();
-        var labels = InputRule.MenuLabels(can.Select(m => m.Label).ToList());
-        var list = can.Select((m, n) => ((Mons.Count > 1 ? $"{labels[n]}: " : "") + "Turn off picture (keep USB)", (Action)(() => TurnOffPicture(m.Key, m.Label)))).ToList();
-        list.AddRange(sleeps.Select(m => ($"Sleep {m.Label}", (Action)SleepScreens)));
-        if (sleeps.Count == 0) list.Add(("Sleep screens", SleepScreens));
-        list.AddRange(off.Select(e => ($"Turn on {e.Name}", (Action)(() => TurnOnPicture(e.Key)))));
-        return list;
-    }
 
     /// Puts every screen to sleep (Win.SleepDisplays); Windows wakes them on a mouse move or key.
     public void SleepScreens() { if (Win.SleepDisplays() is { } why) Notice(why); }

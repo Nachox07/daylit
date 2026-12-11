@@ -7,8 +7,8 @@ a blind and room lights). This file tells an agent how to **set it up for a user
 ## Rules
 
 - **Never handle the Home Assistant token.** Don't ask for it, type it, paste it, read it from the
-  credential store or put it in any file. Both apps ask for it on first start (gear menu →
-  *Home Assistant token…* to change it) and the user pastes it.
+  credential store or put it in any file. Both apps ask for it on first start (Settings →
+  Home Assistant → *Token…* to change it) and the user pastes it.
   Agents may only check that one *is stored* (`--check-config` reports `tokenStored`).
 - **Don't change Home Assistant** unless the user asks. Creating the helpers is the user's call;
   offer [`homeassistant/daylit_helpers.yaml`](homeassistant/daylit_helpers.yaml).
@@ -113,7 +113,7 @@ to publish and an optional `set` helper (change it in HA to set the monitor now,
 
 `checkUpdates` (default on) is the daily check for a newer Daylit release (one request to GitHub's public
 releases list, nothing about the user; [docs/setup.md → Updates](docs/setup.md#updates)); `false` turns it
-off, as does Settings → App → *Automatically check for updates*.
+off, as does Settings → General → *Automatically check for updates*.
 
 Ask the user for: latitude/longitude (city level is enough), the HA URL, and which blind / lights
 entities belong to the room. Don't guess entity IDs.
@@ -130,7 +130,7 @@ entities belong to the room. Don't guess entity IDs.
 
 It reports `problems` (must fix), `notes` (e.g. a configured monitor that is plugged into another
 computer right now, or no token stored yet) and which config entry matched which monitor. Then use
-**Reload config** in the panel's gear menu, or start the app.
+**Reload Config** in Settings → General, or start the app.
 
 ### 5. Hand over to the user
 
@@ -142,21 +142,21 @@ computer right now, or no token stored yet) and which config entry matched which
   `homeAssistant.url` or `tokenName` changed on another Mac (or by hand in the file) waits for the user to
   choose **Use** in the panel before the token goes there; a URL changed in the Settings window does not.
 - Hotkeys default to `Ctrl+Alt+PgUp/PgDn` on Windows and `⌃⌥⌘↑/↓` on macOS (+Shift for steps of 1);
-  gear menu → *Keyboard shortcuts…*. `⌃⌥⌘D` / `Ctrl+Alt+D` switch light and dark mode (same switch as the
+  gear menu → *Keyboard Shortcuts…*. `⌃⌥⌘D` / `Ctrl+Alt+D` switch light and dark mode (same switch as the
   gear menu item). On macOS the brightness keys also work once the user grants
   Accessibility permission; on Windows a keyboard's own brightness keys work with no setup.
 - When a newer release is out the panel says so (*Download*, *What's new*, *Not now*); gear menu →
-  *Check for updates…* checks right away. Daylit never installs anything itself. Settings → App → *About*
+  *Check for Updates…* (or Settings → General → *Check Now*) checks right away. Daylit never installs anything itself. Settings → General → *About*
   shows the installed version; `--version` prints it.
 - macOS only: `--tv on|off|status` is TV mode for streaming to a 16:9 TV ([docs/setup.md → TV mode](docs/setup.md#tv-mode-for-streaming-macos)).
   It takes over the screens, so run it only when the user asks, never during their stream.
-- macOS only: Settings → *Layouts* saves and applies screen arrangements (main screen, positions, mirroring, each mode) by display ID, with the 15-second *Keep* / *Go Back*, and has *Mirror* per screen ([docs/setup.md → Display layouts](docs/setup.md#display-layouts-and-turning-a-display-off-macos)). Mirror mirrors the screen into the main one, for Daylit only; it is not a power-off. These change the user's real screens: never drive them from a script or test, only ask the user to try them.
-- Turning a monitor's picture off keeping its USB on ([docs/setup.md → Turning a monitor's picture off](docs/setup.md#turning-a-monitors-picture-off-and-keeping-its-usb-on)): gear menu *Turn Off <monitor> (Keep USB)* / *Turn On*, `⌃⌥⌘O` / `Ctrl+Alt+O`, and on macOS `--display list | off <screen> | on <screen>`.
+- macOS only: Settings → *Layouts* saves and applies screen arrangements (main screen, positions, mirroring, each mode) by display ID, with the 15-second *Keep* / *Go Back*; Settings → *Screens* has *Mirror* and *Turn Off (Keep USB)* per screen ([docs/setup.md → Display layouts](docs/setup.md#display-layouts-and-turning-a-display-off-macos)). Mirror mirrors the screen into the main one, for Daylit only; it is not a power-off. These change the user's real screens: never drive them from a script or test, only ask the user to try them.
+- Turning a monitor's picture off keeping its USB on ([docs/setup.md → Turning a monitor's picture off](docs/setup.md#turning-a-monitors-picture-off-and-keeping-its-usb-on)): gear menu *Turn Off (Keep USB)* (in the monitor's submenu when there are several) / *Turn On <monitor>*, `⌃⌥⌘O` / `Ctrl+Alt+O`, and on macOS `--display list | off <screen> | on <screen>`.
   *Sleep Screens* (gear menu, `⌃⌥⌘S` / `Ctrl+Alt+S`, `--display sleep` on both apps) puts every display to sleep with the computer awake (macOS `pmset displaysleepnow`, Windows `SC_MONITORPOWER`); a mouse move wakes them. It changes the user's real screens too: run it only when the user asks. Turning off the last screen that shows a picture does this instead of refusing (`DisplayOff.action`).
   It **changes the user's real screens** (a private macOS call; the monitor goes dark and windows move to another screen): run `--display off|on` only when the user asks, never from a script or test. `--display list` only reads. Daylit turns
   everything back on when it quits and at its next launch; if a screen stays dark, start Daylit again, or log out. The last active screen is never turned off (it sleeps the screens instead); the main screen can be, after another screen is made the main one (it gets the role back when the screen returns).
   Monitor volume (`0x62`) shows as a slider only for monitors that report it; never send DDC to a monitor to try it out unless the user asks.
-- macOS only: gear menu → *Screens…* makes extra virtual screens and opens any screen in a floating window;
+- macOS only: Settings → Virtual Screens & TV Mode makes extra virtual screens and Settings → Screens (gear menu → *Screens…*) opens any screen in a floating window;
   `--screen add <width>x<height> [--hidpi] [--refresh <Hz>] [--force]`, `--screen list`, `--screen remove <number>` do the screens
   from a script ([docs/setup.md → Extra screens](docs/setup.md#extra-screens-and-picture-in-picture-macos)). Virtual screens vanish when
   Daylit quits. Run `add` only when the user asks: it changes their display arrangement. With no monitor plugged in it refuses
@@ -164,15 +164,17 @@ computer right now, or no token stored yet) and which config entry matched which
   capture yourself: it needs the user's Screen Recording permission.
 - On macOS, right-click or control-click on the menu-bar icon shows the gear menu's items (one list in
   `GearMenu.swift` feeds both); a left click opens the panel.
-- The gear menu's *Settings…* window lets the user change the source, location, levels, contrast (DDC
+- The gear menu's *Settings…* window (sidebar: Brightness, Automatic, Home Assistant, Appearance; Screens, Resolution, Layouts, Virtual Screens & TV Mode; General) lets the user change the source, location, levels, contrast (DDC
   monitors), dim below minimum, software brightness and Home Assistant entities later without editing JSON; it keeps every other key in the file.
-- "Open at sign-in" / "Open at login", *Pause on battery* and *Light or dark mode from daylight* are
-  in the panel's gear menu; the panel itself only has the monitor sliders, the link (sync) button
+- "Open at sign-in" / "Open at login" and *Pause on battery* are in Settings → General (they apply at once; so does
+  *Automatically check for updates*); *Light or dark mode from daylight* is in the gear menu and in Settings → Appearance. The gear menu
+  also has each monitor's own actions (*Turn Off (Keep USB)*, *Switch to <input>*: flat with one monitor, a submenu per monitor with more), light/dark mode,
+  *Settings…*, *Keyboard Shortcuts…* and *Check for Updates…*. The panel itself only has the monitor sliders, the link (sync) button
   and *Automatic*. A level set by hand keeps its distance from the
   automatic one until sunset (one set at night: until the sun has come up, even if the computer slept through it; at most 36 hours; without a location in the config: 18 hours at night, the calendar day by day), and survives a restart (for up to 12 hours). Repeated hand changes in the
   same situation make the panel offer a new level (*Apply* / *Not now*, [docs/setup.md → Suggested
   levels](docs/setup.md#suggested-levels)); the samples stay on that machine in `corrections.json`.
-- "Pause on battery" (laptops only, on by default; config `pauseOnBattery`): no automatic work on
+- "Pause on battery" (Settings → General; laptops only, on by default; config `pauseOnBattery`): no automatic work on
   battery. "Light or dark mode from daylight" (on by default on Windows, off on macOS; on macOS the
   first switch asks for the Automation permission for System Events).
 - With no external monitor plugged in, the panel shows an empty state and nothing is polled. The

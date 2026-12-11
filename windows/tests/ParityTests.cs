@@ -204,6 +204,7 @@ public class ParityTests {
         JsonNode Out(List<InputChoice> l) => new JsonArray(l.Select(c => (JsonNode)new JsonObject { ["value"] = c.Value, ["name"] = c.Name }).ToArray());
         switch (fn) {
             case "capabilities": return InputRule.Capabilities(Str(i["text"])) is { } l ? new JsonArray(l.Select(n => (JsonNode)n).ToArray()) : null;
+            case "menuIsFlat": return InputRule.MenuIsFlat(Int(i["monitorCount"]));
             case "menuLabels": return new JsonArray(InputRule.MenuLabels((i["labels"]?.AsArray() ?? new JsonArray()).Select(Str).ToList()).Select(l => (JsonNode)l).ToArray());
             case "choices": return Out(InputRule.Choices(listed, configured));
             case "target": return InputRule.Target(OptInt(i["switchTo"]), InputRule.Choices(listed, configured));
@@ -286,6 +287,8 @@ public class ParityTests {
             case "setLevels":
                 var levels = (i["levels"]?.AsObject() ?? new JsonObject()).ToDictionary(p => p.Key, p => Int(p.Value));
                 return Saved(() => ConfigPatch.SetLevels(levels, Str(i["display"]), Str(i["suggestedMatch"]), original));
+            case "setCheckUpdates":
+                return Saved(() => ConfigPatch.SetCheckUpdates(Bool(i["on"]), original));
             case "apply":
                 var e = i["edit"]!.AsObject();
                 var monitors = (e["monitors"]?.AsArray() ?? new JsonArray()).Select(x => x!.AsObject()).Select(m =>

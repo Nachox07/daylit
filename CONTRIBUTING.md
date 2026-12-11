@@ -179,7 +179,7 @@ repository chores), so it stays out.
 - `"source": "sun"` with a `location` gives automatic mode from the sun, computed locally.
 - On macOS, `DAYLIT_CONFIG=/path/to/test.json` points the app at a test config, so your own stays
   untouched. On Windows, rename `%APPDATA%\Daylit\config.json` while you test, then put it back
-  and use *Reload config*.
+  and use *Reload Config* (Settings → General).
 
 ## CLI and debug switches
 

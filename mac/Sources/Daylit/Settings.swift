@@ -53,26 +53,48 @@ struct Tile: View {
 }
 
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case displays, resolution, layouts, automatic, homeAssistant, appearance, app
+    case brightness, automatic, homeAssistant, appearance, screens, resolution, layouts, virtual, general
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .displays: "Displays"; case .resolution: "Resolution"; case .layouts: "Layouts"; case .automatic: "Automatic"; case .homeAssistant: "Home Assistant"
-        case .appearance: "Appearance"; case .app: "App"
+        case .brightness: "Brightness"; case .automatic: "Automatic"; case .homeAssistant: "Home Assistant"; case .appearance: "Appearance"
+        case .screens: "Screens"; case .resolution: "Resolution"; case .layouts: "Layouts"; case .virtual: "Virtual Screens & TV Mode"
+        case .general: "General"
         }
     }
     var color: Color {
         switch self {
-        case .displays: .blue; case .resolution: .teal; case .layouts: .purple; case .automatic: .orange; case .homeAssistant: HALogo.blue
-        case .appearance: .indigo; case .app: .gray
+        case .brightness: .blue; case .automatic: .orange; case .homeAssistant: HALogo.blue; case .appearance: .indigo
+        case .screens: .green; case .resolution: .teal; case .layouts: .purple; case .virtual: .pink
+        case .general: .gray
         }
     }
     var icon: String {
         switch self {
-        case .displays: "display"; case .resolution: "rectangle.expand.vertical"; case .layouts: "rectangle.3.group"; case .automatic: "sun.max"; case .homeAssistant: "ha"
-        case .appearance: "circle.lefthalf.filled"; case .app: "gearshape"
+        case .brightness: "display"; case .automatic: "sun.max"; case .homeAssistant: "ha"; case .appearance: "circle.lefthalf.filled"
+        case .screens: "rectangle.on.rectangle"; case .resolution: "rectangle.expand.vertical"; case .layouts: "rectangle.3.group"; case .virtual: "tv"
+        case .general: "gearshape"
         }
     }
+    /// The sidebar's groups, in order; General stands alone at the end.
+    static let groups: [(title: String?, panes: [SettingsPane])] = [
+        ("Brightness", [.brightness, .automatic, .homeAssistant, .appearance]),
+        ("Screens", [.screens, .resolution, .layouts, .virtual]),
+        (nil, [.general]),
+    ]
+    /// Panes whose changes apply the moment they are made (no typed fields waiting for Save).
+    var appliesAtOnce: Bool {
+        switch self {
+        case .screens, .resolution, .layouts, .general: true
+        default: false
+        }
+    }
+}
+
+/// Lets the gear menu's Screens… open the window that is already there on another pane.
+@MainActor final class SettingsNav: ObservableObject {
+    static let shared = SettingsNav()
+    @Published var request: SettingsPane?
 }
 
 /// One "where am I" request. Asks for permission only when the button is clicked; nothing is tracked.
@@ -146,6 +168,16 @@ struct MonitorDraft: Identifiable {
     var colorByAppearance = false  // one profile for light mode and one for dark
     var colorShared = false        // another monitor shown here uses the same config entry: its color choices are saved for the first only
     var colorPreset: Int? = nil, colorPresetDark: Int? = nil   // kept as loaded: color presets are set on Windows only
+
+    /// What the user can type here, as text (not the installed profile names, which arrive after the window opens).
+    var signature: String {
+        [id, label, "\(day)", "\(blindDown)", "\(night)", contrast, nightLights, dimBelow, "\(softwareDim)",
+         colorProfile ?? "-", colorProfileDark ?? "-", "\(colorByAppearance)"].joined(separator: "/")
+    }
+    /// A value the "More" group holds is set: the group starts open, so a set value is never hidden.
+    var moreHasValue: Bool {
+        !contrast.isEmpty || !dimBelow.isEmpty || colorProfile != nil || colorProfileDark != nil || colorPreset != nil || colorPresetDark != nil || colorByAppearance
+    }
 }
 
 struct SettingsView: View {
@@ -171,7 +203,10 @@ struct SettingsView: View {
     @State private var tvHiDPILoaded: Bool? = nil
     @State private var pushOn = false
     @State private var pushLoaded: Bool? = nil
-    @State private var checkUpdatesOn = true   // what the file said, so an explicit false stays false
+    @State private var checkUpdatesOn = true   // what the file said; General applies a change at once (Daylit.setCheckUpdates)
+    @State private var moreOpen: Set<String> = []   // monitors whose "More" is open (open from the start when one of its values is set)
+    @State private var loadedSignature = ""         // the draft as load left it: a different one is an unsaved edit
+    @StateObject private var virtualDraft = VirtualScreenDraft()
     @State private var opened: ConfigLocation.Opened = .file(nil)
     @State private var error: String? = nil
     @State private var note: String? = nil
@@ -182,6 +217,7 @@ struct SettingsView: View {
     var file: URL? = nil                     // snapshots pass a made-up file
     var screens: ScreenModes? = nil          // snapshots pass made-up displays
     var layoutScreens: ScreenLayouts? = nil  // and made-up layouts
+    var windowChoices: [(id: CGDirectDisplayID, name: String)]? = nil   // and made-up screens to show in a window
     /// Read each time: turning iCloud Drive on or off moves the file while the window is open.
     var path: URL { file ?? Config.path }
     var height: CGFloat = 600
@@ -193,23 +229,28 @@ struct SettingsView: View {
     @ObservedObject var locator: Locator   // made by the caller: CI's older Swift rejects a main-actor @State default
 
     @State private var pane: SettingsPane? = nil
-    var initialPane: SettingsPane = .displays   // snapshots pick one
+    var initialPane: SettingsPane = .brightness   // the gear menu's Screens… and snapshots pick one
 
     var current: SettingsPane { pane ?? initialPane }
-    var panes: [SettingsPane] { SettingsPane.allCases.filter { $0 != .homeAssistant || source == "homeAssistant" } }
+    func visible(_ p: SettingsPane) -> Bool { p != .homeAssistant || source == "homeAssistant" }
 
     var body: some View {
         HStack(spacing: 0) {
             List(selection: Binding(get: { current }, set: { pane = $0 })) {
-                ForEach(panes) { p in
-                    Label { Text(p.title) } icon: { Tile(icon: p.icon, color: p.color) }.tag(p)
+                ForEach(SettingsPane.groups.indices, id: \.self) { i in
+                    let group = SettingsPane.groups[i]
+                    if let title = group.title {
+                        Section(title) { sidebarRows(group.panes) }
+                    } else {
+                        Section { sidebarRows(group.panes) }
+                    }
                 }
             }
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
             .background(.regularMaterial)
             .padding(.top, 28)      // below the window buttons
-            .frame(width: 215)
+            .frame(width: 235)
             .background(.regularMaterial)
             Divider()
             VStack(spacing: 0) {
@@ -227,17 +268,37 @@ struct SettingsView: View {
             tokenStored = Self.fixedTokenStored ?? HAClient.tokenStored(m.config.homeAssistant?.tokenName ?? "daylit-home-assistant")
         }
         .onChange(of: source) { _, s in if s != "homeAssistant" && current == .homeAssistant { pane = .automatic } }
+        .onReceive(SettingsNav.shared.$request) { r in
+            guard let r else { return }
+            pane = r; SettingsNav.shared.request = nil
+        }
     }
+
+    @ViewBuilder func sidebarRows(_ panes: [SettingsPane]) -> some View {
+        ForEach(panes.filter(visible)) { p in
+            Label { Text(p.title) } icon: { Tile(icon: p.icon, color: p.color) }.tag(p)
+        }
+    }
+
+    /// Everything typed in the window, as one text: it differs from what load left when there is something to save.
+    var draftSignature: String {
+        let numbers = { (d: [String: String]) in d.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",") }
+        return [source, lat, lon, haURL, autoSwitch, sun, cover, lights, daylightSensor, String(themeRoom), String(pushOn),
+                numbers(tune), numbers(tvText), String(tvHiDPI), monitors.map(\.signature).joined(separator: ";")].joined(separator: "|")
+    }
+    var dirty: Bool { !loadedSignature.isEmpty && draftSignature != loadedSignature }
 
     @ViewBuilder var detail: some View {
         switch current {
-        case .displays: displaysPane
-        case .resolution: ResolutionPane(c: screens ?? .shared)
-        case .layouts: LayoutsPane(c: layoutScreens ?? .shared)
+        case .brightness: brightnessPane
         case .automatic: automaticPane
         case .homeAssistant: homeAssistantPane
         case .appearance: appearancePane
-        case .app: appPane
+        case .screens: ScreensPane(c: layoutScreens ?? .shared, windowChoices: windowChoices, showVirtual: { pane = .virtual })
+        case .resolution: ResolutionPane(c: screens ?? .shared)
+        case .layouts: LayoutsPane(c: layoutScreens ?? .shared)
+        case .virtual: virtualPane
+        case .general: generalPane
         }
     }
 
@@ -246,10 +307,11 @@ struct SettingsView: View {
             if let error { Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.callout).lineLimit(2) }
             else if let note { Text(note).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
             Spacer()
-            if current == .resolution || current == .layouts {
-                // Screen changes apply at once and have their own Keep / Go Back: nothing here to save.
-                Text("Changes apply right away.").font(.callout).foregroundStyle(.secondary)
+            if current.appliesAtOnce {
+                // Nothing on this page waits for Save. Edits typed on another page still do, so Close never drops them silently.
+                Text(dirty ? "This page applies right away. Other pages have unsaved changes." : "Changes apply right away.").font(.callout).foregroundStyle(.secondary)
                 Button("Close", action: close).keyboardShortcut(.cancelAction)
+                if dirty { Button("Save", action: save) }   // no default action: Return answers a Keep / Go Back question on the screen pages
             } else {
                 Button("Cancel", action: close).keyboardShortcut(.cancelAction)
                 Button("Save", action: save).keyboardShortcut(.defaultAction)
@@ -262,7 +324,7 @@ struct SettingsView: View {
 
     /// The profile pickers of a display: one, or a light and a dark one when it follows the appearance.
     @ViewBuilder func colorRows(_ d: Binding<MonitorDraft>) -> some View {
-        colorPicker(d.colorByAppearance.wrappedValue ? "Light mode profile" : "Color profile", d.colorProfile, d.wrappedValue.colorNames)
+        colorPicker(d.colorByAppearance.wrappedValue ? "Light mode profile" : "Color profile", d.colorProfile, d.wrappedValue.colorNames).help(Self.colorHelp)
         Toggle(isOn: d.colorByAppearance) { Row("Switch with light and dark mode", "circle.lefthalf.filled") }
         if d.colorByAppearance.wrappedValue { colorPicker("Dark mode profile", d.colorProfileDark, d.wrappedValue.colorNames) }
     }
@@ -280,7 +342,7 @@ struct SettingsView: View {
         } label: { Row(title, "paintpalette") }
     }
 
-    var displaysPane: some View {
+    var brightnessPane: some View {
         Form {
             if monitors.isEmpty {
                 Section {
@@ -303,30 +365,38 @@ struct SettingsView: View {
                                 Text("%").foregroundStyle(.secondary).frame(width: 16, alignment: .leading)
                             }
                         } label: { Row("Lights on", "lightbulb") }
-                    }
-                    if d.contrastApplies {
-                        LabeledContent {
-                            HStack(spacing: 6) {
-                                TextField("Contrast", text: $d.contrast, prompt: Text("Not set"))
-                                    .labelsHidden().multilineTextAlignment(.trailing).frame(width: 64)
-                                Text("%").foregroundStyle(.secondary).frame(width: 16, alignment: .leading)
-                            }
-                        } label: { Row("Contrast", "circle.lefthalf.filled") }
-                    }
-                    if !d.colorNames.isEmpty { colorRows($d) }
-                    if d.dimApplies {
-                        LabeledContent {
-                            HStack(spacing: 6) {
-                                TextField("Dim below minimum", text: $d.dimBelow, prompt: Text("Off"))
-                                    .labelsHidden().multilineTextAlignment(.trailing).frame(width: 64)
-                                    .help(Self.dimBelowHelp)
-                                Text("%").foregroundStyle(.secondary).frame(width: 16, alignment: .leading)
-                            }
-                        } label: { Row("Dim below minimum", "light.min") }
+                        Text(Self.nightLightsHelp).font(.caption).foregroundStyle(.secondary)
                     }
                     if d.softwareApplies {
                         Toggle(isOn: $d.softwareDim) { Row("Software brightness", "sun.min") }
                             .help(Self.softwareDimHelp)
+                    }
+                    if d.contrastApplies || !d.colorNames.isEmpty || d.dimApplies {
+                        DisclosureGroup("More", isExpanded: moreBinding(d.id)) {
+                            if d.contrastApplies {
+                                LabeledContent {
+                                    HStack(spacing: 6) {
+                                        TextField("Contrast", text: $d.contrast, prompt: Text("Not set"))
+                                            .labelsHidden().multilineTextAlignment(.trailing).frame(width: 64)
+                                            .help(Self.contrastHelp)
+                                        Text("%").foregroundStyle(.secondary).frame(width: 16, alignment: .leading)
+                                    }
+                                } label: { Row("Contrast", "circle.lefthalf.filled") }
+                                Text("0 to 100; empty leaves it to the monitor").font(.caption).foregroundStyle(.secondary)
+                            }
+                            if !d.colorNames.isEmpty { colorRows($d) }
+                            if d.dimApplies {
+                                LabeledContent {
+                                    HStack(spacing: 6) {
+                                        TextField("Dim below minimum", text: $d.dimBelow, prompt: Text("Off"))
+                                            .labelsHidden().multilineTextAlignment(.trailing).frame(width: 64)
+                                            .help(Self.dimBelowHelp)
+                                        Text("%").foregroundStyle(.secondary).frame(width: 16, alignment: .leading)
+                                    }
+                                } label: { Row("Dim below minimum", "light.min") }
+                                Text("0 to 90: how far the picture may go darker than the monitor's own lowest level; empty is off").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                     }
                     if let now = rightNow(d) {
                         LabeledContent("Right now") {
@@ -420,7 +490,8 @@ struct SettingsView: View {
         }
     }
 
-    var appPane: some View {
+    /// Everything here applies the moment it is changed; nothing waits for Save.
+    var generalPane: some View {
         Form {
             Section {
                 LabeledContent("Version") {
@@ -433,39 +504,76 @@ struct SettingsView: View {
                 }
             } header: { Text("About") }
             Section {
+                Toggle(isOn: Binding(get: { m.login }, set: { m.setLogin($0) })) {
+                    Row("Open at login", "power")
+                }
                 if m.hasBattery {
                     Toggle(isOn: Binding(get: { m.pauseOnBattery }, set: { m.setPause($0) })) {
                         Row("Pause on battery", "battery.50")
                     }
                 }
-                Toggle(isOn: Binding(get: { m.login }, set: { m.setLogin($0) })) {
-                    Row("Open at login", "power")
+            } header: { Text("Startup") }
+            Section {
+                Toggle(isOn: Binding(get: { checkUpdatesOn }, set: { setCheckUpdates($0) })) { Row("Automatically check for updates", "arrow.down.circle") }
+                HStack {
+                    Button("Check Now") { Task { await m.checkForUpdates(manual: true) }; StatusController.shared?.show() }
+                    Spacer()
                 }
-            } footer: {
-                Text("These apply right away.").font(.caption).foregroundStyle(.secondary)
+            } header: { Text("Updates") } footer: {
+                Text("Once a day Daylit asks GitHub whether a newer version is out and shows it in the panel. Nothing about you or your setup is sent. Check Now works either way.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section {
                 Toggle(isOn: Binding(get: { m.iCloudOn }, set: { m.setICloud($0); load() })) {
                     Row("Keep settings in iCloud Drive", "icloud")
                 }.disabled(iCloudBlocked != nil && !(m.iCloudOn && ConfigLocation.system.override == nil))   // on but signed out: it can still be turned off
-            } footer: {
-                Text(iCloudFooter).font(.caption).foregroundStyle(.secondary)
-            }
-            Section {
-                Toggle(isOn: $checkUpdatesOn) { Row("Automatically check for updates", "arrow.down.circle") }
-            } footer: {
-                Text("Once a day Daylit asks GitHub whether a newer version is out and shows it in the panel. Nothing about you or your setup is sent. Check for Updates… in the gear menu works either way.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            tvSection
-            Section {
                 LabeledContent("config.json") {
-                    Button("Open Config File") { m.openConfig() }
+                    HStack {
+                        Button("Open Config File") { m.openConfig() }
+                        Button("Reload Config") { m.reload(); load(); note = "Reloaded config.json." }
+                    }
                 }
-            } header: { Text("Advanced") } footer: {
-                Text(Config.displayPath + ". Everything in this window is saved there; other keys are kept. How often Daylit checks, when it counts as idle and how long hand-set levels survive a restart are under \"tuning\" → \"timing\" in the file.")
+            } header: { Text("Config") } footer: {
+                Text(iCloudFooter + " " + Config.displayPath + ". Everything in Settings is saved there; other keys are kept. How often Daylit checks, when it counts as idle and how long hand-set levels survive a restart are under \"tuning\" → \"timing\" in the file. Reload Config reads the file again and replaces what is typed in this window.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    /// Settings → Virtual Screens & TV Mode: extra screens (added and removed at once) and the TV mode fields (saved with Save).
+    var virtualPane: some View {
+        Form {
+            VirtualScreensForm(draft: virtualDraft)
+            tvSection
+        }
+    }
+
+    /// Applies "Automatically check for updates" now, writing only that key. The window's own copy of the file is refreshed, so the next Save does not mistake this write for someone else's.
+    func setCheckUpdates(_ on: Bool) {
+        let p = path
+        let now = ConfigLocation.open(at: p)
+        if let why = now.blockedReason { error = why + "; nothing was changed"; return }
+        if now != opened { error = "config.json changed while this window was open. Reload Config shows the new file."; return }
+        // Comments cannot be kept by a rewrite: refuse (the switch stays as it was) and say how to do it by hand.
+        if now.data.map(ConfigText.hasComments) == true {
+            error = "config.json has comments, which this change would remove. Set \"checkUpdates\" with Open Config File instead, or remove the comments."
+            return
+        }
+        do {
+            let out = try ConfigPatch.setCheckUpdates(on, in: now.data)
+            try FileManager.default.createDirectory(at: p.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try out.write(to: p, options: .atomic)
+            Log.write("settings: checkUpdates \(on ? "on" : "off")")
+            checkUpdatesOn = on
+            opened = ConfigLocation.open(at: p)
+            error = nil
+            m.reload()
+        } catch ConfigEditError.invalid(let why) {
+            error = why.replacingOccurrences(of: "config.json: ", with: "")
+        } catch ConfigEditError.notAnObject {
+            error = "config.json is not a JSON object; fix it with Open Config File."
+        } catch {
+            self.error = "config.json could not be read or saved: \(error.localizedDescription)"
         }
     }
 
@@ -488,7 +596,7 @@ struct SettingsView: View {
             }
             Toggle(isOn: $tvHiDPI) { Row("HiDPI (twice the pixels)", "rectangle.expand.vertical") }
         } header: { Text("TV mode") } footer: {
-            Text("For streaming to a TV (Turn On TV Mode in the gear menu, or Daylit --tv on). Empty fields use the default, shown in grey. Applies the next time TV mode turns on.")
+            Text("For streaming to a TV (Turn On TV Mode in the gear menu, or Daylit --tv on). Empty fields use the default, shown in grey. Saved with Save; applies the next time TV mode turns on.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -677,17 +785,19 @@ struct SettingsView: View {
 
     static let softwareDimHelp = "This monitor has no brightness control Daylit can use. Dim the picture itself instead: 100 is the full picture, 0 keeps 10% of its light. Off while the display is in HDR."
 
+    static let contrastHelp = "Set when the monitor is detected. Empty leaves it to the monitor."
+    static let colorHelp = "A color profile is set when you save and at each switch between light and dark mode; one you pick yourself stays until the next switch."
+
+    func moreBinding(_ id: String) -> Binding<Bool> {
+        Binding(get: { moreOpen.contains(id) }, set: { if $0 { moreOpen.insert(id) } else { moreOpen.remove(id) } })
+    }
+
     func caption(_ d: MonitorDraft) -> String {
         var s = coords == nil ? "Set a location to see the level right now."
             : previewLive == nil ? "Right now is a preview with the blind open; nothing changes until you save."
             : "Right now is a preview with the blind and lights as they are now; nothing changes until you save."
-        if showsNightLights { s += " Lights on: after sunset with the room lights on; empty keeps Night plus the room-lights boost." }
         if d.haLevels { s += " Home Assistant helpers set these levels; these apply only when it cannot be reached." }
-        if d.contrastApplies { s += " Contrast is set when the monitor is detected; empty leaves it to the monitor." }
         if d.colorShared { s += " Another monitor with the same name uses the same entry in config.json, so color choices are saved for the first one only." }
-        if !d.colorNames.isEmpty { s += " A color profile is set when you save and at each switch between light and dark mode; one you pick yourself stays until the next switch." }
-        if d.dimApplies { s += " With Dim below minimum on, the levels above are positions on one scale that continues below the monitor's lowest level; it is off while the display is in HDR." }
-        if d.softwareApplies { s += " With Software brightness on, the levels above dim the picture (100 is the full picture, 0 keeps 10% of its light); it is off while the display is in HDR." }
         return s
     }
 
@@ -729,9 +839,11 @@ struct SettingsView: View {
                                 colorNames: shared ? [] : ColorProfiles.fixedNames ?? [], colorProfile: cfg?.colorProfile, colorProfileDark: cfg?.colorProfileDark,
                                 colorByAppearance: cfg?.colorByAppearance ?? false, colorShared: shared, colorPreset: cfg?.colorPreset, colorPresetDark: cfg?.colorPresetDark)
         }
+        moreOpen = Set(monitors.filter(\.moreHasValue).map(\.id))
         if ColorProfiles.fixedNames == nil { loadColorNames() }
         error = opened.blockedReason   // an evicted or unreadable file shows defaults here; save() refuses until it reads
         note = opened.data.map(ConfigText.hasComments) == true ? "Saving removes the comments in config.json." : nil
+        loadedSignature = draftSignature
     }
 
     /// Fills the profile pickers once the installed profiles are read: one scan for every monitor, off the main thread
@@ -795,8 +907,6 @@ struct SettingsView: View {
         e.light = daylightSensor
         e.pushEditable = source == "homeAssistant"
         e.push = PushRule.saved(on: pushOn, loaded: pushLoaded)
-        e.checkUpdatesEditable = true
-        e.checkUpdates = checkUpdatesOn ? nil : false
         e.tuning = values
         e.themeRoom = themeRoom
         e.tv = tv
@@ -885,17 +995,25 @@ struct SettingsView: View {
 
 @MainActor enum SettingsWindow {
     static var window: NSWindow?
-    static func show(_ model: Daylit) {
+    /// `pane`: the page to show (the gear menu's Screens… asks for Screens); it also switches a window that is already open.
+    static func show(_ model: Daylit, pane: SettingsPane? = nil) {
         StatusController.shared?.close()
-        if let w = window { AppMenu.opened(w); w.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
+        if let w = window {
+            if let pane { SettingsNav.shared.request = pane }
+            AppMenu.opened(w); w.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return
+        }
         let w = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
         w.title = "Daylit Settings"; w.isReleasedWhenClosed = false
         w.titlebarAppearsTransparent = true; w.titleVisibility = .hidden   // the pane's own title sits there
-        w.contentViewController = NSHostingController(rootView: SettingsView(m: model, close: { window?.close() }, locator: Locator()))
+        w.contentViewController = NSHostingController(rootView: SettingsView(m: model, close: { window?.close() }, locator: Locator(), initialPane: pane ?? .brightness))
         w.center(); window = w; AppMenu.opened(w)
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
-            Task { @MainActor in window = nil }
+            Task { @MainActor in
+                window = nil
+                PictureWindows.refreshFilters()
+            }
         }
         NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil)
+        PictureWindows.refreshFilters()   // the open previews leave this window out too
     }
 }

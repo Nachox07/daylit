@@ -85,7 +85,7 @@ import DaylitCore
             ("panel-empty", AnyView(Panel(m: model([], source: .off)))),
             ("hud", AnyView(HUDView(label: "LG 27UP850", value: 72))),
         ].map { ($0.0, AnyView($0.1.background(PanelBackground(cornerRadius: 16)))) } + [
-            ("settings-displays", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator()))),
+            ("settings-brightness", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator()))),
             ("settings-automatic", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .automatic))),
             ("settings-homeassistant", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .homeAssistant))),
             ("settings-appearance", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .appearance))),
@@ -93,7 +93,9 @@ import DaylitCore
             ("settings-resolution-keep", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), screens: ScreenModes(preview: screenEntries, waiting: "uuid-1"), locator: Locator(), initialPane: .resolution))),
             ("settings-layouts", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), layoutScreens: ScreenLayouts(preview: layoutScreens, layouts: savedLayouts), locator: Locator(), initialPane: .layouts))),
             ("settings-layouts-keep", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), layoutScreens: ScreenLayouts(preview: layoutScreens, layouts: savedLayouts, waiting: "Desk"), locator: Locator(), initialPane: .layouts))),
-            ("settings-app", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .app))),
+            ("settings-screens", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), layoutScreens: ScreenLayouts(preview: layoutScreens, layouts: savedLayouts), windowChoices: [(1, "LG 27UP850"), (2, "Dell U2723QE")], locator: Locator(), initialPane: .screens))),
+            ("settings-virtual", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .virtual))),
+            ("settings-general", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .general))),
         ] + chartScenes()
     }
 

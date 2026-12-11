@@ -143,7 +143,7 @@ import VirtualDisplay
         resumable = false   // started again (asked or resuming): the log is followed for disconnects from here
         guard DLVirtualScreen.available() else { return "this macOS has no virtual screen support" }
         // A layout trial, or a screen Daylit turned off, is waiting on the same screens: TV mode would mirror them.
-        if ScreenLayouts.shared.holdsScreens { return "a display layout is waiting for Keep, or a screen is turned off (Settings → Layouts)" }
+        if ScreenLayouts.shared.holdsScreens { return "a display layout is waiting for Keep, or a screen is turned off (Settings → Screens)" }
         if let pid, !setWatch(pid) { return "the program that asked (pid \(pid)) has already exited" }
         let (chosen, problems) = TV.settings(model?.config.tv)
         settings = chosen

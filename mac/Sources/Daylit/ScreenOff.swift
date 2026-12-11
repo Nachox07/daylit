@@ -181,7 +181,7 @@ enum DisplaySleep {
         if SkyLight.found == nil { return "This macOS does not have the call Daylit needs for this, so nothing was changed." }
         if TVMode.shared.busy || model?.tvOn == true { return "TV mode is on. Turn it off first." }
         if ScreenLayouts.shared.busy || ScreenModes.shared.trials.needsTimer { return "A layout or resolution change is waiting for Keep. Answer it first." }
-        if !ScreenLayouts.shared.turnedOff.isEmpty { return "A screen is mirrored by Daylit (Settings → Layouts). Turn it back on first." }
+        if !ScreenLayouts.shared.turnedOff.isEmpty { return "A screen is mirrored by Daylit (Settings → Screens). Turn it back on first." }
         return nil
     }
 

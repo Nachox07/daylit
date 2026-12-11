@@ -39,7 +39,7 @@ static class HAClient {
     public static async Task<string?> Call(Config c, string path, object body) {
         if (c.HomeAssistant?.Url is not { } url) { LastError = "Home Assistant is not configured"; Transient = false; return null; }
         var tok = Token;   // one read: Load() can set it to null meanwhile
-        if (tok == null) { LastError = "No Home Assistant token (tray menu → Home Assistant token…)"; Transient = false; return null; }
+        if (tok == null) { LastError = "No Home Assistant token (Settings → Home Assistant → Token…)"; Transient = false; return null; }
         try {
             using var req = new HttpRequestMessage(HttpMethod.Post, url.TrimEnd('/') + path) {
                 Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json") };
