@@ -64,6 +64,9 @@
     {"name": "the location's sun wins", "fn": "elevation", "in": {"location": 30, "home": -20, "homeAge": 10}, "out": 30},
     {"name": "no location: a fresh Home Assistant reading is used", "fn": "elevation", "in": {"location": null, "home": -20, "homeAge": 600}, "out": -20},
     {"name": "no location: a reading older than an hour is not used", "fn": "elevation", "in": {"location": null, "home": -20, "homeAge": 3600}, "out": null},
-    {"name": "no location and no reading: no signal, never night by default", "fn": "elevation", "in": {"location": null, "home": null, "homeAge": null}, "out": null}
+    {"name": "no location and no reading: no signal, never night by default", "fn": "elevation", "in": {"location": null, "home": null, "homeAge": null}, "out": null},
+    {"name": "warmth switched off with a tint still on the display (a refused restore) is written away again", "fn": "shouldWrite", "in": {"next": 0, "written": 0, "held": true, "tintHeld": true}, "out": true},
+    {"name": "less warmth taken than asked is asked again", "fn": "shouldWrite", "in": {"next": 0.8, "written": 0.8, "held": true, "eased": true}, "out": true},
+    {"name": "nothing wanted and nothing held is left alone", "fn": "shouldWrite", "in": {"next": 0, "written": 0, "held": true, "tintHeld": false}, "out": false}
   ]
 }

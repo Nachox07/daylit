@@ -131,7 +131,7 @@ final class ParityTests: XCTestCase {
         func rgb(_ f: (r: Double, g: Double, b: Double)) -> [String: Any] { ["r": f.r, "g": f.g, "b": f.b] }
         switch fn {
         case "retryDue": return Warmth.retryDue(failedAt: optNum(i["failedAt"]), now: num(i["now"]))
-        case "shouldWrite": return Warmth.shouldWrite(next: num(i["next"]), written: num(i["written"]), held: bool(i["held"]))
+        case "shouldWrite": return Warmth.shouldWrite(next: num(i["next"]), written: num(i["written"]), held: bool(i["held"]), tintHeld: bool(i["tintHeld"]), eased: bool(i["eased"]))
         case "elevation": return Warmth.elevation(location: optNum(i["location"]), home: optNum(i["home"]), homeAge: optNum(i["homeAge"])).map { $0 as Any } ?? NSNull()
         case "effective": return Warmth.effective(optNum(i["v"]))
         case "amount": return Warmth.amount(elevation: num(i["elevation"]), nightOnly: bool(i["nightOnly"]))

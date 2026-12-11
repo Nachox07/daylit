@@ -481,17 +481,26 @@ static class Gamma {
 
     static Put Write(Display d, double factor, (double r, double g, double b) tint) {
         string key = d.Key;
+        // Two monitors in Duplicate mode share one screen name, so one ramp: a tint written there would reach the one that opted out.
+        if (d.SharedGdi) tint = Neutral;
         if (factor >= 1 && IsNeutral(tint)) return Restore(d) ? Put.Ok : Put.Error;
         if (d.Hdr) return Put.Error;
         if (stopped.Contains(key)) return Put.Stopped;
+        bool fresh = false;
         if (!saved.TryGetValue(key, out var orig)) {
-            // A ramp left by a crashed run is the original: what the display holds now is already dimmed.
-            if (pending.Remove(key, out var left)) orig = left;
+            // A ramp left by a crashed run is the original: what the display holds now is already dimmed. It stays in `pending`
+            // (and in the file) until this write has taken, so a failed attempt never loses it.
+            if (pending.TryGetValue(key, out var left)) orig = left;
             else { orig = new ushort[Size]; if (!Get(d.Gdi, orig)) return Put.Error; }
-            saved[key] = orig;
-            // Before the first change, so a crash after it can be undone. Warmth is not installed without that copy (a hard kill
-            // would leave the display tinted with no original to put back); dimming alone keeps its older best-effort rule.
-            if (!Persist() && !IsNeutral(tint)) { saved.Remove(key); Log.Write($"gamma: could not save a copy of the ramp of {d.Gdi}; warmth is not applied"); return Put.Error; }
+            saved[key] = orig; fresh = true;
+        }
+        // The copy of the original is saved before the first change, so a crash after it can be undone. Warmth is not installed
+        // without that copy, however the original came to be held (a hard kill would leave the display tinted with nothing to put
+        // back); dimming alone keeps its older best-effort rule.
+        if ((fresh || !backupOk) && !Persist() && !IsNeutral(tint)) {
+            if (fresh) saved.Remove(key);
+            Log.Write($"gamma: could not save a copy of the ramp of {d.Gdi}; warmth is not applied");
+            return Put.Error;
         }
         Put r = Put.Refused;
         for (int k = 0; k <= 4; k++) {
@@ -499,6 +508,7 @@ static class Gamma {
             r = Install(d.Gdi, Scaled(orig, factor, t));
             if (r == Put.Ok) {
                 applied[key] = factor; at[key] = d.Gdi; tintWanted[key] = tint; tintIn[key] = t;
+                if (pending.Remove(key)) Persist();
                 if (k > 0) Log.Write($"gamma: {d.Gdi} refused the warmth together with the dimming; the warmth was eased back to {100 - k * 25}% of what was asked");
                 return Put.Ok;
             }
@@ -507,6 +517,11 @@ static class Gamma {
         if (applied.TryGetValue(key, out var prev)) Install(d.Gdi, Scaled(orig, prev, TintOf(key))); else Restore(d);
         return r;
     }
+
+    /// Windows took less warmth than was asked for this display (a ramp that is too dark, or no copy to protect it): it is asked again.
+    public static bool Eased(Display d) { lock (gate) return tintWanted.TryGetValue(d.Key, out var w) && tintIn.TryGetValue(d.Key, out var i) && w != i; }
+    /// The warmth is still on the display (not neutral), whatever was asked for.
+    public static bool TintHeld(Display d) { lock (gate) return !IsNeutral(TintOf(d.Key)); }
 
     /// Puts one display's ramp back. True when it is back (or was never changed).
     public static bool Restore(Display d) {
@@ -542,10 +557,12 @@ static class Gamma {
     static void ResetStale(string key, string gdi, IReadOnlyList<Display> current) {
         var holder = current.FirstOrDefault(x => x.Gdi == gdi);
         if (holder == null || holder.Key == key || applied.ContainsKey(holder.Key) || holder.Hdr) return;
-        // Our ramp is still on that name: it goes back to what the name held before Daylit changed it, else to a plain ramp.
+        // Only a ramp that is still our own is taken off: whatever the new holder has loaded since (its own calibration) is left alone.
+        var cur = new ushort[Size];
+        if (!applied.TryGetValue(key, out var f) || !saved.TryGetValue(key, out var orig) || !Get(gdi, cur) || !Close(cur, Scaled(orig, f, TintOf(key)))) return;
         var linear = new ushort[Size];
         for (int c = 0; c < 3; c++) for (int i = 0; i < 256; i++) linear[c * 256 + i] = (ushort)(i * 257);
-        Install(gdi, saved.TryGetValue(key, out var was) ? was : linear);
+        Install(gdi, linear);
         Log.Write($"gamma: {gdi} now belongs to another monitor; its ramp was reset");
     }
 
@@ -574,26 +591,34 @@ static class Gamma {
     /// The ramp installed is the one Daylit set: another program (a colour profile loader, night light) may have replaced
     /// it. If not, it is set again; if that fails the display counts as undimmed. `ours`: Daylit itself just changed the
     /// colour profile, which can reset the ramp: that is not another program, so it never counts toward giving up.
-    public static void Verify(Display d, bool ours = false) {
+    /// True when the ramp is known to be Daylit's own (or was just adopted as the new original, or Daylit holds none here); false
+    /// when it could not be read or put right: nothing may be written over a ramp that was not read back.
+    public static bool Verify(Display d, bool ours = false) {
         lock (gate) {
             string key = d.Key;
-            if (!applied.TryGetValue(key, out var f) || !saved.TryGetValue(key, out var orig) || d.Hdr) return;
+            if (!applied.TryGetValue(key, out var f) || !saved.TryGetValue(key, out var orig) || d.Hdr) return true;
             var t = TintOf(key);
             var now = new ushort[Size];
-            if (!Get(d.Gdi, now) || Close(now, Scaled(orig, f, t))) return;
+            if (!Get(d.Gdi, now)) return false;
+            if (Close(now, Scaled(orig, f, t))) return true;
             // Another program replaced the ramp. The first time it counts as the display's new original and the factors go
             // on top; if it changes again within 10 minutes Daylit stops changing this display rather than fight.
             if (!ours) {
                 if (foreignAt.TryGetValue(key, out var seen) && DateTime.UtcNow - seen < TimeSpan.FromMinutes(10)) {
                     saved.Remove(key); applied.Remove(key); at.Remove(key); tintWanted.Remove(key); tintIn.Remove(key); stopped.Add(key); Persist();
                     Log.Write($"gamma: {d.Gdi} changed again by another program within 10 minutes; software dimming and warmth are off for it until a display change or reload");
-                    return;
+                    return true;
                 }
                 foreignAt[key] = DateTime.UtcNow;
             }
             Log.Write($"gamma: {d.Gdi} was " + (ours ? "reset by the colour profile change" : "changed by another program") + "; its ramp is now the original and the dimming and warmth go on top");
-            saved[key] = now; Persist();
-            if (Install(d.Gdi, Scaled(now, f, t)) != Put.Ok) { applied.Remove(key); at.Remove(key); tintWanted.Remove(key); tintIn.Remove(key); }
+            saved[key] = now;
+            // The copy must follow the new original: if it cannot be saved the warmth is dropped for now (the dimming keeps its
+            // older rule), and asked for again later, so a hard kill never brings back the previous profile's ramp with a tint on.
+            if (!Persist() && !IsNeutral(t)) { t = Neutral; Log.Write($"gamma: could not save a copy of the ramp of {d.Gdi}; warmth is off for it until it can"); }
+            if (Install(d.Gdi, Scaled(now, f, t)) != Put.Ok) { applied.Remove(key); at.Remove(key); tintWanted.Remove(key); tintIn.Remove(key); return false; }
+            tintIn[key] = t;
+            return true;
         }
     }
 
@@ -619,17 +644,18 @@ static class Gamma {
 
     /// Writes the copies of the originals (to a new file that then replaces the old one, so a failed write never leaves half a
     /// file). False when it could not.
+    static bool backupOk = true;   // the last Persist took
     static bool Persist() {
         try {
             var all = new Dictionary<string, ushort[]>(pending);
             foreach (var (k, v) in saved) all[k] = v;
-            if (all.Count == 0) { File.Delete(File_); return true; }
+            if (all.Count == 0) { File.Delete(File_); return backupOk = true; }
             Directory.CreateDirectory(Path.GetDirectoryName(File_)!);
             var tmp = File_ + ".tmp";
             File.WriteAllText(tmp, System.Text.Json.JsonSerializer.Serialize(all));
             File.Move(tmp, File_, overwrite: true);
-            return true;
-        } catch { return false; }   // the dimming still works; only the crash recovery is lost
+            return backupOk = true;
+        } catch { return backupOk = false; }   // the dimming still works; only the crash recovery is lost
     }
 }
 
@@ -644,6 +670,7 @@ sealed class Mon {
     public bool WarmNightOnly => Spec?.WarmthNightOnly == true;
     public double WarmDegree, WarmWritten;
     public DateTime? WarmFailedAt;             // when Windows last refused the warmth: tried again a minute later (Warmth.RetryDue)
+    public volatile bool ColorWriting;         // a colour profile write is under way (the ramp may change under it): warmth waits
     public DateTime ColorChangedAt;            // when Daylit last changed this monitor's colour profile (that can reset the ramp)
     public int? Cur, LastSet, LastTarget, Published;
     public int? Offset; public double? OffsetSun, OffsetAt;   // a hand-set level as a distance from the target (Rules.Decide)

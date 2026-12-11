@@ -277,7 +277,7 @@ enum DDC {
         var r = [CGGammaValue](repeating: 0, count: t.r.count), g = r, b = r
         var got: UInt32 = 0
         guard CGGetDisplayTransferByTable(id, UInt32(t.r.count), &r, &g, &b, &got) == .success, got > 0 else { return nil }
-        guard Int(got) == t.r.count else { return false }
+        guard Int(got) == t.r.count else { return nil }   // a table of another size is not a verdict either: never adopted from a short read
         let m = Warmth.tableFactors(dim: factor, tint: tint(id))
         let (fr, fg, fb) = (Float(m.r), Float(m.g), Float(m.b))
         return zip(r, t.r).allSatisfy { abs($0 - $1 * fr) < 0.02 } && zip(g, t.g).allSatisfy { abs($0 - $1 * fg) < 0.02 }

@@ -134,7 +134,7 @@ public class ParityTests {
         static JsonNode Rgb((double r, double g, double b) f) => new JsonObject { ["r"] = f.r, ["g"] = f.g, ["b"] = f.b };
         switch (fn) {
             case "retryDue": return Warmth.RetryDue(OptNum(i["failedAt"]), Num(i["now"]));
-            case "shouldWrite": return Warmth.ShouldWrite(Num(i["next"]), Num(i["written"]), Bool(i["held"]));
+            case "shouldWrite": return Warmth.ShouldWrite(Num(i["next"]), Num(i["written"]), Bool(i["held"]), Bool(i["tintHeld"]), Bool(i["eased"]));
             case "elevation": return Warmth.Elevation(OptNum(i["location"]), OptNum(i["home"]), OptNum(i["homeAge"]));
             case "effective": return Warmth.Effective(OptNum(i["v"]));
             case "amount": return Warmth.Amount(Num(i["elevation"]), Bool(i["nightOnly"]));

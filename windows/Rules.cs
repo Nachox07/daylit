@@ -1095,7 +1095,10 @@ public static class Warmth {
     }
     /// Whether the table needs a write: the degree moved enough, or Daylit no longer holds the display's table
     /// (a wake, a display change or a refused re-apply put it back) while some warmth is wanted.
-    public static bool ShouldWrite(double next, double written, bool held) => (next > 0 && !held) || Changed(written, next);
+    /// `tintHeld`: a warmth is still on the display though none is wanted (a refused restore): it is written away again.
+    /// `eased`: Windows took less warmth than asked (a ramp that is too dark): asked again, a minute apart.
+    public static bool ShouldWrite(double next, double written, bool held, bool tintHeld = false, bool eased = false) =>
+        (next > 0 && !held) || (next == 0 && tintHeld) || (next > 0 && eased) || Changed(written, next);
     /// The sun's elevation for warmth: the configured location's, else Home Assistant's last real reading if it is less than
     /// an hour old. null = no signal: the warmth stays where it is. (A substitute Home Assistant's brightness uses for a missing
     /// sun entity is not a reading: it must not be passed here.)

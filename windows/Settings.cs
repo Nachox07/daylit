@@ -802,7 +802,10 @@ sealed class SettingsWindow : Window {
             var more = new List<UIElement>();
             if (contrast != null) more.Add(Contrast(contrast));
             if (dim != null) more.Add(DimBelowBox(dim));
-            bool sharedEntry = !entryKeys.Add(MonitorMatch.Best(m.D.Friendly, matches) is int mi ? $"entry {mi}" : "new " + ConfigPatch.SuggestMatch(m.D.Friendly).ToLowerInvariant());
+            // As Save does: a monitor with no entry gets one, and a later monitor whose name contains its match takes that one.
+            int entryAt;
+            if (MonitorMatch.Best(m.D.Friendly, matches) is int mi) entryAt = mi; else { matches.Add(ConfigPatch.SuggestMatch(m.D.Friendly)); entryAt = matches.Count - 1; }
+            bool sharedEntry = !entryKeys.Add($"entry {entryAt}");
             if (sharedEntry) more.Add(Hint("Evening warmth is set on the first monitor that uses this entry in config.json."));
             else {
             var warmBox = new TextBox { Text = spec?.Warmth is double wv ? Fmt(wv) : "" };

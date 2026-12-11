@@ -1070,8 +1070,10 @@ public enum Warmth {
     }
     /// Whether the table needs a write: the degree moved enough, or Daylit no longer holds the display's table
     /// (a wake, a display change or a refused re-apply put it back) while some warmth is wanted.
-    public static func shouldWrite(next: Double, written: Double, held: Bool) -> Bool {
-        (next > 0 && !held) || changed(applied: written, next: next)
+    /// `tintHeld`: a warmth is still on the display though none is wanted (a refused restore): it is written away again.
+    /// `eased`: Windows took less warmth than asked (a ramp that is too dark): asked again, a minute apart.
+    public static func shouldWrite(next: Double, written: Double, held: Bool, tintHeld: Bool = false, eased: Bool = false) -> Bool {
+        (next > 0 && !held) || (next == 0 && tintHeld) || (next > 0 && eased) || changed(applied: written, next: next)
     }
     /// The sun's elevation for warmth: the configured location's, else Home Assistant's last real reading if it is less than
     /// an hour old. nil = no signal: the warmth stays where it is. (A substitute Home Assistant's brightness uses for a missing

@@ -336,7 +336,7 @@ sealed partial class Controller {
     static bool Warm(Mon m) => m.WarmDegree > 0 || !Gamma.IsNeutral(Gamma.Tint(m.D));
     /// The warmth timer runs only while a monitor has warmth set or still holds some: no wake-ups with warmth off everywhere.
     void SyncWarmTimer() {
-        bool need = Mons.Any(m => m.WarmStrength > 0 || Warm(m));
+        bool need = Mons.Any(m => (m.WarmStrength > 0 && CanWarm(m)) || Warm(m));   // HDR or Duplicate only: nothing to do, no wake-ups
         if (need && !warmTimer.IsEnabled) warmTimer.Start(); else if (!need && warmTimer.IsEnabled) warmTimer.Stop();
     }
 
@@ -350,7 +350,7 @@ sealed partial class Controller {
         var now = DateTime.UtcNow;
         double dt = seconds ?? Math.Min(10, Math.Max(0, (now - lastWarmAt).TotalSeconds));
         lastWarmAt = now;
-        double? elev = Mons.Any(m => m.WarmStrength > 0) ? WarmElevation() : null;
+        double? elev = Mons.Any(m => m.WarmStrength > 0 && CanWarm(m)) ? WarmElevation() : null;
         foreach (var m in Mons) {
             bool wasWarm = Warm(m);
             if (m.WarmStrength == 0 && !wasWarm) continue;   // off: never touched
@@ -364,17 +364,24 @@ sealed partial class Controller {
             }
             // First look at the ramp: a colour profile that was just set, or another program, may have replaced it, and a step
             // written over that would make the old ramp the one that comes back.
-            if (Gamma.Installed(m.D)) Gamma.Verify(m.D, now - m.ColorChangedAt < TimeSpan.FromSeconds(60));
+            // A colour profile write under way may change the ramp any moment: nothing is written over it until it is done.
+            if (m.ColorWriting) continue;
+            bool verified = !Gamma.Installed(m.D) || Gamma.Verify(m.D, now - m.ColorChangedAt < TimeSpan.FromSeconds(60));
             double target = m.WarmStrength == 0 ? 0
                 : elev is double e ? Warmth.Degree(m.WarmStrength, Warmth.Amount(e, m.WarmNightOnly))
                 : m.WarmDegree;
             double next = Warmth.Step(m.WarmDegree, target, dt);
             m.WarmDegree = next;
             // Written when it moved enough, and again when the ramp is no longer held (a display change, a wake, a refused re-apply).
-            if (!Warmth.ShouldWrite(next, m.WarmWritten, Gamma.Installed(m.D))) continue;
+            if (!Warmth.ShouldWrite(next, m.WarmWritten, Gamma.Installed(m.D), Gamma.TintHeld(m.D), Gamma.Eased(m.D))) continue;
+            if (!verified) continue;   // only over a ramp that was just read back as Daylit's own
             if (!Warmth.RetryDue(m.WarmFailedAt is DateTime f ? (f - DateTime.UnixEpoch).TotalSeconds : null, (now - DateTime.UnixEpoch).TotalSeconds)) continue;
             var put = Gamma.SetTint(m.D, next > 0 ? Warmth.Factors(next) : Gamma.Neutral);
-            if (put == Gamma.Put.Ok) { m.WarmWritten = next; m.WarmFailedAt = null; continue; }
+            if (put == Gamma.Put.Ok) {
+                m.WarmWritten = next;
+                m.WarmFailedAt = Gamma.Eased(m.D) ? now : null;   // took less than asked: what is installed is not recorded as the asked degree, it is asked again in a minute
+                continue;
+            }
             // Refused: the ramp is what it was (or the display is back to its own): the record says so, and it is tried again in a
             // minute, so a sunrise still clears a warmth that stayed on.
             if (m.WarmFailedAt == null) Log.Write($"display: {m.Label} did not take evening warmth ({put}); trying again every minute");
@@ -1058,12 +1065,15 @@ sealed partial class Controller {
                 if (!Equals(m.FailedProfile, settled)) {
                     var seen = mem.Profile;
                     m.ColorChangedAt = DateTime.UtcNow;   // before the write: the warmth timer must not take the profile's new ramp for another program's
+                    m.ColorWriting = true;
                     var (action, why) = await Task.Run(() => {
                         try {
                             var a = ColorRule.Decide(profile, ColorProfiles.Current(d), seen, period);
                             return (a, a == ColorRule.Action.Write ? ColorProfiles.Set(d, profile) : null);
                         } catch (Exception e) { return (ColorRule.Action.Write, e.Message); }
+                        finally { m.ColorWriting = false; }
                     });
+                    m.ColorChangedAt = DateTime.UtcNow;
                     if (action != ColorRule.Action.Skip && why == null) {
                         mem.Profile = settled;
                         if (action == ColorRule.Action.Write) m.ColorChangedAt = DateTime.UtcNow;

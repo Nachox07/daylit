@@ -428,8 +428,11 @@ import DaylitCore
             let next = Warmth.step(current: m.warmDegree, target: target, seconds: dt)
             mons[i].warmDegree = next
             // Written when it moved enough, and again when the tables were put back under it (a display change, a wake).
-            guard Warmth.shouldWrite(next: next, written: m.warmWritten, held: Gamma.installed(m.id)),
+            guard Warmth.shouldWrite(next: next, written: m.warmWritten, held: Gamma.installed(m.id), tintHeld: !Gamma.isNeutral(Gamma.tint(m.id))),
                   Warmth.retryDue(failedAt: m.warmFailedAt, now: now.timeIntervalSince1970) else { continue }
+            // Only over tables that were just read back as Daylit's own: a step written over a table that could not be read (or a
+            // profile's new one) would make the old table the one that comes back.
+            if Gamma.installed(m.id), Gamma.installedMatches(m.id, factor: m.softFactor) != true { continue }
             let t = next > 0 ? Warmth.factors(degree: next) : Gamma.neutral
             if Gamma.setTint(m.id, t) { mons[i].warmWritten = next; mons[i].warmFailedAt = nil; continue }
             // Refused: what is on the display is what was there (or nothing): the record says so, and it is tried again in a
@@ -510,6 +513,8 @@ import DaylitCore
         if probe != lastProbe { let first = lastProbe == nil; lastProbe = probe; if !first { redetect(); return } }
         applyContrast()   // one left pending while idle, also with no source or paused on battery
         applyColor()      // a switch of light / dark mode, from the system or from Daylit
+        // A colour profile Daylit just set resets the tables: look again at once, not at the next tick (30 s), warmth or not.
+        if colorChangedAt.values.contains(where: { Date().timeIntervalSince($0) < 60 }) { verifyPictures() }
         applyWarmth()     // local to this Mac and follows the sun: runs with no source, paused on battery and with Automatic off too
         let battery = Power.onBattery
         if battery != onBattery {

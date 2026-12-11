@@ -934,10 +934,13 @@ struct SettingsView: View {
         tvText = tvLoaded
         tvHiDPILoaded = c.tv?.hiDPI; tvHiDPI = c.tv?.hiDPI ?? true
         var entryKeys = Set<String>()   // the config entry each monitor saves into (ConfigPatch gives it to the first one only)
-        let matches = c.monitors?.map(\.match) ?? []
+        var matches = c.monitors?.map(\.match) ?? []
         monitors = m.mons.map { mon in
             let cfg = c.monitor(for: mon.name)
-            let entry = MonitorMatch.best(name: mon.name, matches: matches).map { "entry \($0)" } ?? "new " + CLI.suggestMatch(mon.name).lowercased()
+            // As Save does: a monitor with no entry gets one, and a later monitor whose name contains its match takes that one.
+            let entry: String
+            if let i = MonitorMatch.best(name: mon.name, matches: matches) { entry = "entry \(i)" }
+            else { matches.append(CLI.suggestMatch(mon.name)); entry = "entry \(matches.count - 1)" }
             let shared = !entryKeys.insert(entry).inserted
             let ha = cfg?.homeAssistant
             return MonitorDraft(id: mon.uuid, name: mon.name, label: cfg?.label ?? mon.name,
