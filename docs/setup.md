@@ -654,8 +654,11 @@ An idle computer, or one paused on battery, leaves the appearance alone.
 
 ## Push updates from Home Assistant
 
-On by default when the source is Home Assistant. To turn it off, switch off Settings → Home Assistant →
-Instant updates (Save applies it at once), or set `push: false` in the config file:
+On by default when the source is Home Assistant. Settings → Home Assistant → Updates shows what it is doing
+right now, for example *Live updates: connected — the screens follow Home Assistant within about a second.*,
+*Live updates: reconnecting — checking every 30 seconds meanwhile.* or *Live updates need a token.* There is no
+switch. If your proxy does not pass WebSockets, set `push: false` in the config file (Settings keeps the key as
+you wrote it, and the line then says the updates are off in the config file and how often Daylit checks):
 
 ```json
 "homeAssistant": {

@@ -113,7 +113,7 @@ flowchart LR
 
 Every 30 seconds, every 2 minutes on battery (and at once after wake, a display change or opening the panel; with
 [push updates](docs/setup.md#push-updates-from-home-assistant), within about 2 seconds of a change in Home Assistant) each app works out
-a target per monitor from three levels you choose: *day*, *blind closed* and *night*, in this order:
+a target per monitor from three levels you choose: *day*, *blind closed* and *night*, in this order. Settings → Home Assistant → Updates shows whether push updates are connected (read-only); turning them off (`homeAssistant.push: false`, for a proxy that blocks WebSockets) is a config-file option that Settings leaves as you wrote it:
 
 1. **The blind** picks the daytime level, between *blind closed* and *day*.
 2. **The sun** blends it with *night*: night below −3° elevation, full daytime from 12°.

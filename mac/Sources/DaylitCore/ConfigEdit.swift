@@ -87,10 +87,6 @@ public struct SettingsEdit: Equatable {
     public var monitors: [Monitor]
     public var haURL, autoSwitch, sun, cover, lights: String
     public var light = ""                     // homeAssistant.light: the daylight sensor
-    /// The window shows the Instant updates switch. When false, `homeAssistant.push` in the file is kept as it is.
-    public var pushEditable = false
-    /// homeAssistant.push; nil removes the key (on is the default), true or false is written as is.
-    public var push: Bool? = nil
     /// The window shows the "Automatically check for updates" switch. When false, `checkUpdates` in the file is kept as it is.
     public var checkUpdatesEditable = false
     /// checkUpdates; nil or true removes the key (on is the default), false is written as false.
@@ -136,7 +132,6 @@ public enum ConfigPatch {
             let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
             ha[k] = t.isEmpty ? nil : t
         }
-        if e.pushEditable { ha["push"] = e.push }
         root["homeAssistant"] = ha.isEmpty ? nil : ha
         if e.checkUpdatesEditable { root["checkUpdates"] = e.checkUpdates == false ? false : nil }
 

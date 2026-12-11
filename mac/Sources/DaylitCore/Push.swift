@@ -163,9 +163,38 @@ extension PushRule {
 
     /// homeAssistant.push: on unless the file says false (no key means on).
     public static func isOn(_ push: Bool?) -> Bool { push != false }
-    /// What the Settings window writes for its Instant updates switch: nothing when on (the default), unless the
-    /// file already said true; false when off, so it stays off.
-    public static func saved(on: Bool, loaded: Bool?) -> Bool? { on ? (loaded == true ? true : nil) : false }
+    /// "30 seconds", "2 minutes": whole minutes read as minutes.
+    public static func every(_ seconds: Double) -> String {
+        let s = Int(seconds.rounded())
+        if s >= 60 && s % 60 == 0 { return s == 60 ? "1 minute" : "\(s / 60) minutes" }
+        return s == 1 ? "1 second" : "\(s) seconds"
+    }
+    /// The read-only line in Settings → Home Assistant → Updates: what push is doing right now and what that means
+    /// for how fast the screens follow. Settings has no switch for it; `homeAssistant.push: false` is a config-file
+    /// option and Settings never rewrites it.
+    public static func statusLine(push: Bool?, source: Source, auto: Bool, paused: Bool, hasMonitors: Bool,
+                                  tokenStored: Bool, addressApproved: Bool, rejected: Bool, connected: Bool, onBattery: Bool,
+                                  pollSeconds: Double, batteryPollSeconds: Double) -> String {
+        let meanwhile = "checking every \(every(onBattery ? batteryPollSeconds : pollSeconds)) meanwhile"
+        if source != .homeAssistant { return "Live updates run when the source is Home Assistant." }
+        if !isOn(push) {
+            // Say what the checks are really doing: none while paused, or with nothing to drive.
+            let off = "Live updates are off in the config file (homeAssistant.push: false)."
+            if !auto { return off + " Checks are paused while Automatic is off." }
+            if paused { return off + " Checks are paused on battery." }
+            if !hasMonitors { return off + " There is no monitor to check." }
+            return off + " Daylit checks every \(every(pollSeconds)) (\(every(batteryPollSeconds)) on battery)."
+        }
+        if !tokenStored { return "Live updates need a token." }
+        // An address changed on another Mac (iCloud) or by hand waits for Use in the panel before the token goes there.
+        if !addressApproved { return "Live updates: waiting for you to approve the new Home Assistant address in the panel." }
+        if rejected { return "Live updates: Home Assistant rejected the token. Use Token… to paste a new one." }
+        if !auto { return "Live updates: paused while Automatic is off." }
+        if paused { return "Live updates: paused on battery." }
+        if !hasMonitors { return "Live updates: waiting for a monitor." }
+        if connected { return "Live updates: connected — the screens follow Home Assistant within about a second." }
+        return "Live updates: reconnecting — \(meanwhile)."
+    }
     /// Whether the socket should be open: push on, Home Assistant the source, Automatic on, not paused on
     /// battery, and a monitor to drive.
     public static func wanted(push: Bool?, source: Source, paused: Bool, auto: Bool, hasMonitors: Bool) -> Bool {

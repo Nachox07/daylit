@@ -253,6 +253,15 @@ sealed partial class Controller {
         timer.Start(); idleWatch.Start();
     }
 
+    /// The Settings window's live-updates line (PushRule.StatusLine) for what is running now.
+    public string PushStatusLine() {
+        bool onBattery = SettingsWindow.FixedOnBattery ?? Win.OnBattery;   // snapshots fix it: not this PC's power
+        bool paused = SettingsWindow.FixedOnBattery is bool b ? PauseOnBattery && b : Paused;
+        return PushRule.StatusLine(Cfg.HomeAssistant?.Push, Source, AutoOn, paused, Mons.Count > 0,
+            SettingsWindow.FixedTokenStored ?? Cred.Stored(Cfg.TokenName), true, push?.Problem != null, push?.Healthy == true, onBattery,
+            Cfg.Tuned.PollSeconds, Cfg.Tuned.BatteryPollSeconds);   // Windows has no per-address approval, so the address is always approved
+    }
+
     /// Opens or closes the push socket for the current config, source, pause, Automatic and monitors (PushRule.Wanted).
     bool forcePush;
     void SyncPush() {
