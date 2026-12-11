@@ -785,6 +785,8 @@ sealed record ShortcutRow(FixedShortcut Shortcut, string Title, string Detail, b
 
 static class ShortcutList {
     public const string InputNote = "Set up input switching to use this";
+    public const string VolumeNote = "No monitor reports a volume to use this on";
+    const string VolumeDetail = "The screen with the active window if it has a volume, else the first that does";
 
     /// The key shown after the modifiers.
     public static string Key(FixedShortcut s) => s switch {
@@ -793,15 +795,15 @@ static class ShortcutList {
     };
 
     /// The fixed rows in the window's order. `inputSwitching`: some monitor has an input it may be sent to (`inputs` and
-    /// `switchTo` in its config). `usbName`: the configured name of the USB switch, null when there is none; only macOS has one,
+    /// `switchTo` in its config). `volume`: some monitor reports a volume. `usbName`: the configured name of the USB switch, null when there is none; only macOS has one,
     /// so Windows always passes null and the row is left out.
-    public static List<ShortcutRow> Rows(bool inputSwitching, string? usbName) {
+    public static List<ShortcutRow> Rows(bool inputSwitching, bool volume, string? usbName) {
         var r = new List<ShortcutRow> {
             new(FixedShortcut.Sleep, "Sleep screens", "Every screen; move the mouse or press a key to wake them", true, null),
             new(FixedShortcut.TurnOff, "Turn off (keep USB)", "The screen with the active window; again to bring screens back", true, null),
-            new(FixedShortcut.SwitchInput, "Switch input", "The screen with the active window, to its switchTo input", inputSwitching, inputSwitching ? null : InputNote),
-            new(FixedShortcut.VolumeUp, "Volume up", "The screen with the active window", true, null),
-            new(FixedShortcut.VolumeDown, "Volume down", "The screen with the active window", true, null),
+            new(FixedShortcut.SwitchInput, "Switch input", "Sends a screen to its switchTo input: the one with the active window if it has one, else the first that does", inputSwitching, inputSwitching ? null : InputNote),
+            new(FixedShortcut.VolumeUp, "Volume up", VolumeDetail, volume, volume ? null : VolumeNote),
+            new(FixedShortcut.VolumeDown, "Volume down", VolumeDetail, volume, volume ? null : VolumeNote),
         };
         if (usbName != null) r.Add(new(FixedShortcut.Usb, $"Turn {usbName} off or on", "The USB switch", true, null));
         return r;

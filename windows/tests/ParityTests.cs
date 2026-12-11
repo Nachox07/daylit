@@ -216,7 +216,7 @@ public class ParityTests {
     static JsonNode? ShortcutCases(string fn, JsonObject i) {
         switch (fn) {
             case "rows":
-                return new JsonArray(ShortcutList.Rows(Bool(i["inputSwitching"]), OptStr(i["usbName"]))
+                return new JsonArray(ShortcutList.Rows(Bool(i["inputSwitching"]), Bool(i["volume"]), OptStr(i["usbName"]))
                     .Select(r => (JsonNode)new JsonArray(r.Title, ShortcutList.Key(r.Shortcut), r.Available, r.Note)).ToArray());
             case "powerTarget":
                 var t = ShortcutList.PowerTarget(Int(i["heldOff"]), i["candidates"]!.AsArray().Select(Int).ToList(), OptInt(i["focused"]));

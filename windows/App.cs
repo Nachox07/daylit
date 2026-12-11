@@ -615,7 +615,7 @@ sealed partial class Controller {
         panel.Hide();
         editingShortcuts = true;
         keys.Unregister();   // so pressing the current keys in the dialog records them instead of firing
-        ShortcutDialog.Edit(Settings.Up, Settings.Down, Settings.ThemeKey, ShortcutList.Rows(InputSwitchingSetUp, usbName: null), (up, down, theme) => {
+        ShortcutDialog.Edit(Settings.Up, Settings.Down, Settings.ThemeKey, ShortcutList.Rows(InputSwitchingSetUp, Mons.Any(x => x.Volume != null), usbName: null), (up, down, theme) => {
             bool brightnessOk = keys.Register(up, down);
             bool themeOk = keys.RegisterTheme(theme);
             if (!brightnessOk || !themeOk) {

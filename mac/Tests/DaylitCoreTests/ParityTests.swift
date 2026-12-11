@@ -336,7 +336,7 @@ final class ParityTests: XCTestCase {
     static func shortcuts(_ fn: String, _ i: [String: Any]) throws -> Any {
         switch fn {
         case "rows":
-            return ShortcutList.rows(inputSwitching: bool(i["inputSwitching"]), usbName: optStr(i["usbName"]))
+            return ShortcutList.rows(inputSwitching: bool(i["inputSwitching"]), volume: bool(i["volume"]), usbName: optStr(i["usbName"]))
                 .map { [$0.title, $0.shortcut.key, $0.available, $0.note.map { $0 as Any } ?? NSNull()] as [Any] }
         case "powerTarget":
             switch ShortcutList.powerTarget(heldOff: int(i["heldOff"]), candidates: (i["candidates"] as? [Any] ?? []).map { int($0) }, focused: optInt(i["focused"])) {

@@ -105,18 +105,6 @@ final class Keys {
             (mods & UInt32(controlKey) != 0 ? "⌃" : "") + (mods & UInt32(optionKey) != 0 ? "⌥" : "")
                 + (mods & UInt32(cmdKey) != 0 ? "⌘" : "") + char
         }
-        /// The same keys as a menu item shows them (display only: the global hot key does the work), or nil for a key a menu cannot draw.
-        var menuKey: (key: String, mods: NSEvent.ModifierFlags)? {
-            let special: [String: Int] = ["↑": NSUpArrowFunctionKey, "↓": NSDownArrowFunctionKey, "←": NSLeftArrowFunctionKey, "→": NSRightArrowFunctionKey,
-                                          "⇞": NSPageUpFunctionKey, "⇟": NSPageDownFunctionKey, "↖": NSHomeFunctionKey, "↘": NSEndFunctionKey]
-            let k = special[char].flatMap { UnicodeScalar($0).map { String(Character($0)) } } ?? char.lowercased()
-            guard k.count == 1 else { return nil }
-            var f: NSEvent.ModifierFlags = []
-            if mods & UInt32(controlKey) != 0 { f.insert(.control) }
-            if mods & UInt32(optionKey) != 0 { f.insert(.option) }
-            if mods & UInt32(cmdKey) != 0 { f.insert(.command) }
-            return (k, f)
-        }
     }
     static let mods = UInt32(controlKey | optionKey | cmdKey)
     static let defaultUp = Combo(key: UInt32(kVK_UpArrow), mods: mods, char: "↑")

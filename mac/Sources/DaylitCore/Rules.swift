@@ -870,17 +870,20 @@ public struct ShortcutRow: Equatable, Sendable {
 
 public enum ShortcutList {
     public static let inputNote = "Set up input switching to use this"
+    public static let volumeNote = "No monitor reports a volume to use this on"
 
     /// The fixed rows in the window's order. `inputSwitching`: some monitor has an input it may be sent to (`inputs` and
     /// `switchTo` in its config). `usbName`: the configured name of the USB switch, nil when there is none; only macOS has one,
     /// so Windows always passes nil and the row is left out.
-    public static func rows(inputSwitching: Bool, usbName: String?) -> [ShortcutRow] {
+    /// `volume`: some monitor reports a volume.
+    static let volumeDetail = "The screen with the active window if it has a volume, else the first that does"
+    public static func rows(inputSwitching: Bool, volume: Bool, usbName: String?) -> [ShortcutRow] {
         var r: [ShortcutRow] = [
             ShortcutRow(shortcut: .sleep, title: "Sleep screens", detail: "Every screen; move the mouse or press a key to wake them", available: true, note: nil),
             ShortcutRow(shortcut: .turnOff, title: "Turn off (keep USB)", detail: "The screen with the active window; again to bring screens back", available: true, note: nil),
-            ShortcutRow(shortcut: .switchInput, title: "Switch input", detail: "The screen with the active window, to its switchTo input", available: inputSwitching, note: inputSwitching ? nil : inputNote),
-            ShortcutRow(shortcut: .volumeUp, title: "Volume up", detail: "The screen with the active window", available: true, note: nil),
-            ShortcutRow(shortcut: .volumeDown, title: "Volume down", detail: "The screen with the active window", available: true, note: nil),
+            ShortcutRow(shortcut: .switchInput, title: "Switch input", detail: "Sends a screen to its switchTo input: the one with the active window if it has one, else the first that does", available: inputSwitching, note: inputSwitching ? nil : inputNote),
+            ShortcutRow(shortcut: .volumeUp, title: "Volume up", detail: volumeDetail, available: volume, note: volume ? nil : volumeNote),
+            ShortcutRow(shortcut: .volumeDown, title: "Volume down", detail: volumeDetail, available: volume, note: volume ? nil : volumeNote),
         ]
         if let usbName { r.append(ShortcutRow(shortcut: .usb, title: "Turn \(usbName) off or on", detail: "The USB switch", available: true, note: nil)) }
         return r

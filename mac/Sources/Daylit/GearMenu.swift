@@ -15,22 +15,29 @@ indirect enum GearEntry {
     case divider
 }
 
-/// A shortcut shown beside a menu item is only a label: the global hot key does the work. With the menu open, the key press can reach
-/// the item too, so a run that comes from a key equivalent is dropped.
+/// A shortcut shown beside a menu item is text and nothing else: no item anywhere gets a `keyEquivalent` or a SwiftUI
+/// `keyboardShortcut`, so AppKit has no binding that could run the action when the global hot key is pressed (a key equivalent
+/// would be a second, real binding next to the hot key, and the two could both fire). The Mac menu draws the keys as a
+/// right-aligned tab in the item's attributed title; the panel's SwiftUI menu adds them to the title in brackets.
 @MainActor enum Shown {
-    static func fromShortcut() -> Bool {
-        guard let e = NSApp.currentEvent, e.type == .keyDown else { return false }
-        return !e.modifierFlags.intersection([.control, .command]).isEmpty
+    /// "Title (⌃⌥⌘D)" for the SwiftUI menu.
+    static func title(_ title: String, _ keys: HotKeys.Combo?) -> String { keys.map { "\(title) (\($0.text))" } ?? title }
+
+    /// Draws `keys` at the right edge of each labelled item of `menu`, aligned in one column, in the menu's own font.
+    static func align(_ menu: NSMenu) {
+        let font = NSFont.menuFont(ofSize: 0)
+        let labelled = menu.items.filter { ($0.representedObject as? GearMenu.Runner)?.keys != nil }
+        guard !labelled.isEmpty else { return }
+        let widest = menu.items.filter { !$0.isSeparatorItem }.map { ($0.title as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        let para = NSMutableParagraphStyle()
+        para.tabStops = [NSTextTab(textAlignment: .right, location: ceil(widest) + 40)]
+        for i in labelled {
+            guard let keys = (i.representedObject as? GearMenu.Runner)?.keys else { continue }
+            let t = NSMutableAttributedString(string: i.title + "\t", attributes: [.font: font, .paragraphStyle: para])
+            t.append(NSAttributedString(string: keys.text, attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: para]))
+            i.attributedTitle = t
+        }
     }
-    /// AppKit's modifier flags as SwiftUI's (the two use different bit values).
-    static func modifiers(_ f: NSEvent.ModifierFlags) -> EventModifiers {
-        var m: EventModifiers = []
-        if f.contains(.control) { m.insert(.control) }
-        if f.contains(.option) { m.insert(.option) }
-        if f.contains(.command) { m.insert(.command) }
-        return m
-    }
-    static func guarded(_ run: @escaping () -> Void) -> () -> Void { { if !fromShortcut() { run() } } }
 }
 
 @MainActor enum GearMenu {
@@ -77,7 +84,7 @@ indirect enum GearEntry {
         if usb.enabled {
             usb.refresh()
             let turnOn = usb.state == .off || usb.state == .mixed
-            e.append(.button(usb.menuTitle, keys: hot.live(.usb)) { usb.request(on: turnOn) })
+            e.append(.button(usb.menuTitle, keys: usb.stateIsFresh ? hot.live(.usb) : nil) { usb.request(on: turnOn) })
         }
         if !e.isEmpty { e.append(.divider) }
         if m.tvOn { e.append(.button("Turn Off TV Mode") { TVMode.shared.stop("turned off from the menu") }) }
@@ -110,7 +117,7 @@ indirect enum GearEntry {
                     run()
                     if opensPanel { StatusController.shared?.show() }
                 }
-                if let k = keys?.menuKey { i.keyEquivalent = k.key; i.keyEquivalentModifierMask = k.mods }
+                (i.representedObject as? GearMenu.Runner)?.keys = keys   // drawn by Shown.align below, never bound
                 menu.addItem(i)
             case .toggle(let title, let isOn, let enabled, let set):
                 menu.addItem(item(title, state: isOn, enabled: enabled) { set(!isOn) })
@@ -120,6 +127,7 @@ indirect enum GearEntry {
                 menu.addItem(i)
             }
         }
+        Shown.align(menu)
         return menu
     }
 
@@ -132,10 +140,11 @@ indirect enum GearEntry {
         return i
     }
 
-    private final class Runner: NSObject {
+    fileprivate final class Runner: NSObject {
+        var keys: HotKeys.Combo?
         let run: () -> Void
         init(_ run: @escaping () -> Void) { self.run = run }
-        @MainActor @objc func fire() { if !Shown.fromShortcut() { run() } }
+        @objc func fire() { run() }
     }
 }
 
@@ -153,10 +162,7 @@ struct GearEntries: View {
         ForEach(entries.indices, id: \.self) { i in
             switch entries[i] {
             case .divider: Divider()
-            case .button(let title, _, let keys, let run):
-                if let k = keys?.menuKey, let c = k.key.first {
-                    Button(title, action: Shown.guarded(run)).keyboardShortcut(KeyEquivalent(c), modifiers: Shown.modifiers(k.mods))
-                } else { Button(title, action: run) }
+            case .button(let title, _, let keys, let run): Button(Shown.title(title, keys), action: run)
             case .toggle(let title, let isOn, let enabled, let set):
                 Toggle(title, isOn: Binding(get: { isOn }, set: set)).disabled(!enabled)
             case .submenu(let title, let inner): Menu(title) { GearEntries(entries: inner) }

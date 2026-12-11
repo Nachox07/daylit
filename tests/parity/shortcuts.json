@@ -1,11 +1,11 @@
 {
   "about": "The fixed keyboard shortcuts (FixedShortcut / ShortcutList in Rules): the rows the Keyboard Shortcuts window lists, as [title, key, available, note], and which menu item the turn-off key matches. `usbName` null: no USB switch (Windows never has one).",
   "cases": [
-    {"name": "nothing set up: input switching is greyed with what to do, the USB row is left out", "fn": "rows", "in": {"inputSwitching": false, "usbName": null},
-     "out": [["Sleep screens", "S", true, null], ["Turn off (keep USB)", "O", true, null], ["Switch input", "I", false, "Set up input switching to use this"], ["Volume up", "→", true, null], ["Volume down", "←", true, null]]},
-    {"name": "a monitor with an input to switch to: the row is live", "fn": "rows", "in": {"inputSwitching": true, "usbName": null},
+    {"name": "nothing set up: input switching and volume are greyed with what to do, the USB row is left out", "fn": "rows", "in": {"inputSwitching": false, "volume": false, "usbName": null},
+     "out": [["Sleep screens", "S", true, null], ["Turn off (keep USB)", "O", true, null], ["Switch input", "I", false, "Set up input switching to use this"], ["Volume up", "→", false, "No monitor reports a volume to use this on"], ["Volume down", "←", false, "No monitor reports a volume to use this on"]]},
+    {"name": "a monitor with an input to switch to: the row is live", "fn": "rows", "in": {"inputSwitching": true, "volume": true, "usbName": null},
      "out": [["Sleep screens", "S", true, null], ["Turn off (keep USB)", "O", true, null], ["Switch input", "I", true, null], ["Volume up", "→", true, null], ["Volume down", "←", true, null]]},
-    {"name": "a configured USB switch adds a row named after it", "fn": "rows", "in": {"inputSwitching": true, "usbName": "Desk hub"},
+    {"name": "a configured USB switch adds a row named after it", "fn": "rows", "in": {"inputSwitching": true, "volume": true, "usbName": "Desk hub"},
      "out": [["Sleep screens", "S", true, null], ["Turn off (keep USB)", "O", true, null], ["Switch input", "I", true, null], ["Volume up", "→", true, null], ["Volume down", "←", true, null], ["Turn Desk hub off or on", "U", true, null]]},
     {"name": "the turn-off key acts on the screen with the active window", "fn": "powerTarget", "in": {"heldOff": 0, "candidates": [0, 1], "focused": 1}, "out": 1},
     {"name": "two screens may be turned off and no active window is known: no item matches", "fn": "powerTarget", "in": {"heldOff": 0, "candidates": [0, 1], "focused": null}, "out": null},

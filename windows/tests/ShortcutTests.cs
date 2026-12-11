@@ -25,6 +25,6 @@ public class ShortcutRuleTests {
 public class ShortcutListTests {
     [Fact]
     public void TheListHasNoUsbRowWithoutASwitch() {
-        Assert.DoesNotContain(ShortcutList.Rows(true, null), r => r.Shortcut == FixedShortcut.Usb);
+        Assert.DoesNotContain(ShortcutList.Rows(true, true, null), r => r.Shortcut == FixedShortcut.Usb);
     }
 }

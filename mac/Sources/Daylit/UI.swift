@@ -542,7 +542,7 @@ struct ShortcutsView: View {
         let w = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
         w.title = "Daylit — Keyboard Shortcuts"; w.isReleasedWhenClosed = false
         let model = StatusController.shared?.model
-        let rows = ShortcutList.rows(inputSwitching: model?.inputSwitchingSetUp ?? false,
+        let rows = ShortcutList.rows(inputSwitching: model?.inputSwitchingSetUp ?? false, volume: model?.mons.contains { $0.volume != nil } ?? false,
                                      usbName: UsbSwitchController.shared.enabled ? UsbSwitchController.shared.name : nil)
         w.contentViewController = NSHostingController(rootView: ShortcutsView(up: HotKeys.shared.up, down: HotKeys.shared.down, theme: HotKeys.shared.theme, fixedRows: rows) { window?.close() })
         w.center(); window = w; AppMenu.opened(w)
