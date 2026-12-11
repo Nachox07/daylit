@@ -46,6 +46,8 @@ sealed class SettingsWindow : Window {
     readonly List<(Mon mon, TextBox label, Slider day, Slider blind, Slider night, TextBlock now, TextBlock caption, bool haLevels, TextBox? contrast,
                    TextBox nightLights, FrameworkElement nightLightsRow, string contrastLoaded, string nightLightsLoaded, TextBox? dim, string dimLoaded, CheckBox? soft, bool softLoaded)> rows = new();
     string? opened;
+    /// The evening warmth controls of each monitor shown, by Mon.Key: the strength box, the "only after sunset" switch, and what each held on load.
+    readonly Dictionary<string, (TextBox box, string loaded, CheckBox night, bool nightLoaded)> warm = new();
     /// The color pickers of each monitor shown, by Mon.Key.
     readonly Dictionary<string, ColorBoxes> colors = new();
 
@@ -301,7 +303,8 @@ sealed class SettingsWindow : Window {
     /// Everything typed in the window, as one text: it differs from what Load left when there is something to save.
     string DraftSignature() => string.Join("|", new[] { SourceTag, lat.Text, lon.Text, haUrl.Text, cover.Text, lights.Text, autoSwitch.Text, sun.Text, daylightSensor.Text,
         roomBox.IsChecked.ToString(), string.Join(",", tuneRows.OrderBy(r => r.Key).Select(r => r.Key + "=" + r.Value.box.Text)),
-        string.Join(";", rows.Select(r => string.Join("/", r.label.Text, r.day.Value, r.blind.Value, r.night.Value, r.contrast?.Text, r.nightLights.Text, r.dim?.Text, r.soft?.IsChecked))),
+        string.Join(";", rows.Select(r => string.Join("/", r.label.Text, r.day.Value, r.blind.Value, r.night.Value, r.contrast?.Text, r.nightLights.Text, r.dim?.Text, r.soft?.IsChecked,
+            warm.TryGetValue(r.mon.Key, out var w) ? w.box.Text + "/" + w.night.IsChecked : ""))),
         // the color pickers too: Save writes them, so a change there is an unsaved edit
         string.Join(";", colors.OrderBy(c => c.Key).Select(c => string.Join("/", Pick(c.Value.Profile), Pick(c.Value.ProfileDark), Pick(c.Value.Preset), Pick(c.Value.PresetDark), c.Value.ByAppearance.IsChecked))) });
 
@@ -709,6 +712,7 @@ sealed class SettingsWindow : Window {
     /// The dim below minimum box: empty is off.
     static FrameworkElement DimBelowBox(TextBox box) => OptionalNumber("Dim below minimum", box, "0 to 90: how far the picture may go darker than the monitor's own lowest level; empty is off");
 
+    const string WarmthHelp = "0 to 100: how much warmer (less blue) the picture gets in the evening, following the sun. Empty is off. Off in HDR. Use this or Windows Night light for this monitor, not both.";
     const string NightLightsHelp = "After sunset with the room lights on. Empty keeps Night plus the room-lights boost.";
     /// The "Lights on" row shows only with a lights entity: without one the lights count as off.
     bool ShowsNightLights => SourceTag == "homeAssistant" && lights.Text.Trim() != "";
@@ -759,7 +763,7 @@ sealed class SettingsWindow : Window {
         foreach (var (id, r) in tuneRows) r.box.Text = set.TryGetValue(id, out var v) ? Fmt(v) : "";
         roomBox.IsChecked = c.Tuning?.Theme?.Room ?? true;
 
-        monitors.Children.Clear(); rows.Clear(); colors.Clear();
+        monitors.Children.Clear(); rows.Clear(); colors.Clear(); warm.Clear();
         var external = app.Mons.Where(m => !m.D.Internal).ToList();
         if (external.Count == 0) monitors.Children.Add(Card("Monitors", new TextBlock { Text = "No external monitor connected. Plug one in to set its levels.", TextWrapping = TextWrapping.Wrap, Opacity = 0.75 }));
         profileNames = ColorProfiles.FixedNames != null ? Task.FromResult(ColorProfiles.FixedNames) : Task.Run(ColorProfiles.Names);
@@ -798,6 +802,13 @@ sealed class SettingsWindow : Window {
             var more = new List<UIElement>();
             if (contrast != null) more.Add(Contrast(contrast));
             if (dim != null) more.Add(DimBelowBox(dim));
+            var warmBox = new TextBox { Text = spec?.Warmth is double wv ? Fmt(wv) : "" };
+            var warmNight = new CheckBox { Content = "Only after sunset", IsChecked = spec?.WarmthNightOnly == true, Margin = new Thickness(0, 4, 0, 4),
+                ToolTip = "Warm only once the sun has set, instead of from just before sunset." };
+            warm[m.Key] = (warmBox, warmBox.Text, warmNight, spec?.WarmthNightOnly == true);
+            warmNight.Visibility = warmBox.Text.Trim() == "" ? Visibility.Collapsed : Visibility.Visible;
+            warmBox.TextChanged += (_, _) => warmNight.Visibility = warmBox.Text.Trim() == "" ? Visibility.Collapsed : Visibility.Visible;
+            more.Add(OptionalNumber("Evening warmth", warmBox, WarmthHelp)); more.Add(warmNight);
             bool sharedEntry = !entryKeys.Add(MonitorMatch.Best(m.D.Friendly, matches) is int mi ? $"entry {mi}" : "new " + ConfigPatch.SuggestMatch(m.D.Friendly).ToLowerInvariant());
             string? blocked = m.D.SharedGdi ? "Color settings are off while another display has the same screen name (Duplicate mode)."
                 : m.D.Hdr ? "Color profiles and presets are off while the display is in HDR."
@@ -806,7 +817,7 @@ sealed class SettingsWindow : Window {
             more.Add(BuildColor(m, spec, blocked).Panel);
             // Open from the start when one of its values is set, so a set value is never hidden.
             bool moreSet = !string.IsNullOrEmpty(contrast?.Text) || !string.IsNullOrEmpty(dim?.Text) || spec?.ColorProfile != null || spec?.ColorProfileDark != null
-                || spec?.ColorPreset != null || spec?.ColorPresetDark != null || spec?.ColorByAppearance == true;
+                || spec?.ColorPreset != null || spec?.ColorPresetDark != null || spec?.ColorByAppearance == true || spec?.Warmth != null;
             var moreStack = new StackPanel();
             foreach (var u in more) moreStack.Children.Add(u);
             card.Add(new Expander { Header = "More", IsExpanded = moreSet, Margin = new Thickness(0, 6, 0, 0), Content = moreStack });
@@ -895,6 +906,14 @@ sealed class SettingsWindow : Window {
                 if (!dimOk) { Say($"Dim below minimum for {r.label.Text} is 0 to {(int)DimBelow.MaxDim}, or empty for off.", true); return; }
                 dimBelow = dimValue; dimKeep = keepDim;
             }
+            int? warmth = null; bool warmEditable = false, warmNight = false;
+            if (warm.TryGetValue(r.mon.Key, out var wb)) {
+                var (warmOk, warmValue, warmKeep) = ContrastRule.ParseField(wb.box.Text, wb.loaded);
+                if (!warmOk) { Say($"Evening warmth for {r.label.Text} is 0 to 100, or empty for off.", true); return; }
+                warmNight = wb.night.IsChecked == true;
+                warmEditable = !warmKeep || warmNight != wb.nightLoaded;
+                warmth = warmKeep ? ContrastRule.ParseField(wb.loaded).value : warmValue;   // an untouched box with only the switch changed keeps its number
+            }
             int? lit = null;
             if (ShowsNightLights) {
                 // The same rule as contrast: 0 to 100, or empty for none.
@@ -905,7 +924,7 @@ sealed class SettingsWindow : Window {
             mons.Add(new SettingsEdit.Monitor(r.mon.D.Friendly, ConfigPatch.SuggestMatch(r.mon.D.Friendly), r.label.Text,
                                               Whole(r.day.Value), Whole(r.blind.Value), Whole(r.night.Value), contrast, r.contrast != null && !contrastKeep,
                                               lit, ShowsNightLights && !litKeep, dimBelow, r.dim != null && !dimKeep,
-                                              r.soft?.IsChecked == true, r.soft != null && (r.soft.IsChecked == true) != r.softLoaded) {
+                                              r.soft?.IsChecked == true, r.soft != null && (r.soft.IsChecked == true) != r.softLoaded, warmth, warmEditable, warmNight) {
                 ColorEditable = colors.TryGetValue(r.mon.Key, out var cs) && cs.Shown,
                 ColorProfile = colors.TryGetValue(r.mon.Key, out var c1) ? ProfileOf(c1.Profile, c1.ProfileShown, c1.LoadedProfile) : null,
                 ColorProfileDark = colors.TryGetValue(r.mon.Key, out var c2) ? ProfileOf(c2.ProfileDark, c2.ProfileShown, c2.LoadedProfileDark) : null,

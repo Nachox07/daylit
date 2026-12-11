@@ -11,7 +11,7 @@ final class ParityTests: XCTestCase {
     static let runners: [String: (String, [String: Any]) throws -> Any] = [
         "update.json": update, "ha-numbers.json": haNumbers, "levels.json": levels, "hold.json": hold,
         "config-load.json": config, "config-edit.json": configEdit, "suggest.json": suggest, "ha-cache.json": haCache, "read-state.json": readState,
-        "write-commit.json": writeCommitCase, "inputs.json": inputs, "volume.json": volume, "display-off.json": displayOff, "color.json": color, "dim-below.json": dimBelow, "soft-dim.json": softDim,
+        "write-commit.json": writeCommitCase, "inputs.json": inputs, "volume.json": volume, "display-off.json": displayOff, "color.json": color, "dim-below.json": dimBelow, "soft-dim.json": softDim, "warmth.json": warmth,
         "motion.json": motion, "push-status.json": pushStatus, "shortcuts.json": shortcuts, "sleep-screens.json": sleepScreens,
     ]
 
@@ -123,6 +123,31 @@ final class ParityTests: XCTestCase {
         case "parseField":
             let r = DimBelow.parseField(str(i["text"]))
             return ["ok": r.ok, "value": r.value.map { $0 as Any } ?? NSNull()]
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
+
+    static func warmth(_ fn: String, _ i: [String: Any]) throws -> Any {
+        func rgb(_ f: (r: Double, g: Double, b: Double)) -> [String: Any] { ["r": f.r, "g": f.g, "b": f.b] }
+        switch fn {
+        case "effective": return Warmth.effective(optNum(i["v"]))
+        case "amount": return Warmth.amount(elevation: num(i["elevation"]), nightOnly: bool(i["nightOnly"]))
+        case "degree": return Warmth.degree(strength: optNum(i["strength"]), amount: num(i["amount"]))
+        case "factors": return rgb(Warmth.factors(degree: num(i["degree"])))
+        case "step": return Warmth.step(current: num(i["current"]), target: num(i["target"]), seconds: num(i["seconds"]))
+        case "changed": return Warmth.changed(applied: num(i["applied"]), next: num(i["next"]))
+        case "tableFactors": return rgb(Warmth.tableFactors(dim: num(i["dim"]), degree: num(i["degree"])))
+        case "monotonic":
+            return (i["nightOnly"] as? [Any] ?? []).allSatisfy { n in
+                let night = (n as? NSNumber)?.boolValue ?? false
+                var last = 0.0
+                for k in 0...120 {
+                    let a = Warmth.amount(elevation: 30 - Double(k) * 0.5, nightOnly: night)
+                    if a < last { return false }
+                    last = a
+                }
+                return last == 1
+            }
         default: throw UnknownFunction(fn: fn)
         }
     }
@@ -277,6 +302,7 @@ final class ParityTests: XCTestCase {
                 m.colorProfile = optStr(j["colorProfile"]); m.colorProfileDark = optStr(j["colorProfileDark"])
                 m.colorPreset = optInt(j["colorPreset"]); m.colorPresetDark = optInt(j["colorPresetDark"])
                 m.colorByAppearance = bool(j["colorByAppearance"])
+                m.warmthEditable = bool(j["warmthEditable"]); m.warmth = optInt(j["warmth"]); m.warmthNightOnly = bool(j["warmthNightOnly"])
                 return m
             }
             let edit = SettingsEdit(source: str(e["source"]), latitude: optNum(e["latitude"]), longitude: optNum(e["longitude"]), monitors: monitors,

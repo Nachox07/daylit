@@ -23,6 +23,7 @@ public class ParityTests {
         ["display-off.json"] = DisplayOffCases,
         ["dim-below.json"] = DimBelowCases,
         ["soft-dim.json"] = SoftDimCases,
+        ["warmth.json"] = WarmthCases,
         ["motion.json"] = MotionCases,
         ["shortcuts.json"] = ShortcutCases,
         ["sleep-screens.json"] = SleepScreensCases,
@@ -125,6 +126,31 @@ public class ParityTests {
             case "parseField":
                 var (ok, value) = DimBelow.ParseField(Str(i["text"]));
                 return new JsonObject { ["ok"] = ok, ["value"] = value };
+            default: throw new UnknownFunction(fn);
+        }
+    }
+
+    static JsonNode? WarmthCases(string fn, JsonObject i) {
+        static JsonNode Rgb((double r, double g, double b) f) => new JsonObject { ["r"] = f.r, ["g"] = f.g, ["b"] = f.b };
+        switch (fn) {
+            case "effective": return Warmth.Effective(OptNum(i["v"]));
+            case "amount": return Warmth.Amount(Num(i["elevation"]), Bool(i["nightOnly"]));
+            case "degree": return Warmth.Degree(OptNum(i["strength"]), Num(i["amount"]));
+            case "factors": return Rgb(Warmth.Factors(Num(i["degree"])));
+            case "step": return Warmth.Step(Num(i["current"]), Num(i["target"]), Num(i["seconds"]));
+            case "changed": return Warmth.Changed(Num(i["applied"]), Num(i["next"]));
+            case "tableFactors": return Rgb(Warmth.TableFactors(Num(i["dim"]), Num(i["degree"])));
+            case "monotonic":
+                return i["nightOnly"]!.AsArray().All(n => {
+                    bool night = (bool)n!;
+                    double last = 0;
+                    for (int k = 0; k <= 120; k++) {
+                        double a = Warmth.Amount(30 - k * 0.5, night);
+                        if (a < last) return false;
+                        last = a;
+                    }
+                    return last == 1;
+                });
             default: throw new UnknownFunction(fn);
         }
     }
@@ -345,6 +371,7 @@ public class ParityTests {
                     new SettingsEdit.Monitor(Str(m["name"]), Str(m["suggestedMatch"]), Str(m["label"]), Int(m["day"]), Int(m["blindDown"]), Int(m["night"])) {
                         ColorEditable = Bool(m["colorEditable"]), ColorProfile = OptStr(m["colorProfile"]), ColorProfileDark = OptStr(m["colorProfileDark"]),
                         ColorPreset = OptInt(m["colorPreset"]), ColorPresetDark = OptInt(m["colorPresetDark"]), ColorByAppearance = Bool(m["colorByAppearance"]),
+                        Warmth = OptInt(m["warmth"]), WarmthEditable = Bool(m["warmthEditable"]), WarmthNightOnly = Bool(m["warmthNightOnly"]),
                     }).ToList();
                 var edit = new SettingsEdit(Str(e["source"]), OptNum(e["latitude"]), OptNum(e["longitude"]), monitors, OptStr(e["haURL"]) ?? "",
                                             OptStr(e["autoSwitch"]) ?? "", OptStr(e["sun"]) ?? "", OptStr(e["cover"]) ?? "", OptStr(e["lights"]) ?? "");

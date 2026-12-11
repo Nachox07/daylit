@@ -42,6 +42,9 @@
     {"name": "softwareDim true loads", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"softwareDim\": true}]}"}, "out": {"problem": "none", "source": "off"}},
     {"name": "dimBelow in range loads", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"dimBelow\": 60}]}"}, "out": {"problem": "none", "source": "off"}},
     {"name": "dimBelow above 90 is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"dimBelow\": 95}]}"}, "out": {"problem": "value", "source": "off"}},
-    {"name": "a negative dimBelow is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"dimBelow\": -1}]}"}, "out": {"problem": "value", "source": "off"}}
+    {"name": "a negative dimBelow is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"dimBelow\": -1}]}"}, "out": {"problem": "value", "source": "off"}},
+    {"name": "warmth in range loads", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"warmth\": 60, \"warmthNightOnly\": true}]}"}, "out": {"problem": "none", "source": "off"}},
+    {"name": "warmth above 100 is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"warmth\": 120}]}"}, "out": {"problem": "value", "source": "off"}},
+    {"name": "a negative warmth is a value problem", "fn": "parse", "in": {"text": "{\"monitors\": [{\"match\": \"Dell\", \"warmth\": -1}]}"}, "out": {"problem": "value", "source": "off"}}
   ]
 }

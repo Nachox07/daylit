@@ -163,6 +163,10 @@ struct MonitorDraft: Identifiable {
     let softwareApplies: Bool      // no hardware control and no HDR: "Software brightness" is shown
     var softwareDim = false
     var softwareDimLoaded = false
+    var warmth = ""                // evening warmth, 0 to 100: empty = not set (off)
+    var warmthLoaded = ""
+    var warmthNightOnly = false    // warm only once the sun has set
+    var warmthNightOnlyLoaded = false
     var colorNames: [String] = []  // display profiles to pick from; empty: no pickers, and the file's color keys are kept
     var colorProfile: String? = nil, colorProfileDark: String? = nil   // nil = leave the profile alone
     var colorByAppearance = false  // one profile for light mode and one for dark
@@ -171,12 +175,12 @@ struct MonitorDraft: Identifiable {
 
     /// What the user can type here, as text (not the installed profile names, which arrive after the window opens).
     var signature: String {
-        [id, label, "\(day)", "\(blindDown)", "\(night)", contrast, nightLights, dimBelow, "\(softwareDim)",
+        [id, label, "\(day)", "\(blindDown)", "\(night)", contrast, nightLights, dimBelow, "\(softwareDim)", warmth, "\(warmthNightOnly)",
          colorProfile ?? "-", colorProfileDark ?? "-", "\(colorByAppearance)"].joined(separator: "/")
     }
     /// A value the "More" group holds is set: the group starts open, so a set value is never hidden.
     var moreHasValue: Bool {
-        !contrast.isEmpty || !dimBelow.isEmpty || colorProfile != nil || colorProfileDark != nil || colorPreset != nil || colorPresetDark != nil || colorByAppearance
+        !contrast.isEmpty || !dimBelow.isEmpty || !warmth.isEmpty || colorProfile != nil || colorProfileDark != nil || colorPreset != nil || colorPresetDark != nil || colorByAppearance
     }
 }
 
@@ -385,7 +389,7 @@ struct SettingsView: View {
                         Toggle(isOn: $d.softwareDim) { Row("Software brightness", "sun.min") }
                             .help(Self.softwareDimHelp)
                     }
-                    if d.contrastApplies || !d.colorNames.isEmpty || d.dimApplies {
+                    do {
                         DisclosureGroup("More", isExpanded: moreBinding(d.id)) {
                             if d.contrastApplies {
                                 LabeledContent {
@@ -409,6 +413,18 @@ struct SettingsView: View {
                                     }
                                 } label: { Row("Dim below minimum", "light.min") }
                                 Text("0 to 90: how far the picture may go darker than the monitor's own lowest level; empty is off").font(.caption).foregroundStyle(.secondary)
+                            }
+                            LabeledContent {
+                                HStack(spacing: 6) {
+                                    TextField("Evening warmth", text: $d.warmth, prompt: Text("Off"))
+                                        .labelsHidden().multilineTextAlignment(.trailing).frame(width: 64)
+                                        .help(Self.warmthHelp)
+                                    Text("%").foregroundStyle(.secondary).frame(width: 16, alignment: .leading)
+                                }
+                            } label: { Row("Evening warmth", "moon.stars") }
+                            Text(Self.warmthHelp).font(.caption).foregroundStyle(.secondary)
+                            if !d.warmth.trimmingCharacters(in: .whitespaces).isEmpty {
+                                Toggle(isOn: $d.warmthNightOnly) { Row("Only after sunset", "sunset") }
                             }
                         }
                     }
@@ -874,6 +890,7 @@ struct SettingsView: View {
     }
     static let nightLightsHelp = "After sunset with the room lights on. Empty keeps Night plus the room-lights boost."
 
+    static let warmthHelp = "0 to 100: how much warmer (less blue) the picture gets in the evening, following the sun. Empty is off. Off in HDR. Use this or the system's Night Shift for this monitor, not both."
     static let dimBelowHelp = "How far the picture may go darker than the monitor's own lowest level, 0 to 90. 60 lets it fall to 40% of that light. Empty is off."
 
     static let softwareDimHelp = "This monitor has no brightness control Daylit can use. Dim the picture itself instead: 100 is the full picture, 0 keeps 10% of its light. Off while the display is in HDR."
@@ -930,6 +947,8 @@ struct SettingsView: View {
                                 dimBelowLoaded: cfg?.dimBelow.map { Self.fmt($0) } ?? "",
                                 softwareApplies: mon.softwareCapable || mon.control == .software,
                                 softwareDim: cfg?.softwareDim == true, softwareDimLoaded: cfg?.softwareDim == true,
+                                warmth: cfg?.warmth.map { Self.fmt($0) } ?? "", warmthLoaded: cfg?.warmth.map { Self.fmt($0) } ?? "",
+                                warmthNightOnly: cfg?.warmthNightOnly == true, warmthNightOnlyLoaded: cfg?.warmthNightOnly == true,
                                 colorNames: shared ? [] : ColorProfiles.fixedNames ?? [], colorProfile: cfg?.colorProfile, colorProfileDark: cfg?.colorProfileDark,
                                 colorByAppearance: cfg?.colorByAppearance ?? false, colorShared: shared, colorPreset: cfg?.colorPreset, colorPresetDark: cfg?.colorPresetDark)
         }
@@ -982,6 +1001,13 @@ struct SettingsView: View {
                 let (ok, v, keep) = DimBelow.parseField(d.dimBelow, unchangedFrom: d.dimBelowLoaded)
                 if !ok { error = "Dim below minimum for \(d.label) is 0 to \(Int(DimBelow.maxDim)), or empty for off."; return nil }
                 me.dimBelowEditable = !keep; me.dimBelow = v
+            }
+            do {
+                let (ok, v, keep) = ContrastRule.parseField(d.warmth, unchangedFrom: d.warmthLoaded)
+                if !ok { error = "Evening warmth for \(d.label) is 0 to 100, or empty for off."; return nil }
+                me.warmthEditable = !keep || d.warmthNightOnly != d.warmthNightOnlyLoaded
+                me.warmth = keep ? ContrastRule.parseField(d.warmthLoaded).value : v   // an untouched box with only the switch changed keeps its number
+                me.warmthNightOnly = d.warmthNightOnly
             }
             if d.softwareApplies { me.softwareDimEditable = d.softwareDim != d.softwareDimLoaded; me.softwareDim = d.softwareDim }
             if showsNightLights {

@@ -127,7 +127,7 @@ in the same place. On macOS Daylit also notices the change within a few seconds.
 |---|---|
 | `source` | `off`, `sun` or `homeAssistant`. Default: `homeAssistant` when a `homeAssistant.url` is set, else `sun` when a `location` is set, else `off`. |
 | `location` | `latitude` and `longitude` (city level is enough). Needed for `sun`; with Home Assistant it is the fallback. |
-| `monitors` | Per-monitor overrides, matched by `match` (any case-insensitive part of the monitor's name). `label`, the levels `day`, `blindDown`, `night` (0–100, defaults 70/40/20; a value outside that range is a config problem, and a Home Assistant value above 100 counts as 100), an optional `nightLights` (0–100, [Lights on level](#lights-on-level)), an optional fixed `contrast` (0–100, [details](#contrast)), optional `inputs` and `switchTo` ([input switching](#switching-the-monitors-input)), an optional `dimBelow` (0–90, [details](#dim-below-minimum)), the color keys `colorProfile`, `colorProfileDark`, `colorPreset`, `colorPresetDark` and `colorByAppearance` ([details](#color-profile-and-color-preset)), an optional `softwareDim` (`true`: [software brightness](#software-brightness) for a monitor with no brightness control) and, on macOS, `control` (`native` or `ddc`). |
+| `monitors` | Per-monitor overrides, matched by `match` (any case-insensitive part of the monitor's name). `label`, the levels `day`, `blindDown`, `night` (0–100, defaults 70/40/20; a value outside that range is a config problem, and a Home Assistant value above 100 counts as 100), an optional `nightLights` (0–100, [Lights on level](#lights-on-level)), an optional fixed `contrast` (0–100, [details](#contrast)), optional `inputs` and `switchTo` ([input switching](#switching-the-monitors-input)), an optional `dimBelow` (0–90, [details](#dim-below-minimum)), the color keys `colorProfile`, `colorProfileDark`, `colorPreset`, `colorPresetDark` and `colorByAppearance` ([details](#color-profile-and-color-preset)), an optional `softwareDim` (`true`: [software brightness](#software-brightness) for a monitor with no brightness control), an optional `warmth` (0–100) with `warmthNightOnly` ([evening warmth](#evening-warmth)) and, on macOS, `control` (`native` or `ddc`). |
 | `homeAssistant` | `url`, `tokenName` (default `daylit-home-assistant`) and the entities `autoSwitch`, `sun`, `cover`, `lights` and `light` (a daylight sensor, see [Clouds](#clouds-a-daylight-sensor)), each optional. |
 | `checkUpdates` | `false` stops the daily check for a newer version and its line in the panel (default `true`; also Settings → General, [details](#updates)). |
 | `pauseOnBattery` | Starting value of *Pause on battery* in Settings → General (default `true`); the app remembers your choice. |
@@ -658,6 +658,41 @@ hardware range: here there is no hardware range, and the whole scale is the pict
   picture is put back at the level last set (otherwise it would read as a change by hand).
 - If another program replaces the colour table (a profile loader, night shift), Daylit notices at the next regular
   check, after a display change or wake, and sets its own again; if that fails the monitor shows its full picture.
+
+## Evening warmth
+
+Blue light in the evening keeps some people awake. `"warmth": 60` in a monitor's entry (or the *Evening warmth* box under
+*More* in Settings → Brightness, with an *Only after sunset* switch once a strength is typed; empty is off) makes the picture
+warmer after sunset and back to normal through dawn. Without the key nothing changes and Daylit never touches that monitor's
+colour table.
+
+- **The strength.** 0–100 (above 100 is refused). 100 is the full warm white point: red untouched, green at 75 % and blue at
+  54 %, about 3400 K against a 6500 K screen. 50 is half way there (green 87.5 %, blue 77 %). Each channel of the display's colour
+  table is multiplied by its own factor, so it is a tint, not a dimming.
+- **It follows the sun, and only the sun.** The amount is 0 in daylight, rises smoothly (an ease in and out) as the sun's
+  elevation falls from 4° to −8° and stays at the full strength below that; with `"warmthNightOnly": true` it waits until the sun
+  has set (0° to −12°). Then it falls back the same way at dawn. The blind and the room lights, which move the brightness, do not
+  move the warmth. The sun comes from `location` (the same sun as the brightness), or, with no location, from the last Home
+  Assistant answer less than an hour old; with neither the warmth stays where it is.
+- **It glides.** A change in the target (a start, a wake, a reload, HDR going off) takes up to two minutes for the whole range,
+  and the sun's own change is far slower than that. Warmth runs by itself, also with no source, paused on battery and with
+  Automatic off.
+- **With dimming.** *Dim below minimum* and *Software brightness* share the display's colour table with the warmth: one
+  write holds the dim factor times each channel's warmth, so the two do not undo each other. On Windows, a ramp that is too dark is
+  refused (see [Dim below minimum](#dim-below-minimum)); Daylit then eases the warmth back by quarters until the ramp is taken, so the
+  dimming wins.
+- **HDR.** Colour tables do nothing in HDR, so there the warmth is off and the table goes back (the log says so); it glides in
+  again when HDR is off. Windows uses its HDR state from the last display check; macOS uses the screen's extended-range
+  headroom, as for dimming.
+- **Restored** on quit, at every exit that Daylit can see, and, like dimming, by the system when the process ends (macOS), and from the saved copy at
+  the next start after a crash (Windows). A display change or a wake puts the warmth back at the point the glide was.
+- **Colour profile.** A colour profile Daylit sets (Settings → *Color profile*, [details](#color-profile-and-color-preset)) resets the
+  colour table. Daylit checks the table right after it changes a profile; a table that is not the one it wrote is taken as the
+  profile's, and the warmth and dimming go on top, without counting as another program's interference.
+- **One at a time with the system's night mode.** macOS Night Shift and Windows Night light also change the colour table. Use one of them for a monitor, not both: turn the system's off for that monitor (Night Shift: System
+  Settings → Displays → Night Shift → Schedule *Off*; Night light: Settings → System → Display → Night light off), or leave
+  `warmth` unset. If another program replaces the table, Daylit takes the new table as the original once and puts its warmth on top; if
+  it changes again within 10 minutes Daylit stops changing that display until a display change or reload (the log says so).
 
 ## Light and dark mode
 

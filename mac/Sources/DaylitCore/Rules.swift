@@ -1005,3 +1005,69 @@ public struct DeviceWake {
     /// A keyboard or mouse appeared. True when the screens should wake: it is one that went away during this sleep.
     public mutating func added(_ id: String) -> Bool { enabled && sleeping && armed.remove(id) != nil }
 }
+
+/// Warmer colours in the evening (config `warmth` 0–100 and `warmthNightOnly`, per monitor, default off). The colour
+/// tables are multiplied per channel, so the picture loses blue first, then a little green, and red stays.
+/// It follows the sun only (not the blind or the room lights): the amount is 0 in daylight, rises through dusk to the
+/// full strength and falls back through dawn.
+///   amount  = smoothstep of the sun's elevation from `start` (0) down to `end` (1); the window is 4° to −8° by default
+///             and 0° to −12° with `warmthNightOnly` (nothing until the sun has set)
+///   degree  = strength / 100 * amount                               (0 = untouched, 1 = the full warm white point)
+///   factor  = 1 + (full − 1) * degree, per channel                  full = red 1.00, green 0.75, blue 0.54 (≈ 3400 K against 6500 K)
+/// The table of a display is its own saved table times the dim factor (DimBelow, SoftDim) times that channel's factor:
+/// one owner of the table, one write.
+public enum Warmth {
+    /// The strongest `warmth`: 100 is the full warm white point.
+    public static let maxStrength: Double = 100
+    /// The channel factors at full strength (about 3400 K against 6500 K): red is never reduced.
+    public static let full: (r: Double, g: Double, b: Double) = (1.0, 0.75, 0.54)
+    /// Sun elevation, in degrees, where the warming starts and where it is complete.
+    public static func window(nightOnly: Bool) -> (start: Double, end: Double) { nightOnly ? (0, -12) : (4, -8) }
+    /// Seconds a change from nothing to full strength takes when it is not the sun's doing (a start, a wake, a reload).
+    public static let glideSeconds: Double = 120
+    /// A change in degree smaller than this is not written to the table.
+    public static let minChange: Double = 0.004
+    static func round4(_ x: Double) -> Double { (x * 10000).rounded(.toNearestOrAwayFromZero) / 10000 }
+
+    /// The configured strength as used: unset, not a number or 0 or less is off; above 100 is 100.
+    public static func effective(_ configured: Double?) -> Double {
+        guard let c = configured, c.isFinite, c > 0 else { return 0 }
+        return min(c, maxStrength)
+    }
+    /// How far the evening has come, 0 (daylight) to 1 (fully dark), by the sun's elevation.
+    public static func amount(elevation: Double, nightOnly: Bool) -> Double {
+        guard elevation.isFinite else { return 0 }
+        let w = window(nightOnly: nightOnly)
+        let t = min(1, max(0, (w.start - elevation) / (w.start - w.end)))
+        return round4(t * t * (3 - 2 * t))
+    }
+    /// The warming now, 0 to 1: the configured strength times how far the evening has come.
+    public static func degree(strength: Double?, amount: Double) -> Double {
+        round4(effective(strength) / maxStrength * min(1, max(0, amount.isFinite ? amount : 0)))
+    }
+    /// What each channel of the table is multiplied by at a degree (1 = untouched).
+    public static func factors(degree: Double) -> (r: Double, g: Double, b: Double) {
+        let d = degree.isFinite ? min(1, max(0, degree)) : 0
+        return (round4(1 + (full.r - 1) * d), round4(1 + (full.g - 1) * d), round4(1 + (full.b - 1) * d))
+    }
+    /// One glide step from `current` toward `target` over `seconds`: never faster than `glideSeconds` for the whole range.
+    public static func step(current: Double, target: Double, seconds: Double) -> Double {
+        guard current.isFinite, target.isFinite else { return 0 }
+        let most = max(0, seconds.isFinite ? seconds : 0) / glideSeconds
+        if abs(target - current) <= most { return target }
+        return round4(target > current ? current + most : current - most)
+    }
+    /// Whether the table needs writing: the degree moved by `minChange`, or it reached or left zero.
+    public static func changed(applied: Double, next: Double) -> Bool {
+        abs(next - applied) >= minChange || ((next == 0) != (applied == 0))
+    }
+    /// What each channel of the display's own table is multiplied by: the dim factor and the warmth together.
+    public static func tableFactors(dim: Double, degree: Double) -> (r: Double, g: Double, b: Double) {
+        tableFactors(dim: dim, tint: factors(degree: degree))
+    }
+    /// The same for channel factors already worked out (what the colour table code holds).
+    public static func tableFactors(dim: Double, tint f: (r: Double, g: Double, b: Double)) -> (r: Double, g: Double, b: Double) {
+        let d = dim.isFinite ? min(1, max(0, dim)) : 1
+        return (round4(d * f.r), round4(d * f.g), round4(d * f.b))
+    }
+}

@@ -167,15 +167,21 @@ enum DDC {
     }
 }
 
-/// Software dimming below the monitor's lowest level (DaylitCore DimBelow): the display's colour tables multiplied
-/// by a factor. The tables in force are saved the first time and the dimmed ones are those times the factor, so
-/// the display's own curve is kept, not replaced. macOS puts every table back when the process ends (quit or
-/// crash), and `restoreAll` does it earlier on a display change and when the app terminates.
+/// Software dimming below the monitor's lowest level (DaylitCore DimBelow) and the evening warmth (DaylitCore Warmth): the
+/// display's colour tables multiplied per channel, the dim factor on all three and the warmth on each of its own. The
+/// tables in force are saved the first time and the written ones are those times the factors, so the display's own curve
+/// is kept, not replaced. This is the one owner of a display's tables: dimming and warmth are written together, so neither
+/// undoes the other. macOS puts every table back when the process ends (quit or crash), and `restoreAll` does it earlier
+/// on a display change and when the app terminates.
 /// Colour tables do nothing while the display is in HDR (macOS ignores them there, and says nothing), so
 /// `isHDR` is how Daylit knows not to use this.
 @MainActor enum Gamma {
+    typealias Tint = (r: Double, g: Double, b: Double)
+    static let neutral: Tint = (1, 1, 1)
     private struct Tables { var r: [Float], g: [Float], b: [Float] }
     private static var saved: [CGDirectDisplayID: Tables] = [:]
+    private static var factors: [CGDirectDisplayID: Double] = [:]      // the dim factor in force on a display Daylit changed
+    private static var tints: [CGDirectDisplayID: Tint] = [:]          // the warmth in force there
     private static var stopped: Set<CGDirectDisplayID> = []            // another program keeps changing the tables: hands off until a display change or reload
     private static var foreignAt: [CGDirectDisplayID: Date] = [:]      // when the tables were last found changed by another program
     /// A display change or reload: Daylit may dim the displays it gave up on again.
@@ -188,64 +194,91 @@ enum DDC {
         return s.maximumExtendedDynamicRangeColorComponentValue > 1.0
     }
 
-    /// Dims the display to `factor` (1 puts it back). True only when macOS took the tables.
-    static func apply(_ id: CGDirectDisplayID, factor: Double) -> Bool {
-        if factor >= 1 { restore(id); return true }
+    /// The warmth now in force on a display (neutral when none).
+    static func tint(_ id: CGDirectDisplayID) -> Tint { tints[id] ?? neutral }
+    /// Daylit holds this display's tables (dimmed, warmed, or both).
+    static func installed(_ id: CGDirectDisplayID) -> Bool { saved[id] != nil }
+    static func isNeutral(_ t: Tint) -> Bool { t.r >= 1 && t.g >= 1 && t.b >= 1 }
+
+    private static func current(_ id: CGDirectDisplayID) -> Tables? {
+        let n = max(2, CGDisplayGammaTableCapacity(id))
+        var r = [CGGammaValue](repeating: 0, count: Int(n)), g = r, b = r
+        var got: UInt32 = 0
+        guard CGGetDisplayTransferByTable(id, n, &r, &g, &b, &got) == .success, got > 1 else { return nil }
+        return Tables(r: Array(r.prefix(Int(got))), g: Array(g.prefix(Int(got))), b: Array(b.prefix(Int(got))))
+    }
+
+    private static func put(_ id: CGDirectDisplayID, _ t: Tables, factor: Double, tint: Tint) -> Bool {
+        let m = Warmth.tableFactors(dim: factor, tint: tint)
+        let (fr, fg, fb) = (Float(m.r), Float(m.g), Float(m.b))
+        return CGSetDisplayTransferByTable(id, UInt32(t.r.count), t.r.map { $0 * fr }, t.g.map { $0 * fg }, t.b.map { $0 * fb }) == .success
+    }
+
+    /// Dims the display to `factor` (1 puts it back, unless a warmth is in force). True only when macOS took the tables.
+    static func apply(_ id: CGDirectDisplayID, factor: Double) -> Bool { write(id, factor: factor, tint: tint(id)) }
+
+    /// Warms the display to `tint` (neutral takes it off), keeping the dim factor in force. True only when macOS took the tables.
+    static func setTint(_ id: CGDirectDisplayID, _ tint: Tint) -> Bool { write(id, factor: factors[id] ?? 1, tint: tint) }
+
+    private static func write(_ id: CGDirectDisplayID, factor: Double, tint: Tint) -> Bool {
+        if factor >= 1 && isNeutral(tint) { restore(id); return true }
         if stopped.contains(id) { return false }
         if saved[id] == nil {
-            let n = max(2, CGDisplayGammaTableCapacity(id))
-            var r = [CGGammaValue](repeating: 0, count: Int(n)), g = r, b = r
-            var got: UInt32 = 0
-            guard CGGetDisplayTransferByTable(id, n, &r, &g, &b, &got) == .success, got > 1 else { return false }
-            saved[id] = Tables(r: Array(r.prefix(Int(got))), g: Array(g.prefix(Int(got))), b: Array(b.prefix(Int(got))))
+            guard let t = current(id) else { return false }
+            saved[id] = t
         }
         guard let t = saved[id] else { return false }
-        let f = Float(min(1, max(0, factor)))
-        let ok = CGSetDisplayTransferByTable(id, UInt32(t.r.count), t.r.map { $0 * f }, t.g.map { $0 * f }, t.b.map { $0 * f }) == .success
-        if !ok { restore(id) }   // never leave a half-applied table behind
-        return ok
+        let f = min(1, max(0, factor))
+        if put(id, t, factor: f, tint: tint) { factors[id] = f; tints[id] = tint; return true }
+        // Never leave a half-applied table behind: what was in force stays, or the display goes back.
+        if let was = factors[id], put(id, t, factor: was, tint: tints[id] ?? neutral) { return false }
+        restore(id)
+        return false
     }
 
     /// Puts one display's own saved tables back, and no other display's: a ColorSync reset would touch them all.
     static func restore(_ id: CGDirectDisplayID) {
         guard let t = saved[id] else { return }
         // Kept until macOS took the tables back: a failed put-back must not forget the original.
-        if CGSetDisplayTransferByTable(id, UInt32(t.r.count), t.r, t.g, t.b) == .success { saved.removeValue(forKey: id) }
+        if CGSetDisplayTransferByTable(id, UInt32(t.r.count), t.r, t.g, t.b) == .success {
+            saved.removeValue(forKey: id); factors.removeValue(forKey: id); tints.removeValue(forKey: id)
+        }
     }
 
     enum Foreign { case adopted, stopped, failed }
     /// The tables in force are not the ones Daylit set. The first time they count as the display's new original and the
-    /// factor goes on top; if they change again within 10 minutes Daylit stops dimming this display (until resume())
-    /// rather than fight the other program.
-    static func adoptForeign(_ id: CGDirectDisplayID, factor: Double) -> Foreign {
-        if let t = foreignAt[id], Date().timeIntervalSince(t) < 600 {
-            saved.removeValue(forKey: id); stopped.insert(id)
-            return .stopped
+    /// factor and warmth go on top; if they change again within 10 minutes Daylit stops changing this display (until
+    /// resume()) rather than fight the other program. `ours`: Daylit itself just changed the colour profile, which resets the
+    /// tables: that is not another program, so it never counts toward giving up.
+    static func adoptForeign(_ id: CGDirectDisplayID, factor: Double, ours: Bool = false) -> Foreign {
+        if !ours {
+            if let t = foreignAt[id], Date().timeIntervalSince(t) < 600 {
+                saved.removeValue(forKey: id); factors.removeValue(forKey: id); tints.removeValue(forKey: id); stopped.insert(id)
+                return .stopped
+            }
+            foreignAt[id] = Date()
         }
-        foreignAt[id] = Date()
-        let n = max(2, CGDisplayGammaTableCapacity(id))
-        var r = [CGGammaValue](repeating: 0, count: Int(n)), g = r, b = r
-        var got: UInt32 = 0
-        guard CGGetDisplayTransferByTable(id, n, &r, &g, &b, &got) == .success, got > 1 else { return .failed }
-        saved[id] = Tables(r: Array(r.prefix(Int(got))), g: Array(g.prefix(Int(got))), b: Array(b.prefix(Int(got))))
+        guard let t = current(id) else { return .failed }
+        saved[id] = t
         return apply(id, factor: factor) ? .adopted : .failed
     }
 
-    /// Every display Daylit dimmed back to its own tables. Nothing happens when Daylit never dimmed one.
+    /// Every display Daylit changed back to its own tables. Nothing happens when Daylit never changed one.
     static func restoreAll() {
         for id in Array(saved.keys) { restore(id) }
     }
 
-    /// The tables in force are the ones Daylit set for `factor`: another program (a colour profile loader, night
-    /// shift) may have replaced them. A display Daylit did not dim has nothing to compare.
+    /// The tables in force are the ones Daylit set for `factor` and the warmth in force: another program (a colour profile
+    /// loader, night shift) may have replaced them. A display Daylit did not change has nothing to compare.
     static func installedMatches(_ id: CGDirectDisplayID, factor: Double) -> Bool {
         guard let t = saved[id] else { return true }
         var r = [CGGammaValue](repeating: 0, count: t.r.count), g = r, b = r
         var got: UInt32 = 0
         guard CGGetDisplayTransferByTable(id, UInt32(t.r.count), &r, &g, &b, &got) == .success, Int(got) == t.r.count else { return false }
-        let f = Float(min(1, max(0, factor)))
-        return zip(r, t.r).allSatisfy { abs($0 - $1 * f) < 0.02 } && zip(g, t.g).allSatisfy { abs($0 - $1 * f) < 0.02 }
-            && zip(b, t.b).allSatisfy { abs($0 - $1 * f) < 0.02 }
+        let m = Warmth.tableFactors(dim: factor, tint: tint(id))
+        let (fr, fg, fb) = (Float(m.r), Float(m.g), Float(m.b))
+        return zip(r, t.r).allSatisfy { abs($0 - $1 * fr) < 0.02 } && zip(g, t.g).allSatisfy { abs($0 - $1 * fg) < 0.02 }
+            && zip(b, t.b).allSatisfy { abs($0 - $1 * fb) < 0.02 }
     }
 }
 
@@ -316,4 +349,9 @@ struct Mon: Identifiable {
     var readFails = 0                // DDC reads in a row that failed (SoftDim.noHardware)
     var ddcGaveUp = false            // its DDC does not answer: software brightness took over (until the config is reloaded)
     var softFactor: Double = 1       // the picture factor now in force (1 = untouched); the colour tables are put back at 1
+    var warmth: Double = 0           // config `warmth` as used (Warmth.effective): 0 = off, never touched
+    var warmthNightOnly = false      // config `warmthNightOnly`
+    var warmDegree: Double = 0       // where the glide is: 0 untouched, 1 the full warm white point (Warmth)
+    var warmWritten: Double = 0      // the degree last written to the colour tables
+    var warmBlocked = false          // macOS did not take the warmth, or another program keeps changing the tables: not tried again until a display change or reload
 }
