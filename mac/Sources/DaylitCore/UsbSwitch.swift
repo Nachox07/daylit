@@ -57,6 +57,7 @@ public struct UsbForeign: Equatable, Sendable {
     public var hub: String
     public var port: Int
     public var id: String
+    public init(hub: String, port: Int, id: String) { self.hub = hub; self.port = port; self.id = id }
     var text: String { "port \(port) of hub \(hub) also carries \(id), which is not in usbSwitch.devices" }
 }
 
@@ -254,12 +255,14 @@ public enum UsbSwitch {
 
     /// Something other than the configured devices on any of these hubs' listed ports: a device that would go down with them.
     /// Hubs are only connectors. Both the device uhubctl shows on a port and everything IORegistry lists below it count.
-    static func foreignDevice(in affected: [UsbHub], devices: [String], seen: [UsbSeen]) -> String? {
-        foreignMatch(in: affected, devices: devices, seen: seen)?.text
+    static func foreignDevice(in affected: [UsbHub], devices: [String], seen: [UsbSeen], all: [UsbHub] = []) -> String? {
+        foreignMatch(in: affected, devices: devices, seen: seen, all: all)?.text
     }
 
     /// The same check, as the port and the device found (the setup pane names the device it shares a port with).
-    static func foreignMatch(in affected: [UsbHub], devices: [String], seen: [UsbSeen]) -> UsbForeign? {
+    /// `all` is uhubctl's full status: a hub on an affected port that uhubctl lists on its own has its ports listed there, and a device
+    /// on one of them goes down with the port even when IORegistry does not show it.
+    static func foreignMatch(in affected: [UsbHub], devices: [String], seen: [UsbSeen], all: [UsbHub] = []) -> UsbForeign? {
         for hub in affected {
             for port in hub.ports {
                 let below = "\(hub.location).\(port.number)"
@@ -269,6 +272,11 @@ public enum UsbSwitch {
                 if let d = port.device, !port.deviceIsHub, !devices.contains(d) {
                     return UsbForeign(hub: hub.location, port: port.number, id: d)
                 }
+                for h in all where h.location == below || h.location.hasPrefix(below + ".") {
+                    if let d = h.ports.first(where: { $0.device != nil && !$0.deviceIsHub && !devices.contains($0.device!) })?.device {
+                        return UsbForeign(hub: hub.location, port: port.number, id: d)
+                    }
+                }
             }
         }
         return nil
@@ -277,25 +285,23 @@ public enum UsbSwitch {
     /// The same check on the target's own hub only (the full status lists no other half), for planning.
     static func foreignDevice(on t: UsbTarget, devices: [String], seen: [UsbSeen], hubs: [UsbHub]) -> String? {
         guard let h = hubs.first(where: { $0.location == t.hub }) else { return nil }
-        return foreignDevice(in: [UsbHub(location: h.location, ports: h.ports.filter { t.ports.contains($0.number) })], devices: devices, seen: seen)
+        return foreignDevice(in: [UsbHub(location: h.location, ports: h.ports.filter { t.ports.contains($0.number) })], devices: devices, seen: seen, all: hubs)
     }
 
     /// The last check before a write. `dryRun` is uhubctl's own answer to the very command without `-a`: it lists every hub and
     /// port the command would act on, including the companion USB3 hub's same-numbered ports, which a one-half check misses
     /// (a mic on USB2 port 4 and Ethernet on USB3 port 4 are switched together). nil when the write may go ahead.
-    public static func checkWrite(_ t: UsbTarget, dryRun: [UsbHub], devices: [String], seen: [UsbSeen]) -> String? {
-        guard let own = dryRun.first(where: { $0.location == t.hub }), t.ports.allSatisfy({ p in own.ports.contains { $0.number == p } }) else {
-            return "uhubctl does not list hub \(t.hub) with ports \(t.ports.map(String.init).joined(separator: ","))"
-        }
-        if let why = foreignDevice(in: dryRun, devices: devices, seen: seen) { return "not switching: " + why }
-        return nil
+    public static func checkWrite(_ t: UsbTarget, dryRun: [UsbHub], devices: [String], seen: [UsbSeen], all: [UsbHub] = []) -> String? {
+        checkWriteDetail(t, dryRun: dryRun, devices: devices, seen: seen, all: all)?.message
     }
 
-    /// What `checkWrite` would refuse on for one port, as the device found, or nil when the port is fine (or `dryRun` does not list
-    /// it). The setup pane asks this per ticked device: one rule for the pane and for the write.
-    public static func sharer(_ t: UsbTarget, dryRun: [UsbHub], devices: [String], seen: [UsbSeen]) -> UsbForeign? {
-        guard dryRun.contains(where: { $0.location == t.hub }) else { return nil }
-        return foreignMatch(in: dryRun, devices: devices, seen: seen)
+    /// `checkWrite`, with the device that stopped it when there is one (the setup pane names it).
+    public static func checkWriteDetail(_ t: UsbTarget, dryRun: [UsbHub], devices: [String], seen: [UsbSeen], all: [UsbHub] = []) -> (message: String, foreign: UsbForeign?)? {
+        guard let own = dryRun.first(where: { $0.location == t.hub }), t.ports.allSatisfy({ p in own.ports.contains { $0.number == p } }) else {
+            return ("uhubctl does not list hub \(t.hub) with ports \(t.ports.map(String.init).joined(separator: ","))", nil)
+        }
+        if let f = foreignMatch(in: dryRun, devices: devices, seen: seen, all: all) { return ("not switching: " + f.text, f) }
+        return nil
     }
 
     /// Which hub ports the devices are behind. Refuses rather than switch a port that also carries something else, which is
@@ -325,6 +331,31 @@ public enum UsbSwitch {
             if let why = foreignDevice(on: t, devices: wanted, seen: seen, hubs: hubs) { return .refused("not switching: " + why) }
         }
         return .targets(targets)
+    }
+
+    /// Which ports a config would switch, from what is connected now and what was remembered: the explicit hub and ports, or the
+    /// devices' ports found now, or (none of them visible) the remembered ones. The write and the setup pane both plan with this.
+    /// `remember` is a mapping found live that differs from the saved one (only a switch saves it).
+    public static func plan(_ c: UsbSwitchConfig, hubs: [UsbHub], seen: [UsbSeen], saved: UsbRemembered?) -> Result<(targets: [UsbTarget], remember: UsbRemembered?), UsbProblem> {
+        let devices = deviceIDs(c)
+        if let t = explicitTarget(c) {
+            if case .failure(let f) = state(of: [t], in: hubs) { return .failure(f) }
+            return .success(([t], nil))
+        }
+        let visible = discountStale(seen: seen, devices: devices, saved: saved, hubs: hubs)
+        switch resolve(devices: devices, seen: visible, hubs: hubs) {
+        case .refused(let why):
+            return .failure(UsbProblem(why))
+        case .targets(let t):
+            let r = UsbRemembered(devices: key(devices), targets: t)
+            return .success((t, saved == r ? nil : r))
+        case .notSeen(let ids):
+            guard let r = saved, r.devices == key(devices) else {
+                return .failure(UsbProblem("Daylit cannot see \(ids.joined(separator: ", ")) on USB and has not seen it on yet. Plug it in once, or set hub and ports under usbSwitch in config.json."))
+            }
+            if case .failure(let f) = state(of: r.targets, in: hubs) { return .failure(f) }
+            return .success((r.targets, nil))
+        }
     }
 
     /// IORegistry keeps listing a device for a while after its port went off (and not one behind a downstream hub), at its old

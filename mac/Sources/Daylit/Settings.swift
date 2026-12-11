@@ -219,7 +219,7 @@ struct SettingsView: View {
     var screens: ScreenModes? = nil          // snapshots pass made-up displays
     var layoutScreens: ScreenLayouts? = nil  // and made-up layouts
     var windowChoices: [(id: CGDirectDisplayID, name: String)]? = nil   // and made-up screens to show in a window
-    var usbFixed: (inventory: UsbInventory, installed: Bool)? = nil     // and a made-up USB inventory
+    var usbFixed: (inventory: UsbInventory, installed: Bool, verdict: UsbSaveVerdict)? = nil     // and a made-up USB inventory
     /// Read each time: turning iCloud Drive on or off moves the file while the window is open.
     var path: URL { file ?? Config.path }
     var height: CGFloat = 600
@@ -300,7 +300,7 @@ struct SettingsView: View {
         case .resolution: ResolutionPane(c: screens ?? .shared)
         case .layouts: LayoutsPane(c: layoutScreens ?? .shared)
         case .virtual: virtualPane
-        case .usb: UsbSwitchPane(config: usbConfig, monitors: m.mons.map(\.name), save: saveUsb, fixedInventory: usbFixed?.inventory, fixedInstalled: usbFixed?.installed)
+        case .usb: UsbSwitchPane(config: usbConfig, monitors: m.mons.map(\.name), save: saveUsb, fixedInventory: usbFixed?.inventory, fixedInstalled: usbFixed?.installed, fixedVerdict: usbFixed?.verdict)
         case .general: generalPane
         }
     }
@@ -581,34 +581,42 @@ struct SettingsView: View {
     }
 
     /// Settings → USB Switch's Save: writes only `usbSwitch.devices` and `name` (the block is removed when nothing is ticked), as
-    /// setCheckUpdates does for its key. Never switches a port. True when the file was written.
-    func saveUsb(_ devices: [String], _ name: String) -> Bool {
-        let p = path
-        let now = ConfigLocation.open(at: p)
-        if let why = now.blockedReason { error = why + "; nothing was changed"; return false }
-        if now != opened { error = "config.json changed while this window was open. Reload Config shows the new file."; return false }
-        if now.data.map(ConfigText.hasComments) == true {
-            error = "config.json has comments, which this change would remove. Edit \"usbSwitch\" with Open Config File instead, or remove the comments."
-            return false
-        }
-        do {
-            let out = try ConfigPatch.setUsbSwitch(devices: devices, name: name, in: now.data)
-            try FileManager.default.createDirectory(at: p.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try out.write(to: p, options: .atomic)
+    /// setCheckUpdates does for its key, but off the main thread (the file may be in iCloud Drive). Never switches a port. The file is read
+    /// again right before the write and the save is refused when it changed since the window read it, so an edit from another Mac is not
+    /// overwritten. True when the file was written.
+    func saveUsb(_ devices: [String], _ name: String) async -> Bool {
+        let p = path, loaded = opened
+        enum Result { case saved(ConfigLocation.Opened, UsbSwitchConfig?), failed(String) }
+        let r: Result = await Task.detached(priority: .userInitiated) { () -> Result in
+            let now = ConfigLocation.open(at: p)
+            if let why = now.blockedReason { return .failed(why + "; nothing was changed") }
+            if now != loaded { return .failed("config.json changed while this window was open. Reload Config shows the new file.") }
+            if now.data.map(ConfigText.hasComments) == true {
+                return .failed("config.json has comments, which this change would remove. Edit \"usbSwitch\" with Open Config File instead, or remove the comments.")
+            }
+            do {
+                let out = try ConfigPatch.setUsbSwitch(devices: devices, name: name, in: now.data)
+                try FileManager.default.createDirectory(at: p.deletingLastPathComponent(), withIntermediateDirectories: true)
+                // Compare again right before the replace: whatever arrived while the edit was made wins and is refused.
+                if ConfigLocation.open(at: p) != now { return .failed("config.json changed while it was being saved. Nothing was written; Reload Config shows the new file.") }
+                try out.write(to: p, options: .atomic)
+                return .saved(ConfigLocation.open(at: p), Config.load(from: p).0.usbSwitch)
+            } catch ConfigEditError.invalid(let why) {
+                return .failed(why.replacingOccurrences(of: "config.json: ", with: ""))
+            } catch ConfigEditError.notAnObject {
+                return .failed("config.json is not a JSON object; fix it with Open Config File.")
+            } catch {
+                return .failed("config.json could not be read or saved: \(error.localizedDescription)")
+            }
+        }.value
+        switch r {
+        case .failed(let why): error = why; return false
+        case .saved(let o, let c):
             Log.write("settings: usbSwitch \(devices.isEmpty ? "removed" : "saved \(devices.count) device\(devices.count == 1 ? "" : "s")")")
-            opened = ConfigLocation.open(at: p)
-            usbConfig = Config.load(from: p).0.usbSwitch
-            error = nil
+            opened = o; usbConfig = c; error = nil
             m.reload()
             return true
-        } catch ConfigEditError.invalid(let why) {
-            error = why.replacingOccurrences(of: "config.json: ", with: "")
-        } catch ConfigEditError.notAnObject {
-            error = "config.json is not a JSON object; fix it with Open Config File."
-        } catch {
-            self.error = "config.json could not be read or saved: \(error.localizedDescription)"
         }
-        return false
     }
 
     static let tvFields: [(key: String, label: String, unit: String, def: String)] = [

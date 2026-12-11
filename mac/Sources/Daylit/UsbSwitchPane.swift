@@ -12,10 +12,11 @@ struct UsbSwitchPane: View {
     /// The connected monitors' names, to title a hub with its monitor.
     let monitors: [String]
     /// Writes the devices and the name; true when the file was written.
-    let save: ([String], String) -> Bool
+    let save: ([String], String) async -> Bool
     /// Snapshots pass a made-up inventory and install state; otherwise uhubctl and ioreg are asked.
     var fixedInventory: UsbInventory? = nil
     var fixedInstalled: Bool? = nil
+    var fixedVerdict: UsbSaveVerdict? = nil
 
     private enum Phase { case loading, ready(UsbInventory), failed(String) }
     @State private var phase: Phase = .loading
@@ -27,6 +28,8 @@ struct UsbSwitchPane: View {
     @State private var loadedName = ""
     @State private var generation = 0
     @State private var copied = false
+    @State private var verdict: UsbSaveVerdict? = nil   // nil while it is being worked out
+    @State private var saving = false
 
     static let intro = "Turn USB devices on a monitor's hub off and back on together, for example a webcam and a microphone. Ethernet and anything else on the hub stay on. Devices stay off when Daylit quits."
     static let brew = "brew install uhubctl"
@@ -47,8 +50,17 @@ struct UsbSwitchPane: View {
                 }
             }
         }
+        .onChange(of: ticked) { _, _ in verdict = nil }   // never save on the answer to a different selection
+        .task(id: checkKey) { await recheck() }
         .onChange(of: config) { _, c in adopt(c) }   // the window reads the file after this pane appears; a save writes what the draft already says
         .onAppear { installed = fixedInstalled ?? UsbSwitchController.shared.installed; adopt(config); reload() }
+    }
+
+    /// Changes whenever the answer to "can this be saved" may: the selection, the hand-set ports, a fresh inventory.
+    var checkKey: String {
+        let inv: String
+        if case .ready(let i) = phase { inv = "\(i.seen.count)/\(i.hubs.count)/\(i.seen.map(\.location).joined())" } else { inv = "-" }
+        return [ticked.sorted().joined(separator: ","), config?.hub ?? "", "\(config?.ports?.compactMap(\.value) ?? [])", inv, "\(generation)", "\(installed)"].joined(separator: "|")
     }
 
     // MARK: uhubctl missing
@@ -69,16 +81,26 @@ struct UsbSwitchPane: View {
 
     // MARK: the list
 
+    /// The devices the list shows: the file's and the ticked ones, so a device that vanished while ticked stays visible, ticked, until the
+    /// user unticks it (it is never dropped from the selection silently).
+    func model(_ inv: UsbInventory) -> UsbSetupModel {
+        UsbSetup.model(inv, configured: (config?.devices ?? []) + ticked.sorted(), monitors: monitors)
+    }
+
+    /// What Save would write, as the config the verdict is asked of.
+    func candidate(_ m: UsbSetupModel) -> UsbSwitchConfig {
+        UsbSetup.candidate(config, devices: UsbSetup.devicesToSave(m, ticked: ticked, existing: config?.devices ?? []), name: effectiveName(m))
+    }
+
     @ViewBuilder func ready(_ inv: UsbInventory) -> some View {
-        let model = UsbSetup.model(inv, configured: config?.devices ?? [], monitors: monitors)
-        let blocked = UsbSetup.blocked(model, ticked: ticked, inventory: inv)
+        let model = model(inv)
         let dupes = UsbSetup.duplicates(model)
         if model.rows.isEmpty {
             Section { Label("No USB devices were found behind a hub whose ports can be switched.", systemImage: "cable.connector.slash").foregroundStyle(.secondary) }
         }
         ForEach(model.groups) { g in
             Section {
-                ForEach(g.rows) { r in row(r, blocked: blocked[r.id]) }
+                ForEach(g.rows) { r in row(r, blocked: verdict.flatMap { UsbSetup.sharedWith(r, ticked: ticked, verdict: $0, seen: inv.seen) }) }
             } header: { Label(g.title, systemImage: g.id.isEmpty ? "questionmark.circle" : "cable.connector") }
         }
         if !dupes.isEmpty {
@@ -89,7 +111,7 @@ struct UsbSwitchPane: View {
         }
         if config?.hub != nil || config?.ports != nil {
             Section {
-                Label("config.json also has a hand-set hub and ports for the USB switch. Daylit uses those instead of the devices ticked here.", systemImage: "info.circle")
+                Label("config.json also has a hand-set hub and ports for the USB switch. Daylit uses those instead of the devices ticked here, and Save checks those ports.", systemImage: "info.circle")
                     .foregroundStyle(.secondary)
             }
         }
@@ -99,12 +121,18 @@ struct UsbSwitchPane: View {
                 .labelsHidden().multilineTextAlignment(.trailing).frame(width: 260) } label: { Row("Name", "textformat") }
             Text(UsbSetup.menuHint(name: effectiveName(model), shortcut: HotKeys.shared.fixed.first { $0.id == 11 }?.combo.text ?? "⌃⌥⌘U"))
                 .font(.caption).foregroundStyle(.secondary)
+            if ticked.isEmpty, config?.devices?.isEmpty == false {
+                Text("Nothing is ticked: Remove USB Switch takes the devices out of config.json.").font(.caption).foregroundStyle(.secondary)
+            } else if let why = verdict?.reason, !ticked.isEmpty {
+                Label(why, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
+            } else if verdict == nil, !ticked.isEmpty {
+                Text("Checking what would be switched…").font(.caption).foregroundStyle(.secondary)
+            }
             HStack {
                 Button("Refresh") { reload() }
                 Spacer()
-                if !blocked.isEmpty { Text("Tick every device on a shared port, or untick the one that is shared.").font(.caption).foregroundStyle(.orange) }
                 Button(ticked.isEmpty ? "Remove USB Switch" : "Save USB Switch") { commit(model) }
-                    .disabled(!blocked.isEmpty || !changed(model))
+                    .disabled(saving || !changed(model) || (!ticked.isEmpty && verdict?.reason != nil) || (!ticked.isEmpty && verdict == nil))
             }
         }
     }
@@ -136,10 +164,27 @@ struct UsbSwitchPane: View {
     }
 
     func commit(_ m: UsbSetupModel) {
-        let existing = config?.devices ?? []
-        let devices = UsbSetup.devicesToSave(m, ticked: ticked, existing: existing)
+        let devices = UsbSetup.devicesToSave(m, ticked: ticked, existing: config?.devices ?? [])
         let n = effectiveName(m)
-        if save(devices, n) { loadedTicked = ticked; if !ticked.isEmpty { name = n; nameEdited = true; loadedName = n } else { name = ""; nameEdited = false; loadedName = "" } }
+        let sent = ticked
+        saving = true
+        Task { @MainActor in
+            let ok = await save(devices, n)
+            saving = false
+            if ok, ticked == sent { loadedTicked = ticked; if !ticked.isEmpty { name = n; nameEdited = true; loadedName = n } else { name = ""; nameEdited = false; loadedName = "" } }
+        }
+    }
+
+    /// Asks the write's own plan and check whether the config this selection would save could be switched; off the main thread.
+    func recheck() async {
+        if let f = fixedVerdict { verdict = f; return }
+        guard installed, case .ready(let inv) = phase else { return }
+        let m = model(inv)
+        let c = candidate(m)
+        if ticked.isEmpty { verdict = .ok; return }
+        verdict = nil
+        let v = await Task.detached(priority: .userInitiated) { UsbSwitchRun.canSave(c) }.value
+        if !Task.isCancelled { verdict = v }
     }
 
     func reload() {

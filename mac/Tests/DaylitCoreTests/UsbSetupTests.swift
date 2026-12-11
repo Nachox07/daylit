@@ -38,33 +38,76 @@ final class UsbSetupTests: XCTestCase {
         XCTAssertEqual(UsbSetup.title(forHub: "1-2.3", seen: s, monitors: ["Dell U2723QE"]), "Hub 1-2.3")
     }
 
-    func testATickedDeviceSharingAPortWithAnUntickedOneIsBlockedByName() {
+    func testRowCaptionNamesTheDeviceTheRefusalBlames() {
         let m = UsbSetup.model(inv, configured: [], monitors: [])
-        let webcam = m.rows.first { $0.deviceID == Self.webcam }!
-        XCTAssertEqual(UsbSetup.sharedWith(webcam, ticked: [Self.webcam], inventory: inv), "Desk Lamp")
-        XCTAssertNil(UsbSetup.sharedWith(webcam, ticked: [Self.webcam, "1111:2222"], inventory: inv))
-        XCTAssertNil(UsbSetup.sharedWith(webcam, ticked: [], inventory: inv), "an unticked row has nothing to say")
-        let mic = m.rows.first { $0.deviceID == Self.mic }!
-        XCTAssertNil(UsbSetup.sharedWith(mic, ticked: [Self.mic], inventory: inv))
-        XCTAssertEqual(Set(UsbSetup.blocked(m, ticked: [Self.webcam, Self.mic], inventory: inv).keys), [webcam.id])
+        let webcam = m.rows.first { $0.deviceID == Self.webcam }!, mic = m.rows.first { $0.deviceID == Self.mic }!
+        let v = UsbSaveVerdict(reason: "x", foreign: UsbForeign(hub: "1-1.3", port: 2, id: "1111:2222"))
+        XCTAssertEqual(UsbSetup.sharedWith(webcam, ticked: [Self.webcam], verdict: v, seen: seen), "Desk Lamp")
+        XCTAssertNil(UsbSetup.sharedWith(webcam, ticked: [], verdict: v, seen: seen), "an unticked row has nothing to say")
+        XCTAssertNil(UsbSetup.sharedWith(mic, ticked: [Self.mic], verdict: v, seen: seen), "another port")
+        XCTAssertNil(UsbSetup.sharedWith(webcam, ticked: [Self.webcam], verdict: .ok, seen: seen))
     }
 
-    func testTheCompanionHalfCountsThroughTheDryRun() {
-        // uhubctl's dry run for the mic's port also lists the USB3 half's port 3 with the Ethernet adapter on it.
-        let companion = UsbHub(location: "1-2.3", ports: [UsbPort(number: 3, powered: true, device: Self.eth, deviceIsHub: false)])
-        let own = UsbHub(location: "1-1.3", ports: hubs[0].ports.filter { $0.number == 3 })
-        var i = inv; i.dry[UsbInventory.key(hub: "1-1.3", port: 3)] = [own, companion]
-        let mic = UsbSetup.model(i, configured: [], monitors: []).rows.first { $0.deviceID == Self.mic }!
-        XCTAssertEqual(UsbSetup.sharedWith(mic, ticked: [Self.mic], inventory: i), "AX88179B")
-    }
-
-    func testSavingAndTheWriteAgreeOnWhatIsRefused() {
-        let m = UsbSetup.model(inv, configured: [], monitors: [])
-        for ticked: Set<String> in [[Self.webcam], [Self.webcam, "1111:2222"], [Self.mic]] {
-            let paneSaysBlocked = !UsbSetup.blocked(m, ticked: ticked, inventory: inv).isEmpty
-            let resolved = UsbSwitch.resolve(devices: Array(ticked), seen: seen, hubs: hubs)
-            if case .refused = resolved { XCTAssertTrue(paneSaysBlocked, "\(ticked)") } else { XCTAssertFalse(paneSaysBlocked, "\(ticked)") }
+    /// What the pane asks and the write does, step by step: the same plan, then the same check over the dry run.
+    func verdict(_ c: UsbSwitchConfig, dry: (UsbTarget) -> [UsbHub]?, saved: UsbRemembered? = nil) -> String? {
+        switch UsbSwitch.plan(c, hubs: hubs, seen: seen, saved: saved) {
+        case .failure(let f): return f.text
+        case .success(let p):
+            for t in p.targets {
+                guard let d = dry(t) else { return "dry run failed" }
+                if let m = UsbSwitch.checkWrite(t, dryRun: d, devices: UsbSwitch.deviceIDs(c), seen: seen, all: hubs) { return m }
+            }
+            return nil
         }
+    }
+
+    func testPlanRefusesWhatTheWriteRefuses() {
+        let ok: (UsbTarget) -> [UsbHub]? = { t in self.hubs.filter { $0.location == t.hub }.map { UsbHub(location: $0.location, ports: $0.ports.filter { t.ports.contains($0.number) }) } }
+        XCTAssertNil(verdict(UsbSwitchConfig(devices: [Self.mic]), dry: ok))
+        XCTAssertNotNil(verdict(UsbSwitchConfig(devices: [Self.webcam]), dry: ok), "the lamp shares the webcam's port")
+        XCTAssertNil(verdict(UsbSwitchConfig(devices: [Self.webcam, "1111:2222"]), dry: ok))
+        XCTAssertNotNil(verdict(UsbSwitchConfig(devices: [Self.mic]), dry: { _ in nil }), "a failed dry run is a refusal")
+        XCTAssertNotNil(verdict(UsbSwitchConfig(devices: [Self.mic]), dry: { _ in [] }), "an incomplete dry run is a refusal")
+    }
+
+    func testAConfiguredDeviceThatIsNotConnectedAlongsideAVisibleOneIsRefused() {
+        XCTAssertNotNil(verdict(UsbSwitchConfig(devices: [Self.mic, "aaaa:bbbb"]), dry: { _ in [] }))
+    }
+
+    func testAnIdenticalSecondDeviceBehindAnUnswitchableHubIsSeenByThePlan() {
+        var s = seen; s.append(UsbSeen(id: Self.mic, location: "1-1.3.2.1", isHub: false, name: "Elgato Wave:3"))
+        // Both mics are switched: the second one is behind port 2, which also carries the webcam and the lamp.
+        guard case .refused = UsbSwitch.resolve(devices: [Self.mic], seen: s, hubs: hubs) else { return XCTFail("expected a refusal") }
+        guard case .failure = UsbSwitch.plan(UsbSwitchConfig(devices: [Self.mic]), hubs: hubs, seen: s, saved: nil) else { return XCTFail("expected a refusal") }
+    }
+
+    func testHandSetPortsAreTheTargetsChecked() {
+        // The ticked mic is fine on its own, but the hand-set pair is port 2, which carries the webcam and the lamp.
+        let c = UsbSwitchConfig(devices: [Self.mic], hub: "1-1.3", ports: [2])
+        let ok: (UsbTarget) -> [UsbHub]? = { t in self.hubs.filter { $0.location == t.hub }.map { UsbHub(location: $0.location, ports: $0.ports.filter { t.ports.contains($0.number) }) } }
+        XCTAssertNotNil(verdict(c, dry: ok))
+    }
+
+    func testAHubsOwnDownstreamPortsCountEvenWhenIORegistryOmitsThem() {
+        // Ticking the downstream hub's parent port while uhubctl lists Ethernet on that hub, which IORegistry does not show.
+        let down = UsbHub(location: "1-1.3.2", ports: [UsbPort(number: 1, powered: true, device: "0b95:1790", deviceIsHub: false)])
+        let own = UsbHub(location: "1-1.3", ports: [UsbPort(number: 2, powered: true, device: "1a40:0101", deviceIsHub: true)])
+        let t = UsbTarget(hub: "1-1.3", ports: [2])
+        let s = [UsbSeen(id: "1a40:0101", location: "1-1.3.2", isHub: true)]
+        XCTAssertNil(UsbSwitch.checkWrite(t, dryRun: [own], devices: ["1a40:0101"], seen: s), "without the full status it passes")
+        XCTAssertNotNil(UsbSwitch.checkWrite(t, dryRun: [own], devices: ["1a40:0101"], seen: s, all: [own, down]))
+        XCTAssertEqual(UsbSwitch.checkWriteDetail(t, dryRun: [own], devices: ["1a40:0101"], seen: s, all: [own, down])?.foreign, UsbForeign(hub: "1-1.3", port: 2, id: "0b95:1790"))
+        XCTAssertNil(UsbSwitch.checkWrite(t, dryRun: [own], devices: ["1a40:0101", "0b95:1790"], seen: s, all: [own, down]))
+    }
+
+    func testCandidateKeepsHandSetPortsAndTheDevicesOnlyChange() {
+        let c = UsbSetup.candidate(UsbSwitchConfig(name: "old", devices: ["aaaa:bbbb"], hub: "1-1.3", ports: [2]), devices: [Self.mic], name: " New ")
+        XCTAssertEqual(c.devices, [Self.mic]); XCTAssertEqual(c.name, "New"); XCTAssertEqual(c.hub, "1-1.3"); XCTAssertEqual(c.ports?.compactMap(\.value), [2])
+    }
+
+    func testAVanishedTickedDeviceStaysAsANotConnectedRow() {
+        let m = UsbSetup.model(inv, configured: ["aaaa:bbbb"], monitors: [])
+        XCTAssertEqual(UsbSetup.devicesToSave(m, ticked: ["aaaa:bbbb"], existing: []), ["aaaa:bbbb"])
     }
 
     func testDuplicateIDsAreReportedButHubsAreNot() {
@@ -96,28 +139,55 @@ final class UsbSetupTests: XCTestCase {
 
     // MARK: config edit
 
-    func edit(_ json: String?, devices: [String], name: String?) throws -> [String: Any] {
-        let out = try ConfigPatch.setUsbSwitch(devices: devices, name: name, in: json.map { Data($0.utf8) })
-        return try JSONSerialization.jsonObject(with: out) as! [String: Any]
+    func edit(_ json: String?, devices: [String], name: String?) throws -> String {
+        String(decoding: try ConfigPatch.setUsbSwitch(devices: devices, name: name, in: json.map { Data($0.utf8) }), as: UTF8.self)
     }
+    func obj(_ s: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: Data(s.utf8)) as! [String: Any] }
 
-    func testSetUsbSwitchWritesDevicesAndNameAndKeepsEverythingElse() throws {
-        let r = try edit(#"{"source":"sun","location":{"latitude":1.5,"longitude":2.5},"usbSwitch":{"future":1}}"#, devices: [Self.mic, Self.webcam], name: " Webcam & Mic ")
-        XCTAssertEqual(r["source"] as? String, "sun")
-        XCTAssertNotNil(r["location"])
-        let u = r["usbSwitch"] as! [String: Any]
+    func testSetUsbSwitchKeepsEveryOtherByteOfTheFile() throws {
+        let before = """
+        {
+          "source": "sun",   "location": { "latitude": 51.4800000000000001, "longitude": 0.0 },
+          "monitors": [ { "match": "X", "day": 70.123456789012345678 } ],
+          "usbSwitch": { "future": 1.10, "devices": ["0fd9:0070"], "name": "Old" },
+          "checkUpdates": false
+        }
+        """
+        let out = try edit(before, devices: [Self.mic, Self.webcam], name: " Webcam & Mic ")
+        XCTAssertTrue(out.contains("51.4800000000000001"))
+        XCTAssertTrue(out.contains("70.123456789012345678"))
+        XCTAssertTrue(out.contains(#""future": 1.10"#))
+        XCTAssertTrue(out.contains("\"source\": \"sun\",   \"location\""), "layout of untouched lines stays")
+        let u = obj(out)["usbSwitch"] as! [String: Any]
         XCTAssertEqual(u["devices"] as? [String], [Self.mic, Self.webcam])
         XCTAssertEqual(u["name"] as? String, "Webcam & Mic")
-        XCTAssertEqual(u["future"] as? Int, 1)
+        XCTAssertEqual(obj(out)["checkUpdates"] as? Bool, false)
     }
 
-    func testNothingTickedRemovesTheBlockButHandSetPortsStay() throws {
-        XCTAssertNil(try edit(#"{"usbSwitch":{"name":"x","devices":["0fd9:0070"]},"source":"off"}"#, devices: [], name: nil)["usbSwitch"])
-        let u = try edit(#"{"usbSwitch":{"name":"x","devices":["0fd9:0070"],"hub":"1-1.3","ports":[2,3]}}"#, devices: [], name: nil)["usbSwitch"] as! [String: Any]
-        XCTAssertNil(u["devices"])
-        XCTAssertEqual(u["hub"] as? String, "1-1.3")
-        XCTAssertEqual(u["name"] as? String, "x")
-        XCTAssertEqual((u["ports"] as? [Int]), [2, 3])
+    func testAnUnchangedSelectionLeavesTheFileIdentical() throws {
+        let before = #"{ "usbSwitch": { "name": "Webcam & Mic", "devices": ["0FD9:0070"] }, "source": "off" }"#
+        XCTAssertEqual(try edit(before, devices: ["0FD9:0070"], name: "Webcam & Mic"), before)
+    }
+
+    func testAddsTheBlockToAFileWithoutOneAndToAnEmptyFile() throws {
+        let a = try edit(#"{"source":"sun"}"#, devices: [Self.mic], name: "Mic")
+        XCTAssertEqual((obj(a)["usbSwitch"] as! [String: Any])["devices"] as? [String], [Self.mic])
+        XCTAssertEqual(obj(a)["source"] as? String, "sun")
+        let b = try edit(nil, devices: [Self.mic], name: nil)
+        XCTAssertEqual((obj(b)["usbSwitch"] as! [String: Any])["devices"] as? [String], [Self.mic])
+        XCTAssertNil((obj(b)["usbSwitch"] as! [String: Any])["name"])
+        let c = try edit("{\n  \"source\": \"sun\",\n}\n", devices: [Self.mic], name: "Mic")   // a trailing comma stays readable
+        XCTAssertEqual(obj(String(decoding: ConfigText.relaxed(Data(c.utf8)), as: UTF8.self))["source"] as? String, "sun")
+    }
+
+    func testNothingTickedRemovesTheBlockButKeepsUnknownKeysAndHandSetPorts() throws {
+        let gone = try edit(#"{"usbSwitch":{"name":"x","devices":["0fd9:0070"]},"source":"off"}"#, devices: [], name: nil)
+        XCTAssertNil(obj(gone)["usbSwitch"]); XCTAssertEqual(obj(gone)["source"] as? String, "off")
+        let unknown = obj(try edit(#"{"usbSwitch":{"name":"x","devices":["0fd9:0070"],"future":1}}"#, devices: [], name: nil))["usbSwitch"] as! [String: Any]
+        XCTAssertEqual(unknown["future"] as? Int, 1); XCTAssertNil(unknown["devices"]); XCTAssertNil(unknown["name"])
+        let u = obj(try edit(#"{"usbSwitch":{"name":"x","devices":["0fd9:0070"],"hub":"1-1.3","ports":[2,3]}}"#, devices: [], name: nil))["usbSwitch"] as! [String: Any]
+        XCTAssertNil(u["devices"]); XCTAssertEqual(u["hub"] as? String, "1-1.3"); XCTAssertEqual(u["name"] as? String, "x"); XCTAssertEqual(u["ports"] as? [Int], [2, 3])
+        XCTAssertEqual(try edit(#"{"source":"off"}"#, devices: [], name: nil), #"{"source":"off"}"#)
     }
 
     func testSetUsbSwitchRefusesWhatWouldNotLoad() {
@@ -125,6 +195,7 @@ final class UsbSetupTests: XCTestCase {
         XCTAssertThrowsError(try edit(nil, devices: [Self.mic], name: String(repeating: "x", count: 41)))
         XCTAssertThrowsError(try edit(#"{"usbSwitch":5}"#, devices: [Self.mic], name: nil))
         XCTAssertThrowsError(try edit("[1]", devices: [Self.mic], name: nil))
+        XCTAssertThrowsError(try edit("{ // c\n \"source\": \"sun\" }", devices: [Self.mic], name: nil))
     }
 
     func testIORegistryNameIsRead() throws {

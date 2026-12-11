@@ -6,14 +6,20 @@
 // second copy of the rule. Running uhubctl and ioreg is in Daylit/UsbSwitchControl.swift; the view is Daylit/UsbSwitchPane.swift.
 import Foundation
 
-/// What uhubctl and ioreg show right now, read once for the pane. `dry` holds uhubctl's own answer to each port's command without
-/// `-a` (every hub and port it would act on, the companion USB3 half too), keyed by `key(hub:port:)`.
+/// What uhubctl and ioreg show right now, read once for the pane's list.
 public struct UsbInventory: Sendable {
     public var hubs: [UsbHub]
     public var seen: [UsbSeen]
-    public var dry: [String: [UsbHub]]
-    public init(hubs: [UsbHub], seen: [UsbSeen], dry: [String: [UsbHub]] = [:]) { self.hubs = hubs; self.seen = seen; self.dry = dry }
-    public static func key(hub: String, port: Int) -> String { "\(hub)#\(port)" }
+    public init(hubs: [UsbHub], seen: [UsbSeen]) { self.hubs = hubs; self.seen = seen }
+}
+
+/// The answer to "could this config be switched?": the write's own plan and check run on it. `reason` is the refusal; `foreign` is the
+/// device on a switched port that is not ticked, when that is what stopped it.
+public struct UsbSaveVerdict: Equatable, Sendable {
+    public var reason: String?
+    public var foreign: UsbForeign?
+    public init(reason: String? = nil, foreign: UsbForeign? = nil) { self.reason = reason; self.foreign = foreign }
+    public static let ok = UsbSaveVerdict()
 }
 
 /// One device in the list.
@@ -80,24 +86,20 @@ public enum UsbSetup {
 
     private static func squash(_ s: String) -> String { s.lowercased().filter { !$0.isWhitespace } }
 
-    // MARK: row states
+    // MARK: what the verdict says about a row
 
-    /// What stops a ticked row from being saved: the other device on its switchable port that is not ticked, by its name. Asked of
-    /// `UsbSwitch.sharer`, the check the write itself makes. A row that is not ticked, or not connected, has nothing to say.
-    public static func sharedWith(_ row: UsbRow, ticked: Set<String>, inventory inv: UsbInventory) -> String? {
-        guard row.connected, ticked.contains(row.deviceID) else { return nil }
-        let t = UsbTarget(hub: row.hub, ports: [row.port])
-        let dry = inv.dry[UsbInventory.key(hub: row.hub, port: row.port)]
-            ?? inv.hubs.filter { $0.location == row.hub }.map { UsbHub(location: $0.location, ports: $0.ports.filter { $0.number == row.port }) }
-        guard let f = UsbSwitch.sharer(t, dryRun: dry, devices: Array(ticked), seen: inv.seen) else { return nil }
-        return inv.seen.first { $0.id == f.id }?.name ?? f.id
+    /// The name of the device a refusal blames, for the row caption, when that device sits on this row's own port.
+    public static func sharedWith(_ row: UsbRow, ticked: Set<String>, verdict: UsbSaveVerdict, seen: [UsbSeen]) -> String? {
+        guard row.connected, ticked.contains(row.deviceID), let f = verdict.foreign, f.hub == row.hub, f.port == row.port else { return nil }
+        return seen.first { $0.id == f.id }?.name ?? f.id
     }
 
-    /// Every ticked row that cannot be saved, by row id, with the name it shares its port with.
-    public static func blocked(_ m: UsbSetupModel, ticked: Set<String>, inventory: UsbInventory) -> [String: String] {
-        var out: [String: String] = [:]
-        for r in m.rows { if let n = sharedWith(r, ticked: ticked, inventory: inventory) { out[r.id] = n } }
-        return out
+    /// The config as it would be saved: what the file has now (hand-set `hub` and `ports` stay) with these devices. The verdict is asked of this.
+    public static func candidate(_ existing: UsbSwitchConfig?, devices: [String], name: String?) -> UsbSwitchConfig {
+        var c = existing ?? UsbSwitchConfig()
+        c.devices = devices.isEmpty ? nil : devices
+        if !devices.isEmpty { let n = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines); c.name = n.isEmpty ? nil : n }
+        return c
     }
 
     /// Two connected devices with the same vendor:product (hubs excluded: identical hubs are normal). Devices are matched by this ID
@@ -132,35 +134,50 @@ public enum UsbSetup {
 }
 
 extension ConfigPatch {
-    /// The file with only the `usbSwitch` block's `devices` and `name` changed. `devices` empty removes the whole block, unless the
-    /// user set `hub` and `ports` by hand: then only `devices` goes, and `hub`, `ports`, `name` and any other key stay. Nothing else in
-    /// the file changes; comments are not kept (check ConfigText.hasComments first). Saving never touches a port. Throws when the file is
-    /// not a JSON object, the block is not an object, or the result would not be a valid `usbSwitch`.
+    /// The file with only the `usbSwitch` block's `devices` and `name` changed, done in the file's own text: every other byte, including
+    /// numbers this code does not own, stays exactly as written. `devices` empty removes `devices` (and `name`, unless the user set
+    /// `hub` and `ports` by hand) and then the block itself when nothing is left in it; unknown keys keep the block. Saving never touches
+    /// a port. Refuses a file with comments, one that is not a JSON object, a block that is not an object, and a result that would not be a
+    /// valid `usbSwitch`.
     public static func setUsbSwitch(devices: [String], name: String?, in original: Data?) throws -> Data {
-        var root: [String: Any] = [:]
-        if let d = original, !d.isEmpty {
-            guard let o = try JSONSerialization.jsonObject(with: ConfigText.relaxed(d)) as? [String: Any] else { throw ConfigEditError.notAnObject }
-            root = o
+        let source = (original?.isEmpty ?? true) ? Data("{}".utf8) : original!
+        if ConfigText.hasComments(source) { throw ConfigEditError.invalid("config.json has comments, which this change would remove; edit usbSwitch with Open Config File") }
+        guard let root = try JSONSerialization.jsonObject(with: ConfigText.relaxed(source)) as? [String: Any] else { throw ConfigEditError.notAnObject }
+        var existing: [String: Any] = [:]
+        var blockIsNull = false
+        if let raw = root["usbSwitch"] {
+            if raw is NSNull { blockIsNull = true }
+            else if let d = raw as? [String: Any] { existing = d }
+            else { throw ConfigEditError.invalid("usbSwitch must be an object; fix it with Open Config File") }
         }
-        var usb: [String: Any] = [:]
-        if let raw = root["usbSwitch"], !(raw is NSNull) {
-            guard let d = raw as? [String: Any] else { throw ConfigEditError.invalid("usbSwitch must be an object; fix it with Open Config File") }
-            usb = d
-        }
+        let hasBlock = root["usbSwitch"] != nil && !blockIsNull
+        var t = Array(source)
+        let top = ["usbSwitch"]
+        func fail() -> ConfigEditError { .invalid("config.json could not be edited in place; fix it with Open Config File") }
         if devices.isEmpty {
-            usb["devices"] = nil
-            if usb["hub"] == nil && usb["ports"] == nil { usb = [:] }
+            if !hasBlock { if blockIsNull { _ = JSONTextEdit.put(&t, path: [], key: "usbSwitch", json: nil) } }
+            else {
+                guard JSONTextEdit.put(&t, path: top, key: "devices", json: nil) else { throw fail() }
+                if existing["hub"] == nil && existing["ports"] == nil { _ = JSONTextEdit.put(&t, path: top, key: "name", json: nil) }
+                if JSONTextEdit.isEmpty(t, path: top) { _ = JSONTextEdit.put(&t, path: [], key: "usbSwitch", json: nil) }
+            }
         } else {
-            usb["devices"] = devices
+            if blockIsNull { _ = JSONTextEdit.put(&t, path: [], key: "usbSwitch", json: nil) }
+            if !hasBlock { guard JSONTextEdit.put(&t, path: [], key: "usbSwitch", json: "{}") else { throw fail() } }
+            // A device list that already says the same stays as it is, spelling and layout included.
+            if (existing["devices"] as? [String]) != devices {
+                guard JSONTextEdit.put(&t, path: top, key: "devices", json: "[" + devices.map(JSONTextEdit.jsonString).joined(separator: ", ") + "]") else { throw fail() }
+            }
             let n = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            usb["name"] = n.isEmpty ? nil : n
+            if (existing["name"] as? String) != (n.isEmpty ? nil : n) {
+                guard JSONTextEdit.put(&t, path: top, key: "name", json: n.isEmpty ? nil : JSONTextEdit.jsonString(n)) else { throw fail() }
+            }
         }
-        root["usbSwitch"] = usb.isEmpty ? nil : usb
-        root = asTyped(root) as? [String: Any] ?? root
-        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        let c = try JSONDecoder().decode(Config.self, from: out)
+        let out = Data(t)
+        guard (try? JSONSerialization.jsonObject(with: ConfigText.relaxed(out))) != nil else { throw fail() }
+        let c = try JSONDecoder().decode(Config.self, from: ConfigText.relaxed(out))
         if let err = c.validate() { throw ConfigEditError.invalid(err) }
-        if let u = c.usbSwitch, let err = UsbSwitch.validate(u) { throw ConfigEditError.invalid(err) }
+        if !devices.isEmpty, let u = c.usbSwitch, let err = UsbSwitch.validate(u) { throw ConfigEditError.invalid(err) }   // a block left with only the user's own keys is theirs
         return out
     }
 }

@@ -96,8 +96,8 @@ import DaylitCore
             ("settings-screens", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), layoutScreens: ScreenLayouts(preview: layoutScreens, layouts: savedLayouts), windowChoices: [(1, "LG 27UP850"), (2, "Dell U2723QE")], locator: Locator(), initialPane: .screens))),
             ("settings-virtual", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .virtual))),
             ("settings-general", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .general))),
-            ("settings-usb", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), usbFixed: (usbInventory, true), height: 820, locator: Locator(), initialPane: .usb))),
-            ("settings-usb-missing", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), usbFixed: (usbInventory, false), locator: Locator(), initialPane: .usb))),
+            ("settings-usb", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), usbFixed: (usbInventory, true, UsbSaveVerdict(reason: "not switching: port 2 of hub 1-1.3 also carries 1111:2222, which is not in usbSwitch.devices", foreign: UsbForeign(hub: "1-1.3", port: 2, id: "1111:2222"))), height: 820, locator: Locator(), initialPane: .usb))),
+            ("settings-usb-missing", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), usbFixed: (usbInventory, false, .ok), locator: Locator(), initialPane: .usb))),
         ] + chartScenes()
     }
 

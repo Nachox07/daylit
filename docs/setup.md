@@ -510,16 +510,20 @@ checkbox per device with its product name and `vendor:product` under it. Tick th
 ticked product names joined with ` & `, at most 40 characters; it is the menu text, shown under the field with the shortcut), and
 choose **Save USB Switch**. Ethernet adapters and hubs are in the list too, so you can see what stays on.
 
-- Saving writes only `usbSwitch.devices` and `name`; nothing else in the file changes, and a `hub` and `ports` you set by hand are
-  kept. With nothing ticked the button removes the `usbSwitch` block (or only `devices`, when `hub` and `ports` are there).
+- Saving writes only `usbSwitch.devices` and `name`; a `hub` and `ports` you set by hand are kept. With nothing ticked the button
+  (now *Remove USB Switch*) removes `devices` and `name`, and the block when nothing else is in it (keys of your own and a hand-set `hub`/`ports` stay).
   **Saving never switches a port.** Like every Settings write it refuses a file with comments.
-- A ticked device whose port also carries a device that is not ticked cannot be saved: its row says `Shares a port with <device>` and
-  Save stays off until you tick that device too or untick this one. It is the same check the switch makes before a write
-  (including the companion USB3 hub), so the pane never allows what the switch would refuse.
+- Whether a selection can be saved is decided by the switch's own planning and last check, run on the config Save would write (read-only:
+  `uhubctl` without `-a`): the same targets (hand-set `hub` and `ports` included), the same refusal for a port that also carries a
+  device that is not ticked, on either USB half or behind a hub on that port, and a refusal when `uhubctl` cannot list what it would
+  switch. The reason is shown under the name; a ticked device sharing a port with an unticked one says `Shares a port with <device>`.
+  Save stays off until you tick that device too or untick this one. A ticked device that is unplugged stays in the list, ticked.
+- Saving edits only those lines of the file: other values keep their exact text. It refuses when the file changed while the window was
+  open or while saving (an edit from another Mac is never overwritten), and the write runs off the main thread.
 - Devices are matched by vendor:product only, so two connected devices with the same ID cannot be told apart: ticking one ticks both,
   and the pane says so. A configured device that is not plugged in stays listed under *Not connected now*.
 - Without `uhubctl` the pane shows `brew install uhubctl` with *Copy* and *Check Again*, and the gear-menu item and `⌃⌥⌘U` are not
-  offered, even when `usbSwitch` is configured.
+  offered, even when `usbSwitch` is configured; Daylit looks again when it comes to the front and every 30 s.
 
 ### By hand
 
