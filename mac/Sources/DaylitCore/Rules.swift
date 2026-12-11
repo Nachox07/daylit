@@ -838,6 +838,68 @@ public enum ShortcutRule {
     }
 }
 
+/// The shortcuts that cannot be changed, listed once for the Keyboard Shortcuts window and the menus (windows/Rules.cs is the
+/// twin; tests/parity/shortcuts.json holds the shared cases). Both apps take the key's letter from here, so a window row and the
+/// key that really fires cannot drift. The modifiers are the platform's own (⌃⌥⌘ on macOS, Ctrl+Alt on Windows).
+public enum FixedShortcut: String, CaseIterable, Sendable {
+    case sleep, turnOff, switchInput, volumeUp, volumeDown, usb
+
+    /// The key shown after the modifiers.
+    public var key: String {
+        switch self {
+        case .sleep: return "S"
+        case .turnOff: return "O"
+        case .switchInput: return "I"
+        case .volumeUp: return "→"
+        case .volumeDown: return "←"
+        case .usb: return "U"
+        }
+    }
+}
+
+/// One line of the window's "Fixed shortcuts" list.
+public struct ShortcutRow: Equatable, Sendable {
+    public let shortcut: FixedShortcut
+    public let title: String
+    /// What the key acts on, in a few words.
+    public let detail: String
+    /// False: shown greyed, with `note` saying what to set up.
+    public let available: Bool
+    public let note: String?
+}
+
+public enum ShortcutList {
+    public static let inputNote = "Set up input switching to use this"
+
+    /// The fixed rows in the window's order. `inputSwitching`: some monitor has an input it may be sent to (`inputs` and
+    /// `switchTo` in its config). `usbName`: the configured name of the USB switch, nil when there is none; only macOS has one,
+    /// so Windows always passes nil and the row is left out.
+    public static func rows(inputSwitching: Bool, usbName: String?) -> [ShortcutRow] {
+        var r: [ShortcutRow] = [
+            ShortcutRow(shortcut: .sleep, title: "Sleep screens", detail: "Every screen; move the mouse or press a key to wake them", available: true, note: nil),
+            ShortcutRow(shortcut: .turnOff, title: "Turn off (keep USB)", detail: "The screen with the active window; again to bring screens back", available: true, note: nil),
+            ShortcutRow(shortcut: .switchInput, title: "Switch input", detail: "The screen with the active window, to its switchTo input", available: inputSwitching, note: inputSwitching ? nil : inputNote),
+            ShortcutRow(shortcut: .volumeUp, title: "Volume up", detail: "The screen with the active window", available: true, note: nil),
+            ShortcutRow(shortcut: .volumeDown, title: "Volume down", detail: "The screen with the active window", available: true, note: nil),
+        ]
+        if let usbName { r.append(ShortcutRow(shortcut: .usb, title: "Turn \(usbName) off or on", detail: "The USB switch", available: true, note: nil)) }
+        return r
+    }
+
+    /// What the hot key `turnOff` does now, so a menu item says it only where the key really acts on that item: with a screen
+    /// held off it brings every one back (a "Turn On" item is the match only when exactly one is off); otherwise it turns off
+    /// the screen with the active window. Where the window cannot be told (macOS also falls back to the only screen that shows
+    /// a picture, Windows does not) no item is said to match: a missing label is better than a wrong one.
+    public enum PowerTarget: Equatable, Sendable { case none, restore, screen(Int) }
+    /// `candidates`: indices (into the caller's monitor list) that may be turned off; `focused`: the index of the one with the
+    /// active window, if it is one of them; `heldOff`: how many screens Daylit holds off.
+    public static func powerTarget(heldOff: Int, candidates: [Int], focused: Int?) -> PowerTarget {
+        if heldOff > 0 { return heldOff == 1 ? .restore : .none }
+        if let f = focused, candidates.contains(f) { return .screen(f) }
+        return .none
+    }
+}
+
 /// How the panel's sliders and the on-screen indicator move when a level changes from outside the slider (keys,
 /// hotkeys, automatic): the same times and the same curve on both apps (tests/parity/motion.json), so the Windows
 /// glide cannot drift from the Mac one. The platforms only draw it; hardware writes are never animated.

@@ -449,20 +449,36 @@ struct ShortcutsView: View {
     @State var recording: Int? = nil     // 0 up, 1 down, 2 light/dark
     @State var error: String? = nil
     @State var monitor: Any? = nil
+    /// The list of fixed shortcuts (ShortcutList.rows), made by the caller from the model's current state.
+    let fixedRows: [ShortcutRow]
     let done: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Click a box and press the new combination.")
-            Text("Brighter and Dimmer change the screen with the active window; hold ⇧ as well for steps of 1. The brightness keys keep working. The third one switches light and dark mode.")
+            Text("Brighter and Dimmer change the screen with the active window; hold ⇧ as well for fine steps of 1 instead of 6. The brightness keys keep working. The third one switches light and dark mode.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
                 GridRow { Text("Brighter"); box(0, up) }
                 GridRow { Text("Dimmer"); box(1, down) }
                 GridRow { Text("Light / dark mode"); box(2, theme) }
             }
-            Text("Fixed shortcuts (they cannot be changed): \(HotKeys.shared.fixed[2].combo.text) turns the screen with the active window off, or brings screens back; \(HotKeys.shared.fixed[3].combo.text) puts every screen to sleep (move the mouse or press a key to wake them); \(HotKeys.shared.fixed[4].combo.text) turns the USB switch (config usbSwitch) off or on.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider().padding(.top, 4)
+            Text("Fixed shortcuts").font(.headline)
+            Text("These cannot be changed.").font(.caption).foregroundStyle(.secondary)
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+                ForEach(fixedRows, id: \.shortcut) { r in
+                    GridRow(alignment: .firstTextBaseline) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(r.title)
+                            Text(r.note ?? r.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Text(HotKeys.shared.combo(r.shortcut).text).monospaced().gridColumnAlignment(.trailing)
+                    }
+                    .opacity(r.available ? 1 : 0.5)
+                    .accessibilityElement(children: .combine)
+                }
+            }
             if let error { Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 Button("Reset to Defaults") { up = HotKeys.defaultUp; down = HotKeys.defaultDown; theme = HotKeys.defaultTheme; error = nil }
@@ -481,7 +497,7 @@ struct ShortcutsView: View {
                 }.keyboardShortcut(.defaultAction)
             }.padding(.top, 6)
         }
-        .padding(20).frame(width: 380)
+        .padding(20).frame(width: 440)
         .onAppear { HotKeys.shared.editing = true; HotKeys.shared.unregister() }   // so pressing the current keys records them instead of firing
         .onDisappear { stop(); HotKeys.shared.editing = false; HotKeys.shared.registerAll(log: false) }
     }
@@ -525,7 +541,10 @@ struct ShortcutsView: View {
         if let w = window { AppMenu.opened(w); w.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
         let w = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
         w.title = "Daylit — Keyboard Shortcuts"; w.isReleasedWhenClosed = false
-        w.contentViewController = NSHostingController(rootView: ShortcutsView(up: HotKeys.shared.up, down: HotKeys.shared.down, theme: HotKeys.shared.theme) { window?.close() })
+        let model = StatusController.shared?.model
+        let rows = ShortcutList.rows(inputSwitching: model?.inputSwitchingSetUp ?? false,
+                                     usbName: UsbSwitchController.shared.enabled ? UsbSwitchController.shared.name : nil)
+        w.contentViewController = NSHostingController(rootView: ShortcutsView(up: HotKeys.shared.up, down: HotKeys.shared.down, theme: HotKeys.shared.theme, fixedRows: rows) { window?.close() })
         w.center(); window = w; AppMenu.opened(w)
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
             Task { @MainActor in window = nil; StatusController.shared?.model.objectWillChange.send() }

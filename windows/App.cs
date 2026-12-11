@@ -360,12 +360,13 @@ sealed partial class Controller {
     void WantCaps(Mon m) => m.EnsureCaps(() => { UpdateFixedKeys(); if (panel?.IsVisible == true) panel.Sync(); }, () => Mons.Contains(m));
 
     /// One monitor's own menu items (turn off, inputs), under its name.
-    public sealed record MonitorMenu(string Name, List<(string Text, Action Run)> Items);
+    /// `Keys`: the global shortcut that does the same thing, shown beside the item (display only), or null.
+    public sealed record MonitorMenu(string Name, List<(string Text, Action Run, string? Keys)> Items);
 
     /// What the tray and gear menus list for the monitors. `Flat`: exactly one monitor is connected, so its items stand on their own;
     /// otherwise each monitor with an item has a submenu named after it (and a place number when two have the same name).
     /// `TurnOn`: "Turn on <name>" for each screen Daylit holds off, and "Sleep screens" when no monitor's own item does, always at the top level.
-    public sealed record MonitorMenus(List<MonitorMenu> Monitors, bool Flat, List<(string Text, Action Run)> TurnOn);
+    public sealed record MonitorMenus(List<MonitorMenu> Monitors, bool Flat, List<(string Text, Action Run, string? Keys)> TurnOn);
 
     public MonitorMenus GetMonitorMenus() {
         var off = ScreenOff.Off;
@@ -374,19 +375,27 @@ sealed partial class Controller {
         var labels = InputRule.MenuLabels(Mons.Select(m => m.Label).ToList());
         var groups = new List<MonitorMenu>();
         bool sleepShown = false;
+        // A shortcut is shown only on the item it acts on. Turn-off and input act on one monitor each: the one with the active window.
+        var gdi = Win.ForegroundScreen();
+        var candidates = Enumerable.Range(0, Mons.Count).Where(i => DisplayOff.Action(Mons[i].Key, Mons[i].D.Internal, active, offKeys) == TurnOffAction.TurnOff).ToList();
+        int? focusedMon = Enumerable.Range(0, Mons.Count).Select(i => (int?)i).FirstOrDefault(i => Mons[i!.Value].D.Gdi == gdi);
+        var powerTarget = ShortcutList.PowerTarget(off.Count, candidates, focusedMon);
+        var inputMon = InputHotkeyMonitor();
+        var sleepKeys = LiveKeys(FixedShortcut.Sleep);
         for (int n = 0; n < Mons.Count; n++) {
             var m = Mons[n];
-            var items = new List<(string Text, Action Run)>();
+            var items = new List<(string Text, Action Run, string? Keys)>();
             // Turn off (keep USB) for a monitor that may be turned off now (DisplayOff.Problem); every action checks again.
             // The last screen that shows a picture is slept instead (DisplayOff.Action): its item says so.
             var act = DisplayOff.Action(m.Key, m.D.Internal, active, offKeys);
-            if (act == TurnOffAction.TurnOff) items.Add(("Turn off (keep USB)", () => TurnOffPicture(m.Key, m.Label)));
-            else if (act == TurnOffAction.SleepScreens) { sleepShown = true; items.Add(("Sleep screens", SleepScreens)); }
-            foreach (var c in m.Inputs) { var value = c.Value; items.Add(($"Switch to {c.Name}", () => SwitchInput(m, value))); }
+            if (act == TurnOffAction.TurnOff) items.Add(("Turn off (keep USB)", () => TurnOffPicture(m.Key, m.Label), powerTarget == n ? LiveKeys(FixedShortcut.TurnOff) : null));
+            else if (act == TurnOffAction.SleepScreens) { sleepShown = true; items.Add(("Sleep screens", SleepScreens, sleepKeys)); }
+            int? sent = inputMon == m ? InputRule.Target(m.Spec?.SwitchToNumber, m.Inputs) : null;
+            foreach (var c in m.Inputs) { var value = c.Value; items.Add(($"Switch to {c.Name}", () => SwitchInput(m, value), sent == value ? LiveKeys(FixedShortcut.SwitchInput) : null)); }
             if (items.Count > 0) groups.Add(new MonitorMenu(labels[n], items));
         }
-        var turnOn = off.Select(e => ($"Turn on {e.Name}", (Action)(() => TurnOnPicture(e.Key)))).ToList();
-        if (!sleepShown) turnOn.Add(("Sleep screens", SleepScreens));   // once, at the top level, when no monitor's own item sleeps
+        var turnOn = off.Select(e => ($"Turn on {e.Name}", (Action)(() => TurnOnPicture(e.Key)), powerTarget == ShortcutList.Restore ? LiveKeys(FixedShortcut.TurnOff) : null)).ToList();
+        if (!sleepShown) turnOn.Add(("Sleep screens", SleepScreens, sleepKeys));   // once, at the top level, when no monitor's own item sleeps
         return new MonitorMenus(groups, InputRule.MenuIsFlat(Mons.Count + off.Count), turnOn);   // a screen held off is still a screen
     }
 
@@ -395,22 +404,22 @@ sealed partial class Controller {
     void FillTray(WF.ContextMenuStrip menu) {
         foreach (var old in menu.Items.Cast<WF.ToolStripItem>().ToList()) old.Dispose();   // a copy: disposing an item takes it out of the list
         menu.Items.Clear();
-        WF.ToolStripMenuItem Item(string text, Action run) => new(text, null, (_, _) => run());
+        WF.ToolStripMenuItem Item(string text, Action run, string? keys = null) => new(text, null, (_, _) => run()) { ShortcutKeyDisplayString = keys };   // display only: the global hotkey does the work
         menu.Items.Add(Item("Open Daylit", ShowPanel));
         menu.Items.Add(new WF.ToolStripSeparator());
         var mm = GetMonitorMenus();
         int before = menu.Items.Count;
-        if (mm.Flat) { foreach (var g in mm.Monitors) foreach (var (text, run) in g.Items) menu.Items.Add(Item(text, run)); }
+        if (mm.Flat) { foreach (var g in mm.Monitors) foreach (var (text, run, keys) in g.Items) menu.Items.Add(Item(text, run, keys)); }
         else {
             foreach (var g in mm.Monitors) {
                 var sub = new WF.ToolStripMenuItem(g.Name);
-                foreach (var (text, run) in g.Items) sub.DropDownItems.Add(Item(text, run));
+                foreach (var (text, run, keys) in g.Items) sub.DropDownItems.Add(Item(text, run, keys));
                 menu.Items.Add(sub);
             }
         }
-        foreach (var (text, run) in mm.TurnOn) menu.Items.Add(Item(text, run));
+        foreach (var (text, run, keys) in mm.TurnOn) menu.Items.Add(Item(text, run, keys));
         if (menu.Items.Count > before) menu.Items.Add(new WF.ToolStripSeparator());
-        menu.Items.Add(Item(Theme.Dark ? "Switch to light mode" : "Switch to dark mode", ToggleDark));
+        menu.Items.Add(Item(Theme.Dark ? "Switch to light mode" : "Switch to dark mode", ToggleDark, ThemeKeyOk ? Settings.ThemeKey.ToString() : null));
         var look = Item("Light or dark mode from daylight", () => SetLook(!Settings.AutoLook));
         look.Checked = Settings.AutoLook; look.Enabled = Source != Source.Off;
         menu.Items.Add(look);
@@ -434,12 +443,20 @@ sealed partial class Controller {
         });
     }
 
-    /// The input hotkey: the monitor with the active window (else the first with a target) goes to its `switchTo`.
-    void InputHotkey() {
+    /// True when some monitor has an input it may be sent to (`inputs` and `switchTo` in its config): the input hotkey has work.
+    public bool InputSwitchingSetUp => Mons.Any(x => InputRule.Target(x.Spec?.SwitchToNumber, x.Inputs) != null);
+
+    /// The monitor the input hotkey acts on: the one with the active window if it has a target, else the first that has one.
+    Mon? InputHotkeyMonitor() {
         int? Target(Mon x) => InputRule.Target(x.Spec?.SwitchToNumber, x.Inputs);
         var gdi = Win.ForegroundScreen();
-        var m = Mons.FirstOrDefault(x => x.D.Gdi == gdi && Target(x) != null) ?? Mons.FirstOrDefault(x => Target(x) != null);
-        if (m != null && Target(m) is int v) SwitchInput(m, v);
+        return Mons.FirstOrDefault(x => x.D.Gdi == gdi && Target(x) != null) ?? Mons.FirstOrDefault(x => Target(x) != null);
+    }
+
+    /// The input hotkey: the monitor with the active window (else the first with a target) goes to its `switchTo`.
+    void InputHotkey() {
+        var m = InputHotkeyMonitor();
+        if (m != null && InputRule.Target(m.Spec?.SwitchToNumber, m.Inputs) is int v) SwitchInput(m, v);
     }
 
     // MARK: volume
@@ -578,6 +595,12 @@ sealed partial class Controller {
         }
     }
 
+    /// A fixed shortcut as the menus show it, only while it is registered (a key another app took, or with nothing to act on, is not shown).
+    string? LiveKeys(FixedShortcut s) {
+        int id = s switch { FixedShortcut.SwitchInput => 6, FixedShortcut.VolumeUp => 7, FixedShortcut.VolumeDown => 8, FixedShortcut.TurnOff => 9, FixedShortcut.Sleep => 10, _ => 0 };
+        return id != 0 && fixedKeys[id] == KeyState.On ? Shortcut.Of(s).ToString() : null;
+    }
+
     void RegisterShortcuts() {
         // Registered apart, so a taken light/dark combination never stops the brightness ones.
         HotkeysOk = keys.Register(Settings.Up, Settings.Down);
@@ -592,7 +615,7 @@ sealed partial class Controller {
         panel.Hide();
         editingShortcuts = true;
         keys.Unregister();   // so pressing the current keys in the dialog records them instead of firing
-        ShortcutDialog.Edit(Settings.Up, Settings.Down, Settings.ThemeKey, (up, down, theme) => {
+        ShortcutDialog.Edit(Settings.Up, Settings.Down, Settings.ThemeKey, ShortcutList.Rows(InputSwitchingSetUp, usbName: null), (up, down, theme) => {
             bool brightnessOk = keys.Register(up, down);
             bool themeOk = keys.RegisterTheme(theme);
             if (!brightnessOk || !themeOk) {

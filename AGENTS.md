@@ -142,7 +142,8 @@ computer right now, or no token stored yet) and which config entry matched which
   `homeAssistant.url` or `tokenName` changed on another Mac (or by hand in the file) waits for the user to
   choose **Use** in the panel before the token goes there; a URL changed in the Settings window does not.
 - Hotkeys default to `Ctrl+Alt+PgUp/PgDn` on Windows and `⌃⌥⌘↑/↓` on macOS (+Shift for steps of 1);
-  gear menu → *Keyboard Shortcuts…*. `⌃⌥⌘D` / `Ctrl+Alt+D` switch light and dark mode (same switch as the
+  gear menu → *Keyboard Shortcuts…* (it also lists the fixed shortcuts: sleep, turn off, switch input, volume, the USB
+  switch; the list is `ShortcutList` in `Rules.swift` / `Rules.cs`, shared by the window and the menu labels). `⌃⌥⌘D` / `Ctrl+Alt+D` switch light and dark mode (same switch as the
   gear menu item). On macOS the brightness keys also work once the user grants
   Accessibility permission; on Windows a keyboard's own brightness keys work with no setup.
 - When a newer release is out the panel says so (*Download*, *What's new*, *Not now*); gear menu →

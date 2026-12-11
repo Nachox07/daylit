@@ -14,3 +14,20 @@ final class ShortcutRuleTests: XCTestCase {
         XCTAssertNil(ShortcutRule.clash([(2, 4096), (2, 6144)]))
     }
 }
+
+final class ShortcutListTests: XCTestCase {
+    func testTheListHasNoUsbRowWithoutASwitch() {
+        XCTAssertFalse(ShortcutList.rows(inputSwitching: true, usbName: nil).contains { $0.shortcut == .usb })
+        XCTAssertTrue(ShortcutList.rows(inputSwitching: false, usbName: "Desk").contains { $0.shortcut == .usb })
+    }
+    func testOnlyTheInputRowCanBeGreyed() {
+        let off = ShortcutList.rows(inputSwitching: false, usbName: "Desk").filter { !$0.available }
+        XCTAssertEqual(off.map(\.shortcut), [.switchInput])
+        XCTAssertEqual(off.first?.note, ShortcutList.inputNote)
+    }
+    func testEveryShortcutHasItsOwnKey() {
+        let keys = FixedShortcut.allCases.map(\.key)
+        XCTAssertEqual(Set(keys).count, keys.count)
+    }
+}
+

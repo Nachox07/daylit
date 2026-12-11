@@ -21,3 +21,22 @@ public class ShortcutRuleTests {
         Assert.Null(ShortcutRule.Clash([(3, 0x44), (2, 0x44)]));
     }
 }
+
+public class ShortcutListTests {
+    [Fact]
+    public void EachRowShowsTheKeyThatIsReallyRegistered() {
+        foreach (var r in ShortcutList.Rows(true, null))
+            Assert.Equal(ShortcutList.Key(r.Shortcut), Shortcut.Of(r.Shortcut).KeyText);
+    }
+
+    [Fact]
+    public void NoFixedShortcutSharesItsKeysWithAnother() {
+        var all = ShortcutList.Rows(true, null).Select(r => Shortcut.Of(r.Shortcut)).Select(s => (s.Mods, s.Vk)).ToList();
+        Assert.Null(ShortcutRule.Clash(all));
+    }
+
+    [Fact]
+    public void TheListHasNoUsbRowWithoutASwitch() {
+        Assert.DoesNotContain(ShortcutList.Rows(true, null), r => r.Shortcut == FixedShortcut.Usb);
+    }
+}

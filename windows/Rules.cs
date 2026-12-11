@@ -775,6 +775,52 @@ static class ShortcutRule {
     }
 }
 
+/// The shortcuts that cannot be changed, listed once for the Keyboard shortcuts window and the menus (mac/Sources/DaylitCore/Rules.swift
+/// is the twin; tests/parity/shortcuts.json holds the shared cases). Both apps take the key's letter from here, so a window row and the
+/// key that really fires cannot drift. The modifiers are the platform's own (⌃⌥⌘ on macOS, Ctrl+Alt on Windows).
+enum FixedShortcut { Sleep, TurnOff, SwitchInput, VolumeUp, VolumeDown, Usb }
+
+/// One line of the window's "Fixed shortcuts" list. `Available` false: shown greyed, with `Note` saying what to set up.
+sealed record ShortcutRow(FixedShortcut Shortcut, string Title, string Detail, bool Available, string? Note);
+
+static class ShortcutList {
+    public const string InputNote = "Set up input switching to use this";
+
+    /// The key shown after the modifiers.
+    public static string Key(FixedShortcut s) => s switch {
+        FixedShortcut.Sleep => "S", FixedShortcut.TurnOff => "O", FixedShortcut.SwitchInput => "I",
+        FixedShortcut.VolumeUp => "→", FixedShortcut.VolumeDown => "←", _ => "U",
+    };
+
+    /// The fixed rows in the window's order. `inputSwitching`: some monitor has an input it may be sent to (`inputs` and
+    /// `switchTo` in its config). `usbName`: the configured name of the USB switch, null when there is none; only macOS has one,
+    /// so Windows always passes null and the row is left out.
+    public static List<ShortcutRow> Rows(bool inputSwitching, string? usbName) {
+        var r = new List<ShortcutRow> {
+            new(FixedShortcut.Sleep, "Sleep screens", "Every screen; move the mouse or press a key to wake them", true, null),
+            new(FixedShortcut.TurnOff, "Turn off (keep USB)", "The screen with the active window; again to bring screens back", true, null),
+            new(FixedShortcut.SwitchInput, "Switch input", "The screen with the active window, to its switchTo input", inputSwitching, inputSwitching ? null : InputNote),
+            new(FixedShortcut.VolumeUp, "Volume up", "The screen with the active window", true, null),
+            new(FixedShortcut.VolumeDown, "Volume down", "The screen with the active window", true, null),
+        };
+        if (usbName != null) r.Add(new(FixedShortcut.Usb, $"Turn {usbName} off or on", "The USB switch", true, null));
+        return r;
+    }
+
+    /// What the turn-off key does now, so a menu item says it only where the key really acts on that item: with a screen
+    /// held off it brings every one back (a "Turn on" item is the match only when exactly one is off); otherwise it turns off
+    /// the screen with the active window. Where the window cannot be told (macOS also falls back to the only screen that shows
+    /// a picture, Windows does not) no item is said to match: a missing label is better than a wrong one. Null: no item matches; `Restore`: the single
+    /// "Turn on" item; else the index (into the caller's list) of the monitor.
+    public const int Restore = -1;
+    /// `candidates`: indices that may be turned off; `focused`: the index of the one with the active window, if any;
+    /// `heldOff`: how many screens Daylit holds off.
+    public static int? PowerTarget(int heldOff, IReadOnlyList<int> candidates, int? focused) {
+        if (heldOff > 0) return heldOff == 1 ? Restore : null;
+        return focused is int f && candidates.Contains(f) ? f : null;
+    }
+}
+
 /// The keyboard's own brightness keys: HID consumer usages 0x6F (Display Brightness Increment) and 0x70
 /// (Decrement), read through Raw Input. A key acts once, when its usage appears in a report; the reports
 /// that repeat it while held and the empty one on release do nothing.

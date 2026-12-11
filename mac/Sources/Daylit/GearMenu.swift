@@ -7,11 +7,30 @@ import DaylitCore
 /// One line of the gear menu.
 indirect enum GearEntry {
     /// `opensPanel`: its only feedback is shown in the panel, so the icon menu opens the panel after it.
-    case button(String, opensPanel: Bool = false, () -> Void)
+    /// `keys`: the global shortcut that does the same thing, shown beside the item (display only; see `Shown.fromShortcut`).
+    case button(String, opensPanel: Bool = false, keys: HotKeys.Combo? = nil, () -> Void)
     case toggle(String, isOn: Bool, enabled: Bool = true, set: (Bool) -> Void)
     /// A monitor's own actions, under its name.
     case submenu(String, [GearEntry])
     case divider
+}
+
+/// A shortcut shown beside a menu item is only a label: the global hot key does the work. With the menu open, the key press can reach
+/// the item too, so a run that comes from a key equivalent is dropped.
+@MainActor enum Shown {
+    static func fromShortcut() -> Bool {
+        guard let e = NSApp.currentEvent, e.type == .keyDown else { return false }
+        return !e.modifierFlags.intersection([.control, .command]).isEmpty
+    }
+    /// AppKit's modifier flags as SwiftUI's (the two use different bit values).
+    static func modifiers(_ f: NSEvent.ModifierFlags) -> EventModifiers {
+        var m: EventModifiers = []
+        if f.contains(.control) { m.insert(.control) }
+        if f.contains(.option) { m.insert(.option) }
+        if f.contains(.command) { m.insert(.command) }
+        return m
+    }
+    static func guarded(_ run: @escaping () -> Void) -> () -> Void { { if !fromShortcut() { run() } } }
 }
 
 @MainActor enum GearMenu {
@@ -27,11 +46,21 @@ indirect enum GearEntry {
         // The last screen that shows a picture cannot be turned off (the Mac would sleep with the lid closed), so that monitor's
         // item says "Sleep Screens" and puts the screens to sleep instead. Without such an item, "Sleep Screens" is offered once.
         var sleepShown = false
-        let actions: [(name: String, items: [GearEntry])] = m.mons.map { mon in
+        let hot = HotKeys.shared
+        // A shortcut is shown only on the item it acts on. Turn-off and input act on one monitor each: the one with the active window.
+        let candidates = m.mons.indices.filter { power.problem(m.mons[$0].uuid) == nil }
+        let focusedMon = Focus.screenID().flatMap { f in m.mons.firstIndex { $0.id == f } }
+        let powerTarget = ShortcutList.powerTarget(heldOff: power.list.entries.count, candidates: candidates, focused: focusedMon)
+        let inputMon = m.inputHotkeyMonitor()
+        let sleepKeys = hot.live(.sleep)
+        let actions: [(name: String, items: [GearEntry])] = m.mons.enumerated().map { n, mon in
             var items: [GearEntry] = []
-            if power.problem(mon.uuid) == nil { items.append(.button("Turn Off (Keep USB)") { ScreenOff.report(power.turnOff(mon.uuid)) }) }
-            else if power.sleepsInstead(mon.uuid) { sleepShown = true; items.append(.button("Sleep Screens") { ScreenOff.report(DisplaySleep.now()) }) }
-            for c in m.inputChoices(mon) { items.append(.button("Switch to \(c.name)") { m.switchInput(mon.id, to: c.value) }) }
+            if power.problem(mon.uuid) == nil {
+                items.append(.button("Turn Off (Keep USB)", keys: powerTarget == .screen(n) ? hot.live(.turnOff) : nil) { ScreenOff.report(power.turnOff(mon.uuid)) })
+            }
+            else if power.sleepsInstead(mon.uuid) { sleepShown = true; items.append(.button("Sleep Screens", keys: sleepKeys) { ScreenOff.report(DisplaySleep.now()) }) }
+            let sent = inputMon?.id == mon.id ? InputRule.target(switchTo: mon.switchTo, in: m.inputChoices(mon)) : nil
+            for c in m.inputChoices(mon) { items.append(.button("Switch to \(c.name)", keys: sent == c.value ? hot.live(.switchInput) : nil) { m.switchInput(mon.id, to: c.value) }) }
             return (mon.label, items)
         }
         let labels = InputRule.menuLabels(actions.map(\.name))
@@ -41,21 +70,21 @@ indirect enum GearEntry {
             for (n, a) in actions.enumerated() where !a.items.isEmpty { e.append(.submenu(labels[n], a.items)) }
         }
         // A screen Daylit holds off comes back from here, not from a submenu: it is not in the monitor list while it is off.
-        for off in power.list.entries { e.append(.button("Turn On \(off.name)") { ScreenOff.report(power.turnOn(off.key)) }) }
-        if !sleepShown { e.append(.button("Sleep Screens") { ScreenOff.report(DisplaySleep.now()) }) }
+        for off in power.list.entries { e.append(.button("Turn On \(off.name)", keys: powerTarget == .restore ? hot.live(.turnOff) : nil) { ScreenOff.report(power.turnOn(off.key)) }) }
+        if !sleepShown { e.append(.button("Sleep Screens", keys: sleepKeys) { ScreenOff.report(DisplaySleep.now()) }) }
         // The USB switch (config usbSwitch): the title follows the ports' real state, read in the background when the menu is built.
         let usb = UsbSwitchController.shared
         if usb.enabled {
             usb.refresh()
             let turnOn = usb.state == .off || usb.state == .mixed
-            e.append(.button(usb.menuTitle) { usb.request(on: turnOn) })
+            e.append(.button(usb.menuTitle, keys: hot.live(.usb)) { usb.request(on: turnOn) })
         }
         if !e.isEmpty { e.append(.divider) }
         if m.tvOn { e.append(.button("Turn Off TV Mode") { TVMode.shared.stop("turned off from the menu") }) }
         else { e.append(.button("Turn On TV Mode") { TVMode.shared.turnOnFromMenu() }) }
         e.append(.button("Screens…") { SettingsWindow.show(m, pane: .screens) })
         e.append(.divider)
-        e.append(.button(m.dark ? "Switch to Light Mode" : "Switch to Dark Mode", opensPanel: true) { m.toggleDark() })
+        e.append(.button(m.dark ? "Switch to Light Mode" : "Switch to Dark Mode", opensPanel: true, keys: hot.liveTheme) { m.toggleDark() })
         e.append(.toggle("Light or Dark Mode from Daylight", isOn: m.lookOn, enabled: m.source != .off) { m.setLook($0) })
         e.append(.divider)
         e.append(.button("Settings…") { SettingsWindow.show(m) })
@@ -76,11 +105,13 @@ indirect enum GearEntry {
             switch e {
             case .divider:
                 menu.addItem(.separator())
-            case .button(let title, let opensPanel, let run):
-                menu.addItem(item(title, state: nil, enabled: true) {
+            case .button(let title, let opensPanel, let keys, let run):
+                let i = item(title, state: nil, enabled: true) {
                     run()
                     if opensPanel { StatusController.shared?.show() }
-                })
+                }
+                if let k = keys?.menuKey { i.keyEquivalent = k.key; i.keyEquivalentModifierMask = k.mods }
+                menu.addItem(i)
             case .toggle(let title, let isOn, let enabled, let set):
                 menu.addItem(item(title, state: isOn, enabled: enabled) { set(!isOn) })
             case .submenu(let title, let inner):
@@ -104,7 +135,7 @@ indirect enum GearEntry {
     private final class Runner: NSObject {
         let run: () -> Void
         init(_ run: @escaping () -> Void) { self.run = run }
-        @objc func fire() { run() }
+        @MainActor @objc func fire() { if !Shown.fromShortcut() { run() } }
     }
 }
 
@@ -122,7 +153,10 @@ struct GearEntries: View {
         ForEach(entries.indices, id: \.self) { i in
             switch entries[i] {
             case .divider: Divider()
-            case .button(let title, _, let run): Button(title, action: run)
+            case .button(let title, _, let keys, let run):
+                if let k = keys?.menuKey, let c = k.key.first {
+                    Button(title, action: Shown.guarded(run)).keyboardShortcut(KeyEquivalent(c), modifiers: Shown.modifiers(k.mods))
+                } else { Button(title, action: run) }
             case .toggle(let title, let isOn, let enabled, let set):
                 Toggle(title, isOn: Binding(get: { isOn }, set: set)).disabled(!enabled)
             case .submenu(let title, let inner): Menu(title) { GearEntries(entries: inner) }

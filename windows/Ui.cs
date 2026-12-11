@@ -207,7 +207,7 @@ sealed class Flyout : Window {
 
     void GearMenu(Button anchor) {
         var m = new ContextMenu { PlacementTarget = anchor, Placement = PlacementMode.Bottom };
-        MenuItem Item(string text, Action a) { var i = new MenuItem { Header = text }; i.Click += (_, _) => a(); return i; }
+        MenuItem Item(string text, Action a, string? keys = null) { var i = new MenuItem { Header = text, InputGestureText = keys ?? "" }; i.Click += (_, _) => a(); return i; }   // the gesture text is display only: the global hotkey does the work
         MenuItem Check(string text, bool on, Action<bool> set) {
             var i = new MenuItem { Header = text, IsCheckable = true, IsChecked = on };
             i.Click += (_, _) => set(i.IsChecked);
@@ -215,17 +215,17 @@ sealed class Flyout : Window {
         }
         // The monitors' items (turn off, inputs: flat with one monitor, a submenu each with more), then what is turned off.
         var mm = app.GetMonitorMenus();
-        if (mm.Flat) { foreach (var g in mm.Monitors) foreach (var (text, run) in g.Items) m.Items.Add(Item(text, run)); }
+        if (mm.Flat) { foreach (var g in mm.Monitors) foreach (var (text, run, keys) in g.Items) m.Items.Add(Item(text, run, keys)); }
         else {
             foreach (var g in mm.Monitors) {
                 var sub = new MenuItem { Header = g.Name };
-                foreach (var (text, run) in g.Items) sub.Items.Add(Item(text, run));
+                foreach (var (text, run, keys) in g.Items) sub.Items.Add(Item(text, run, keys));
                 m.Items.Add(sub);
             }
         }
-        foreach (var (text, run) in mm.TurnOn) m.Items.Add(Item(text, run));
+        foreach (var (text, run, keys) in mm.TurnOn) m.Items.Add(Item(text, run, keys));
         if (m.Items.Count > 0) m.Items.Add(new Separator());
-        m.Items.Add(Item(Theme.Dark ? "Switch to light mode" : "Switch to dark mode", app.ToggleDark));
+        m.Items.Add(Item(Theme.Dark ? "Switch to light mode" : "Switch to dark mode", app.ToggleDark, app.ThemeKeyOk ? Settings.ThemeKey.ToString() : null));
         var look = Check("Light or dark mode from daylight", Settings.AutoLook, app.SetLook);
         look.IsEnabled = app.Source != Source.Off;
         m.Items.Add(look);
@@ -805,6 +805,12 @@ readonly record struct Shortcut(int Mods, int Vk) {
     /// Puts every screen to sleep (the PC stays awake; a mouse move or key wakes them). Fixed, always registered.
     public static readonly Shortcut SleepKey = new(Ctrl | Alt, 0x53);   // S
 
+    /// The fixed shortcut for a row of the list (ShortcutList). The USB switch is macOS only, so it has none here.
+    public static Shortcut Of(FixedShortcut s) => s switch {
+        FixedShortcut.Sleep => SleepKey, FixedShortcut.TurnOff => PictureKey, FixedShortcut.SwitchInput => InputKey,
+        FixedShortcut.VolumeUp => VolumeUpKey, FixedShortcut.VolumeDown => VolumeDownKey, _ => throw new ArgumentOutOfRangeException(nameof(s)),
+    };
+
     public string ModsText {
         get {
             var p = new List<string>();
@@ -830,7 +836,7 @@ readonly record struct Shortcut(int Mods, int Vk) {
 /// window (Shift adds fine steps); the third row switches light and dark mode.
 static class ShortcutDialog {
     /// tryApply registers the shortcuts and returns null, or what another app owns ("brightness", "light/dark").
-    public static void Edit(Shortcut up, Shortcut down, Shortcut theme, Func<Shortcut, Shortcut, Shortcut, string?> tryApply) {
+    public static void Edit(Shortcut up, Shortcut down, Shortcut theme, List<ShortcutRow> fixedRows, Func<Shortcut, Shortcut, Shortcut, string?> tryApply) {
         Shortcut newUp = up, newDown = down, newTheme = theme;
         var error = new TextBlock { Foreground = Palette.Error, TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 4, 0, 0), Visibility = Visibility.Collapsed };
         void Fail(string? msg) { error.Text = msg ?? ""; error.Visibility = msg == null ? Visibility.Collapsed : Visibility.Visible; }
@@ -865,6 +871,23 @@ static class ShortcutDialog {
             g.Children.Add(t); g.Children.Add(box);
             return g;
         }
+        // One row per fixed shortcut: what it does on the left, its keys on the right; a row that has nothing to act on yet is greyed.
+        Grid FixedList(List<ShortcutRow> rows) {
+            var g = new Grid { Margin = new Thickness(0, 6, 0, 0) };
+            g.ColumnDefinitions.Add(new ColumnDefinition());
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            for (int n = 0; n < rows.Count; n++) {
+                var r = rows[n];
+                g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                var what = new StackPanel { Margin = new Thickness(0, 4, 12, 4), Opacity = r.Available ? 1 : 0.5 };
+                what.Children.Add(new TextBlock { Text = r.Title, TextWrapping = TextWrapping.Wrap });
+                what.Children.Add(new TextBlock { Text = r.Note ?? r.Detail, TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.75 });
+                var keys = new TextBlock { Text = Shortcut.Of(r.Shortcut).ToString(), FontFamily = new FontFamily("Consolas"), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 4, 0, 0), Opacity = r.Available ? 1 : 0.5 };
+                Grid.SetRow(what, n); Grid.SetRow(keys, n); Grid.SetColumn(keys, 1);
+                g.Children.Add(what); g.Children.Add(keys);
+            }
+            return g;
+        }
         var reset = new Button { Content = "Reset to defaults", MinWidth = 90 };
         var save = new Button { Content = "Save", IsDefault = true, MinWidth = 90, Margin = new Thickness(0, 0, 8, 0) };
         var cancel = new Button { Content = "Cancel", IsCancel = true, MinWidth = 90 };
@@ -882,9 +905,12 @@ static class ShortcutDialog {
                 Margin = new Thickness(24), MaxWidth = 460,
                 Children = {
                     new TextBlock { Text = "Click a box and press the new combination.", TextWrapping = TextWrapping.Wrap },
-                    new TextBlock { Text = "Brighter and Dimmer change the screen with the active window; hold Shift as well for steps of 1. The third one switches light and dark mode.", TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.75, Margin = new Thickness(0, 4, 0, 8) },
+                    new TextBlock { Text = "Brighter and Dimmer change the screen with the active window; hold Shift as well for fine steps of 1 instead of 6. The third one switches light and dark mode.", TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.75, Margin = new Thickness(0, 4, 0, 8) },
                     Row("Brighter", upBox), Row("Dimmer", downBox), Row("Light / dark mode", themeBox),
-                    new TextBlock { Text = $"Fixed shortcuts (they cannot be changed): {Shortcut.PictureKey} turns the screen with the active window off, or brings screens back; {Shortcut.SleepKey} puts every screen to sleep (move the mouse or press a key to wake them).", TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.75, Margin = new Thickness(0, 8, 0, 0) },
+                    new Separator { Margin = new Thickness(0, 14, 0, 0) },
+                    new TextBlock { Text = "Fixed shortcuts", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 0) },
+                    new TextBlock { Text = "These cannot be changed.", FontSize = 12, Opacity = 0.75 },
+                    FixedList(fixedRows),
                     error, buttons,
                 },
             },
