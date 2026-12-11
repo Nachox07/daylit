@@ -565,6 +565,9 @@ static class Gamma {
         // since, its own calibration even if it is close to ours, is left alone.
         var cur = new ushort[Size];
         if (!lastRead.TryGetValue(gdi, out var wrote) || !Get(gdi, cur) || !Close(cur, wrote, 4)) return;
+        // Daylit's last write there was the display's own ramp (nothing tinted or dimmed): the new holder may have the same one, and
+        // there is nothing of ours to take off.
+        if (saved.TryGetValue(key, out var orig) && Close(wrote, orig, 4)) return;
         var linear = new ushort[Size];
         for (int c = 0; c < 3; c++) for (int i = 0; i < 256; i++) linear[c * 256 + i] = (ushort)(i * 257);
         Install(gdi, linear);
@@ -614,20 +617,18 @@ static class Gamma {
                     Log.Write($"gamma: {d.Gdi} changed again by another program within 10 minutes; software dimming and warmth are off for it until a display change or reload");
                     return true;
                 }
-                foreignAt[key] = DateTime.UtcNow;
             }
             Log.Write($"gamma: {d.Gdi} was " + (ours ? "reset by the colour profile change" : "changed by another program") + "; its ramp is now the original and the dimming and warmth go on top");
+            // The copy in the file must follow the new original. If it cannot be saved nothing is adopted: the display keeps the ramp it
+            // has (no warmth, no dimming written over it), Daylit's record stays as it was, and this is tried again at the next look. A crash
+            // during a lasting disk failure may bring back the previous profile's ramp: the other displays' copies are never touched.
             saved[key] = now;
-            // The copy must follow the new original: if it cannot be saved the warmth is dropped for now (the dimming keeps its
-            // older rule), and asked for again later, so a hard kill never brings back the previous profile's ramp with a tint on.
             if (!Persist()) {
-                // The copy in the file is the previous profile's ramp: it must not outlive this one (a crash would put it back over
-                // the new profile). Daylit lets go of this display; the next write starts again from the ramp it holds then.
-                saved.Remove(key); applied.Remove(key); at.Remove(key); tintWanted.Remove(key); tintIn.Remove(key);
-                if (!Persist()) { try { File.Delete(File_); } catch { } }
-                Log.Write($"gamma: could not save a copy of the new ramp of {d.Gdi}; Daylit lets go of it until it can");
+                saved[key] = orig;
+                Log.Write($"gamma: could not save a copy of the new ramp of {d.Gdi}; it is left as it is until it can");
                 return false;
             }
+            if (!ours) foreignAt[key] = DateTime.UtcNow;
             if (Install(d.Gdi, Scaled(now, f, t)) != Put.Ok) { applied.Remove(key); at.Remove(key); tintWanted.Remove(key); tintIn.Remove(key); return false; }
             return true;
         }
@@ -893,7 +894,7 @@ sealed class Mon {
     /// The monitor's level as a position on its scale: DDC or SDR white level, with the picture factor in force.
     public int? Read() {
         if (D.Hdr) { noDdc = false; LeaveSoft(); return HdrViaDdc ? Ddc.Get(D.Gdi) : Native.GetSdr(D); }
-        if (Gamma.Installed(D)) Gamma.Verify(D, DateTime.UtcNow - ColorChangedAt < TimeSpan.FromSeconds(60));   // another program may have replaced the ramp
+        if (Gamma.Applied(D) < 1) Gamma.Verify(D, DateTime.UtcNow - ColorChangedAt < TimeSpan.FromSeconds(60));   // another program may have replaced the ramp (a warmth alone is verified by the warmth timer)
         if (Ddc.Get(D.Gdi) is int h) { noDdc = false; readFails = 0; LeaveSoft(); return DimBelow.Scale(h, Gamma.Applied(D), Dim); }
         readFails++;
         noDdc = SoftDim.NoHardware(readFails, Reads == ReadState.Readable, Reads == ReadState.WriteOnly, WriteFailing, noDdc);   // latched: a soft write that works must not undo it

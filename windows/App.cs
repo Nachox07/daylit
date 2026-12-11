@@ -309,7 +309,7 @@ sealed partial class Controller {
 
     // SystemEvents may raise on another thread: always hop to the UI thread.
     void OnPower(object? s, PowerModeChangedEventArgs e) => ui.BeginInvoke(() => {
-        if (e.Mode == PowerModes.Resume) { displaysSettling = true; ForgetHandSet(); push?.ReconnectSoon("wake", 3); _ = Later(5000, "wake", ForgetContrast); }   // DDC needs a moment after wake
+        if (e.Mode == PowerModes.Resume) { displaysSettling = true; settleGen++; ForgetHandSet(); push?.ReconnectSoon("wake", 3); _ = Later(5000, "wake", ForgetContrast); }   // DDC needs a moment after wake
         else if (e.Mode == PowerModes.StatusChange) {   // plugged in / unplugged
             bool was = timer.IsEnabled;
             StartTimers();
@@ -321,7 +321,8 @@ sealed partial class Controller {
     /// From a display change or a wake until the monitors were listed again (ReapplyGamma): the names in use may belong to other
     /// monitors by now, so warmth does nothing in that gap.
     volatile bool displaysSettling;
-    void OnDisplays(object? s, EventArgs e) => ui.BeginInvoke(() => { displaysSettling = true; WatchScreensOff(extend: true); _ = Later(1500, "displays changed", ForgetContrast); });
+    int settleGen;   // counts display changes and wakes: only the refresh that started after the newest one ends the gap
+    void OnDisplays(object? s, EventArgs e) => ui.BeginInvoke(() => { displaysSettling = true; settleGen++; WatchScreensOff(extend: true); _ = Later(1500, "displays changed", ForgetContrast); });
     /// The configured contrast is written again on the next tick. Called when the delayed tick after a
     /// display change or wake runs, so a tick in between can't use up the write before DDC is ready.
     void ForgetContrast() { foreach (var m in Mons) { m.ContrastSet = null; m.FailedProfile = m.FailedPreset = null; m.RestoreFailed = false; m.ResetCaps(); } _ = ReapplyGamma(); }
@@ -397,14 +398,15 @@ sealed partial class Controller {
     /// says what is in HDR), then put the dimming back on the same device paths only, and bring the monitors up to date with that
     /// enumeration before warmth looks at them (the list from the last tick can be a display behind).
     async Task ReapplyGamma() {
+        int gen = settleGen;
         try {
             var found = await Task.Run(Native.ActiveDisplays);
             var ext = found.Where(d => !d.Internal).ToList();
             Gamma.Reapply(ext);
             RefreshDisplays(found);
-        } finally { displaysSettling = false; }
+        } finally { if (gen == settleGen) displaysSettling = false; }
         foreach (var m in Mons) m.WarmFailedAt = null;   // a display change or wake: another go
-        ApplyWarmth(seconds: 0);
+        if (!displaysSettling) ApplyWarmth(seconds: 0);
     }
     void OnPrefs(object? s, UserPreferenceChangedEventArgs e) => ui.BeginInvoke(() => {
         if (e.Category is UserPreferenceCategory.General or UserPreferenceCategory.Color or UserPreferenceCategory.VisualStyle) {
@@ -1061,9 +1063,7 @@ sealed partial class Controller {
             // No profile chosen any more (cleared in Settings or the file; a dark profile counts only with the switch on): put back what Daylit changed, nothing else.
             if (!m.RestoreFailed && ColorRule.ProfileCleared(spec?.ColorProfile, spec?.ColorProfileDark, by) && ColorProfiles.AnyChanges) {
                 m.ColorWriting = true;
-                var undone = await Task.Run(() => { try { return ColorProfiles.HasChanges(d) ? ColorProfiles.Restore(d) : null; } catch (Exception e) { return e.Message; } finally { m.ColorWriting = false; } });
-                m.ColorChangedAt = DateTime.UtcNow;
-                if (undone == null) m.ColorChangedAt = DateTime.UtcNow;
+                var undone = await Task.Run(() => { try { return ColorProfiles.HasChanges(d) ? ColorProfiles.Restore(d) : null; } catch (Exception e) { return e.Message; } finally { m.ColorChangedAt = DateTime.UtcNow; m.ColorWriting = false; } });
                 if (undone != null) { m.RestoreFailed = true; Log.Write($"color: {m.Label} could not put its profile back: {undone}"); }
             }
 
@@ -1078,9 +1078,8 @@ sealed partial class Controller {
                             var a = ColorRule.Decide(profile, ColorProfiles.Current(d), seen, period);
                             return (a, a == ColorRule.Action.Write ? ColorProfiles.Set(d, profile) : null);
                         } catch (Exception e) { return (ColorRule.Action.Write, e.Message); }
-                        finally { m.ColorWriting = false; }
+                        finally { m.ColorChangedAt = DateTime.UtcNow; m.ColorWriting = false; }   // recorded before the flag clears, so no warmth step sees one without the other
                     });
-                    m.ColorChangedAt = DateTime.UtcNow;
                     if (action != ColorRule.Action.Skip && why == null) {
                         mem.Profile = settled;
                         if (action == ColorRule.Action.Write) m.ColorChangedAt = DateTime.UtcNow;
