@@ -31,8 +31,7 @@ sealed class SettingsWindow : Window {
     readonly Button locate = new() { Content = "Locate me" };
     readonly TextBox haUrl = new(), cover = new(), lights = new(), autoSwitch = new(), sun = new(), daylightSensor = new();
     readonly TextBlock lightStatus = Hint("");
-    readonly CheckBox pushBox = new() { Content = "Instant updates", Margin = new Thickness(0, 2, 0, 2) };
-    bool? pushLoaded;   // what the file said, so an explicit false stays false
+    readonly TextBlock pushStatus = Hint("");   // read-only: homeAssistant.push is a config-file option and is never rewritten
     readonly CheckBox checkUpdatesBox = new() { Content = "Automatically check for updates", Margin = new Thickness(0, 2, 0, 2) };
     readonly Button test = new() { Content = "Test connection" };
     readonly TextBlock tokenState = Hint("");
@@ -184,7 +183,7 @@ sealed class SettingsWindow : Window {
             Card("Room", Field("Blind", cover, "cover.office_blind"), Field("Lights", lights, "light.office"),
                  Field("Automatic switch", autoSwitch, "input_boolean.daylit_auto"), Field("Sun", sun, "sun.sun"),
                  Hint("All optional. Entity ids as shown in Home Assistant → Settings → Entities. Per-monitor helpers stay in the config file.")),
-            Card("Updates", pushBox, Hint("Home Assistant tells Daylit when the blind, lights or a level changes, so the screen follows in about a second.")),
+            Card("Updates", pushStatus),
             Card("Clouds", Field("Daylight sensor", daylightSensor, "sensor.solar_power"), lightStatus,
                  Hint("Optional. Solar panel power, or an outdoor light sensor: on a cloudy day the monitors stay dimmer. Daylit learns what a clear sky reads from the sensor's last 10 days in Home Assistant. Needs a location.")));
         // The sensor's state, live from the app while the window is open.
@@ -192,6 +191,13 @@ sealed class SettingsWindow : Window {
         ShowLightStatus();
         app.LightStatusChanged += ShowLightStatus;
         Closed += (_, _) => app.LightStatusChanged -= ShowLightStatus;
+        // The live-updates line follows the connection while the window is open.
+        void ShowPushStatus() => pushStatus.Text = app.PushStatusLine();
+        ShowPushStatus();
+        var pushTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        pushTimer.Tick += (_, _) => ShowPushStatus();
+        pushTimer.Start();
+        Closed += (_, _) => pushTimer.Stop();
         // The chart's "right now" follows each tick while the window is open.
         void ShowLive() => (dayCurve.Content as BrightnessChart)?.Update();
         app.LiveChanged += ShowLive;
@@ -276,7 +282,7 @@ sealed class SettingsWindow : Window {
 
     /// Everything typed in the window, as one text: it differs from what Load left when there is something to save.
     string DraftSignature() => string.Join("|", new[] { SourceTag, lat.Text, lon.Text, haUrl.Text, cover.Text, lights.Text, autoSwitch.Text, sun.Text, daylightSensor.Text,
-        pushBox.IsChecked.ToString(), roomBox.IsChecked.ToString(), string.Join(",", tuneRows.OrderBy(r => r.Key).Select(r => r.Key + "=" + r.Value.box.Text)),
+        roomBox.IsChecked.ToString(), string.Join(",", tuneRows.OrderBy(r => r.Key).Select(r => r.Key + "=" + r.Value.box.Text)),
         string.Join(";", rows.Select(r => string.Join("/", r.label.Text, r.day.Value, r.blind.Value, r.night.Value, r.contrast?.Text, r.nightLights.Text, r.dim?.Text, r.soft?.IsChecked))),
         // the color pickers too: Save writes them, so a change there is an unsaved edit
         string.Join(";", colors.OrderBy(c => c.Key).Select(c => string.Join("/", Pick(c.Value.Profile), Pick(c.Value.ProfileDark), Pick(c.Value.Preset), Pick(c.Value.PresetDark), c.Value.ByAppearance.IsChecked))) });
@@ -632,7 +638,6 @@ sealed class SettingsWindow : Window {
         var h = c.HomeAssistant;
         ShowTokenState(c.TokenName);
         haUrl.Text = h?.Url ?? ""; cover.Text = h?.Cover ?? ""; lights.Text = h?.Lights ?? ""; autoSwitch.Text = h?.AutoSwitch ?? ""; sun.Text = h?.Sun ?? ""; daylightSensor.Text = h?.Light ?? "";
-        pushLoaded = h?.Push; pushBox.IsChecked = PushRule.IsOn(h?.Push);
         checkUpdatesBox.IsChecked = c.CheckUpdates ?? true;
         var set = TuningField.SetValues(c.Tuning);
         loadedTune = set;
@@ -795,9 +800,7 @@ sealed class SettingsWindow : Window {
         }
         var edit = new SettingsEdit(SourceTag, Coords?.lat, Coords?.lon, mons,
             haUrl.Text, autoSwitch.Text, sun.Text, cover.Text, lights.Text, values, roomBox.IsChecked == true) {
-            Light = daylightSensor.Text, PushEditable = SourceTag == "homeAssistant",
-            Push = PushRule.Saved(pushBox.IsChecked == true, pushLoaded),
-            };
+            Light = daylightSensor.Text };
         try {
             string? now = File.Exists(path) ? File.ReadAllText(path) : null;
             if (now != opened) {

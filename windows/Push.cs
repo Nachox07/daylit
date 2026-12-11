@@ -149,9 +149,28 @@ static class PushRule {
         IsOn(push) && source == Source.HomeAssistant && !paused && auto && hasMonitors;
     /// homeAssistant.push: on unless the file says false (no key means on).
     public static bool IsOn(bool? push) => push != false;
-    /// What the Settings window writes for its Instant updates switch: nothing when on (the default), unless the file
-    /// already said true; false when off, so it stays off.
-    public static bool? Saved(bool on, bool? loaded) => on ? (loaded == true ? true : null) : false;
+    /// "30 seconds", "2 minutes": whole minutes read as minutes.
+    public static string Every(double seconds) {
+        int s = (int)Math.Round(seconds, MidpointRounding.AwayFromZero);
+        if (s >= 60 && s % 60 == 0) return s == 60 ? "1 minute" : $"{s / 60} minutes";
+        return s == 1 ? "1 second" : $"{s} seconds";
+    }
+    /// The read-only line in Settings → Home Assistant → Updates: what push is doing right now and what that means for
+    /// how fast the screens follow. Settings has no switch for it; `homeAssistant.push: false` is a config-file option
+    /// and Settings never rewrites it.
+    public static string StatusLine(bool? push, Source source, bool auto, bool paused, bool hasMonitors, bool tokenStored,
+                                    bool rejected, bool connected, bool onBattery, double pollSeconds, double batteryPollSeconds) {
+        if (source != Source.HomeAssistant) return "Live updates run when the source is Home Assistant.";
+        if (!IsOn(push))
+            return $"Live updates are off in the config file (homeAssistant.push: false). Daylit checks every {Every(pollSeconds)} ({Every(batteryPollSeconds)} on battery).";
+        if (!tokenStored) return "Live updates need a token.";
+        if (rejected) return "Live updates: Home Assistant rejected the token. Use Token… to paste a new one.";
+        if (!auto) return "Live updates: paused while Automatic is off.";
+        if (paused) return "Live updates: paused on battery.";
+        if (!hasMonitors) return "Live updates: waiting for a monitor.";
+        if (connected) return "Live updates: connected — the screens follow Home Assistant within about a second.";
+        return $"Live updates: reconnecting — checking every {Every(onBattery ? batteryPollSeconds : pollSeconds)} meanwhile.";
+    }
 
     /// The log lines (Log.Write adds the time). None of them can carry the token.
     public static string ConnectedLine(int count) => $"push: connected ({count} entities)";

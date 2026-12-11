@@ -239,10 +239,6 @@ sealed record SettingsEdit(string Source, double? Latitude, double? Longitude, I
     }
     /// homeAssistant.light: the daylight sensor.
     public string Light { get; init; } = "";
-    /// `PushEditable`: the window shows the Instant updates switch; otherwise homeAssistant.push in the file is kept.
-    /// `Push` null removes the key (on is the default); true or false is written as is.
-    public bool PushEditable { get; init; }
-    public bool? Push { get; init; }
     /// `CheckUpdatesEditable`: the window shows the Automatically check for updates switch; otherwise checkUpdates in
     /// the file is kept. `CheckUpdates` null or true removes the key (on is the default); false is written as false.
     public bool CheckUpdatesEditable { get; init; }
@@ -302,7 +298,6 @@ static class ConfigPatch {
             var t = v.Trim();
             if (t == "") ha.Remove(k); else ha[k] = t;
         }
-        if (e.PushEditable) { if (e.Push is bool pv) ha["push"] = pv; else ha.Remove("push"); }
         root.Remove("homeAssistant");
         if (ha.Count > 0) root["homeAssistant"] = ha;
         if (e.CheckUpdatesEditable) { if (e.CheckUpdates == false) root["checkUpdates"] = false; else root.Remove("checkUpdates"); }

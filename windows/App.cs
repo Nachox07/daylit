@@ -253,6 +253,11 @@ sealed partial class Controller {
         timer.Start(); idleWatch.Start();
     }
 
+    /// The Settings window's live-updates line (PushRule.StatusLine) for what is running now.
+    public string PushStatusLine() => PushRule.StatusLine(Cfg.HomeAssistant?.Push, Source, AutoOn, Paused, Mons.Count > 0,
+        SettingsWindow.FixedTokenStored ?? Cred.Stored(Cfg.TokenName), push?.Problem != null, push?.Healthy == true, Win.OnBattery,
+        Cfg.Tuned.PollSeconds, Cfg.Tuned.BatteryPollSeconds);
+
     /// Opens or closes the push socket for the current config, source, pause, Automatic and monitors (PushRule.Wanted).
     bool forcePush;
     void SyncPush() {

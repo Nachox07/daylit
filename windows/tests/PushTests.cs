@@ -351,15 +351,6 @@ public class PushTimingTests {
     }
 
     [Fact]
-    public void SettingsWritesNothingForOnAndFalseForOff() {
-        Assert.Null(PushRule.Saved(true, null));
-        Assert.Null(PushRule.Saved(true, false));     // turned back on: back to the default
-        Assert.Equal(true, PushRule.Saved(true, true));   // an explicit true in the file stays
-        Assert.Equal(false, PushRule.Saved(false, null));
-        Assert.Equal(false, PushRule.Saved(false, true));
-    }
-
-    [Fact]
     public void NoAuthReplyWithinTenSecondsOfConnectingIsLost() {
         Assert.Null(PushRule.SetupLost(9.9, false, false));
         Assert.Equal("no auth reply", PushRule.SetupLost(10, false, false));
@@ -421,30 +412,40 @@ public class PushSettingsEditTests {
         var root = (JsonObject)JsonNode.Parse(ConfigPatch.Apply(e, original))!;
         return root["homeAssistant"] as JsonObject ?? new JsonObject();
     }
-    static SettingsEdit Edit(bool? push, bool editable = true) =>
-        new("homeAssistant", null, null, [], "http://homeassistant.local:8123") { PushEditable = editable, Push = push };
+    static SettingsEdit Edit() => new("homeAssistant", null, null, [], "http://homeassistant.local:8123");
     static string WithPush(string extra) => Original.Replace("PUSH", extra);
 
     [Fact]
-    public void TurningPushOnWritesTrueAndKeepsTheRest() {
-        var h = Ha(Edit(true), WithPush(""));
-        Assert.True((bool)h["push"]!);
-        Assert.Equal("kc", (string)h["tokenName"]!);
+    public void SavingKeepsAnExplicitFalse() => Assert.False((bool)Ha(Edit(), WithPush(""", "push": false"""))["push"]!);
+
+    [Fact]
+    public void SavingKeepsAnExplicitTrue() => Assert.True((bool)Ha(Edit(), WithPush(""", "push": true"""))["push"]!);
+
+    [Fact]
+    public void SavingDoesNotAddTheKey() {
+        Assert.Null(Ha(Edit(), WithPush(""))["push"]);
+        Assert.Null(Ha(Edit(), null)["push"]);
     }
 
     [Fact]
-    public void ANullEditRemovesTheKeyWhichMeansOn() => Assert.Null(Ha(Edit(null), WithPush(""", "push": true"""))["push"]);
+    public void SavingKeepsTheRest() => Assert.Equal("kc", (string)Ha(Edit(), WithPush(""", "push": false"""))["tokenName"]!);
+}
+
+public class PushStatusLineTests {
+    static string Line(bool? push = null, bool connected = true, bool onBattery = false) =>
+        PushRule.StatusLine(push, Source.HomeAssistant, true, false, true, true, false, connected, onBattery, 30, 120);
 
     [Fact]
-    public void AnExplicitFalseStaysFalse() => Assert.False((bool)Ha(Edit(false), WithPush(""", "push": false"""))["push"]!);
+    public void ConnectedSaysTheScreensFollowWithinASecond() =>
+        Assert.Equal("Live updates: connected — the screens follow Home Assistant within about a second.", Line());
 
     [Fact]
-    public void AbsentStaysAbsent() {
-        Assert.Null(Ha(Edit(null), WithPush(""))["push"]);
-        Assert.Null(Ha(Edit(null), null)["push"]);
+    public void OffInTheFileNamesTheKeyAndTheRealIntervals() =>
+        Assert.Equal("Live updates are off in the config file (homeAssistant.push: false). Daylit checks every 30 seconds (2 minutes on battery).", Line(push: false));
+
+    [Fact]
+    public void ReconnectingNamesTheIntervalInUse() {
+        Assert.Equal("Live updates: reconnecting — checking every 30 seconds meanwhile.", Line(connected: false));
+        Assert.Equal("Live updates: reconnecting — checking every 2 minutes meanwhile.", Line(connected: false, onBattery: true));
     }
-
-    [Fact]
-    public void PushIsKeptWhenTheWindowDoesNotShowTheSwitch() =>
-        Assert.True((bool)Ha(Edit(null, editable: false), WithPush(""", "push": true"""))["push"]!);
 }

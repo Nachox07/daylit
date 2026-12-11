@@ -305,13 +305,6 @@ final class PushDefaultTests: XCTestCase {
         XCTAssertTrue(PushRule.isOn(true))
         XCTAssertFalse(PushRule.isOn(false))
     }
-    func testSettingsWritesNothingForOnAndFalseForOff() {
-        XCTAssertNil(PushRule.saved(on: true, loaded: nil))
-        XCTAssertNil(PushRule.saved(on: true, loaded: false))     // turned back on: back to the default
-        XCTAssertEqual(PushRule.saved(on: true, loaded: true), true)   // an explicit true in the file stays
-        XCTAssertEqual(PushRule.saved(on: false, loaded: nil), false)
-        XCTAssertEqual(PushRule.saved(on: false, loaded: true), false)
-    }
 }
 
 final class PushSetupDeadlineTests: XCTestCase {
@@ -334,41 +327,42 @@ final class PushSetupDeadlineTests: XCTestCase {
 }
 
 final class PushSettingsEditTests: XCTestCase {
-    func ha(_ e: SettingsEdit, _ original: String?) throws -> [String: Any] {
+    func ha(_ original: String?) throws -> [String: Any] {
+        let e = SettingsEdit(source: "homeAssistant", haURL: "http://homeassistant.local:8123")
         let out = try ConfigPatch.apply(e, to: original.map { Data($0.utf8) })
         let root = try JSONSerialization.jsonObject(with: out) as! [String: Any]
         return root["homeAssistant"] as? [String: Any] ?? [:]
     }
-    func edit(push: Bool?, editable: Bool = true) -> SettingsEdit {
-        var e = SettingsEdit(source: "homeAssistant", haURL: "http://homeassistant.local:8123")
-        e.pushEditable = editable; e.push = push
-        return e
-    }
-    func file(_ extra: String) -> String { template.replacingOccurrences(of: "PUSH", with: extra) }
-    let template = #"{ "futureKey": 1, "homeAssistant": { "url": "http://homeassistant.local:8123", "tokenName": "kc"PUSH } }"#
+    func file(_ extra: String) -> String { #"{ "futureKey": 1, "homeAssistant": { "url": "http://homeassistant.local:8123", "tokenName": "kc"\#(extra) } }"# }
 
-    func testTurningPushOnWritesTrueAndKeepsTheRest() throws {
-        let h = try ha(edit(push: true), file(""))
-        XCTAssertEqual(h["push"] as? Bool, true)
-        XCTAssertEqual(h["tokenName"] as? String, "kc")
+    func testSavingKeepsAnExplicitFalse() throws {
+        XCTAssertEqual(try ha(file(#", "push": false"#))["push"] as? Bool, false)
     }
-    func testANilEditRemovesTheKeyWhichMeansOn() throws {
-        XCTAssertNil(try ha(edit(push: nil), file(#", "push": true"#))["push"])
+    func testSavingKeepsAnExplicitTrue() throws {
+        XCTAssertEqual(try ha(file(#", "push": true"#))["push"] as? Bool, true)
     }
-    func testAnExplicitFalseStaysFalse() throws {
-        XCTAssertEqual(try ha(edit(push: false), file(#", "push": false"#))["push"] as? Bool, false)
+    func testSavingDoesNotAddTheKey() throws {
+        XCTAssertNil(try ha(file(""))["push"])
+        XCTAssertNil(try ha(nil)["push"])
     }
-    func testAbsentStaysAbsent() throws {
-        XCTAssertNil(try ha(edit(push: nil), file(""))["push"])
-        XCTAssertNil(try ha(edit(push: nil), nil)["push"])
+    func testSavingKeepsTheRest() throws {
+        XCTAssertEqual(try ha(file(#", "push": false"#))["tokenName"] as? String, "kc")
     }
-    func testPushIsKeptWhenTheWindowDoesNotShowTheSwitch() throws {
-        XCTAssertEqual(try ha(edit(push: nil, editable: false), file(#", "push": true"#))["push"] as? Bool, true)
+}
+
+final class PushStatusLineTests: XCTestCase {
+    func line(push: Bool? = nil, connected: Bool = true, onBattery: Bool = false) -> String {
+        PushRule.statusLine(push: push, source: .homeAssistant, auto: true, paused: false, hasMonitors: true, tokenStored: true,
+                            rejected: false, connected: connected, onBattery: onBattery, pollSeconds: 30, batteryPollSeconds: 120)
     }
-    func testASavedPushReadsBackAsOn() throws {
-        let out = try ConfigPatch.apply(edit(push: true), to: nil)
-        let u = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".json")
-        try out.write(to: u)
-        XCTAssertEqual(Config.load(from: u).0.homeAssistant?.push, true)
+    func testConnectedSaysTheScreensFollowWithinASecond() {
+        XCTAssertEqual(line(), "Live updates: connected — the screens follow Home Assistant within about a second.")
+    }
+    func testOffInTheFileNamesTheKeyAndTheRealIntervals() {
+        XCTAssertEqual(line(push: false), "Live updates are off in the config file (homeAssistant.push: false). Daylit checks every 30 seconds (2 minutes on battery).")
+    }
+    func testReconnectingNamesTheIntervalInUse() {
+        XCTAssertEqual(line(connected: false), "Live updates: reconnecting — checking every 30 seconds meanwhile.")
+        XCTAssertEqual(line(connected: false, onBattery: true), "Live updates: reconnecting — checking every 2 minutes meanwhile.")
     }
 }
