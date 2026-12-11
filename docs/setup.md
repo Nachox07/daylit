@@ -425,6 +425,9 @@ The monitor's own power button also switches off its USB hub (webcam, microphone
 the manual says the ports work only while the monitor is on or in standby. Taking the screen out of the desktop instead
 leaves the monitor with no signal, so it goes to standby, with the hub (and laptop charging over USB-C) still on.
 
+Daylit refuses, and switches nothing, when `uhubctl` or `ioreg` fails or answers partly, when only some of `devices` can be
+seen (the saved ports could be stale), or when the layout or the `usbSwitch` config changes between the request and a write.
+
 Use: gear menu → `Turn Off (Keep USB)` (in the monitor's submenu when there are several monitors) and, while a screen is off, `Turn On <monitor>`; the same in Settings →
 Screens; the hotkey `⌃⌥⌘O` (Windows `Ctrl+Alt+O`: with any screen held off it turns them all back on, otherwise it turns
 off the screen holding the focused window); and on macOS `Daylit --display list | off <screen> | on <screen>`
@@ -506,10 +509,13 @@ doing nothing. It needs a hub that can switch each port's power on its own; `uhu
 - `devices`: vendor:product IDs (`ioreg -p IOUSB -l` or System Information → USB show them). Daylit finds the hub and port each
   one sits behind. A device behind a hub that cannot switch ports is switched through the port above it, on the nearest hub that can.
   Daylit **refuses** (and says why in the log and in the message) when that port also carries a device that is not in `devices`:
-  that is what keeps Ethernet and everything else on the hub up.
+  that is what keeps Ethernet and everything else on the hub up. `uhubctl -l HUB -p PORTS` also switches the same-numbered ports of
+  the companion USB3 hub, so right before every write Daylit runs that command without `-a` (it only lists what it would act on) and
+  checks every hub and port in the answer, both halves, against `devices`, again with what IORegistry shows below them.
 - `hub` and `ports` (instead of `devices`, and they win if both are given): `{ "hub": "1-1.3", "ports": [2, 3] }`, the hub's
-  location as `uhubctl` prints it. Use it when the devices cannot be seen. Daylit cannot check what else is on those ports, so
-  the choice is yours.
+  location as `uhubctl` prints it. Use it when the devices cannot be seen. It goes through the same check as `devices`, so
+  also list the devices in `devices`: they are what may sit on those ports, and anything else visible there (Ethernet, say) makes
+  Daylit refuse.
 - `name` (default "USB devices"): the menu text, `Turn Off <name>` / `Turn On <name>`.
 
 Use: gear menu → `Turn Off <name>` / `Turn On <name>` (below *Sleep Screens*), the fixed shortcut `⌃⌥⌘U`, and
@@ -517,8 +523,13 @@ Use: gear menu → `Turn Off <name>` / `Turn On <name>` (below *Sleep Screens*),
 built; a device that IORegistry still lists is not proof it is working. After *on*, the devices need about 8 s to come back.
 
 - A port that is off shows no device, so Daylit learns which ports a device is on while it is on and remembers that in
-  `~/Library/Application Support/Daylit/usb-switch.json` (checked again before every use). If a device is not visible and nothing is
-  remembered, it says so and does nothing.
+  `~/Library/Application Support/Daylit/usb-switch.json`. It is only written by a switch (never by `--usb status` or the menu), and
+  a turn-off is refused if it cannot be saved. The remembered ports are used only when **none** of the devices is visible, and are
+  checked again before every use. Limit: `uhubctl` shows a device only on a powered port, so a device plugged into a saved port
+  while it is off is seen only through IORegistry, and not at all if that does not list it either.
+- If the mic is on and the webcam off (or the other way round), the item says `Turn On <name>` and turns everything on.
+- The app and `--usb` take turns through a lock file (`usb-switch.lock` next to the saved mapping); every hub is read back after
+  a switch, including after a failure part-way.
 - `uhubctl` runs off the main thread with a deadline. Each action and its result is a `usb switch:` line in the log.
 - **Quitting Daylit leaves the ports as they are**: if you turned the devices off, they stay off until you turn them on
   (menu, shortcut or `Daylit --usb on`). Daylit never turns them back on by itself.

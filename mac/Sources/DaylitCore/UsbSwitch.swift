@@ -238,25 +238,45 @@ public enum UsbSwitch {
         return (hub, n)
     }
 
-    /// Something other than the configured devices on a port: a device that would go down with it. Hubs are only connectors.
-    static func foreignDevice(on t: UsbTarget, devices: [String], seen: [UsbSeen], hubs: [UsbHub]) -> String? {
-        for port in t.ports {
-            let below = "\(t.hub).\(port)"
-            if let s = seen.first(where: { ($0.location == below || $0.location.hasPrefix(below + ".")) && !$0.isHub && !devices.contains($0.id) }) {
-                return "port \(port) of hub \(t.hub) also carries \(s.id), which is not in usbSwitch.devices"
-            }
-            if let p = hubs.first(where: { $0.location == t.hub })?.ports.first(where: { $0.number == port }),
-               let d = p.device, !p.deviceIsHub, !devices.contains(d) {
-                return "port \(port) of hub \(t.hub) also carries \(d), which is not in usbSwitch.devices"
+    /// Something other than the configured devices on any of these hubs' listed ports: a device that would go down with them.
+    /// Hubs are only connectors. Both the device uhubctl shows on a port and everything IORegistry lists below it count.
+    static func foreignDevice(in affected: [UsbHub], devices: [String], seen: [UsbSeen]) -> String? {
+        for hub in affected {
+            for port in hub.ports {
+                let below = "\(hub.location).\(port.number)"
+                if let s = seen.first(where: { ($0.location == below || $0.location.hasPrefix(below + ".")) && !$0.isHub && !devices.contains($0.id) }) {
+                    return "port \(port.number) of hub \(hub.location) also carries \(s.id), which is not in usbSwitch.devices"
+                }
+                if let d = port.device, !port.deviceIsHub, !devices.contains(d) {
+                    return "port \(port.number) of hub \(hub.location) also carries \(d), which is not in usbSwitch.devices"
+                }
             }
         }
+        return nil
+    }
+
+    /// The same check on the target's own hub only (the full status lists no other half), for planning.
+    static func foreignDevice(on t: UsbTarget, devices: [String], seen: [UsbSeen], hubs: [UsbHub]) -> String? {
+        guard let h = hubs.first(where: { $0.location == t.hub }) else { return nil }
+        return foreignDevice(in: [UsbHub(location: h.location, ports: h.ports.filter { t.ports.contains($0.number) })], devices: devices, seen: seen)
+    }
+
+    /// The last check before a write. `dryRun` is uhubctl's own answer to the very command without `-a`: it lists every hub and
+    /// port the command would act on, including the companion USB3 hub's same-numbered ports, which a one-half check misses
+    /// (a mic on USB2 port 4 and Ethernet on USB3 port 4 are switched together). nil when the write may go ahead.
+    public static func checkWrite(_ t: UsbTarget, dryRun: [UsbHub], devices: [String], seen: [UsbSeen]) -> String? {
+        guard let own = dryRun.first(where: { $0.location == t.hub }), t.ports.allSatisfy({ p in own.ports.contains { $0.number == p } }) else {
+            return "uhubctl does not list hub \(t.hub) with ports \(t.ports.map(String.init).joined(separator: ","))"
+        }
+        if let why = foreignDevice(in: dryRun, devices: devices, seen: seen) { return "not switching: " + why }
         return nil
     }
 
     /// Which hub ports the devices are behind. Refuses rather than switch a port that also carries something else, which is
     /// what keeps Ethernet on the same hub up.
     public static func resolve(devices: [String], seen: [UsbSeen], hubs: [UsbHub]) -> UsbResolve {
-        let wanted = devices.map { $0.lowercased() }
+        var once = Set<String>()
+        let wanted = devices.map { $0.lowercased() }.filter { once.insert($0).inserted }
         var missing: [String] = [], ports: [String: Set<Int>] = [:]
         for id in wanted {
             let hits = seen.filter { $0.id == id }
@@ -269,22 +289,16 @@ public enum UsbSwitch {
                 ports[hub.location, default: []].insert(port)
             }
         }
+        // Some visible and some not: the saved mapping may be stale for the visible ones, so nothing is guessed.
+        if !missing.isEmpty && missing.count < wanted.count {
+            return .refused("can see some of the devices but not \(missing.joined(separator: ", ")); plug them all in, or set hub and ports")
+        }
         if !missing.isEmpty { return .notSeen(missing) }
         let targets = ports.keys.sorted().map { UsbTarget(hub: $0, ports: ports[$0]!.sorted()) }
         for t in targets {
             if let why = foreignDevice(on: t, devices: wanted, seen: seen, hubs: hubs) { return .refused("not switching: " + why) }
         }
         return .targets(targets)
-    }
-
-    /// The remembered mapping, checked against what uhubctl lists now: the hubs and ports still exist and no other device sits
-    /// on them. nil when fine, else why not.
-    public static func recheck(_ r: UsbRemembered, seen: [UsbSeen], hubs: [UsbHub]) -> String? {
-        for t in r.targets {
-            if let why = foreignDevice(on: t, devices: r.devices, seen: seen, hubs: hubs) { return "not switching: " + why }
-        }
-        if case .failure(let p) = state(of: r.targets, in: hubs) { return p.text }
-        return nil
     }
 
     // MARK: the remembered mapping's file
@@ -309,7 +323,7 @@ public enum UsbSwitch {
     // MARK: menu and command line
 
     public static func menuTitle(name: String, state: UsbState?) -> String {
-        state == .off ? "Turn On \(name)" : "Turn Off \(name)"   // mixed: turning on is the way back
+        state == .off || state == .mixed ? "Turn On \(name)" : "Turn Off \(name)"   // mixed: the click turns on, as the label says
     }
 
     public enum Action: Equatable { case status, off, on }

@@ -122,7 +122,8 @@ final class UsbSwitchTests: XCTestCase {
     }
 
     func testAMissingDeviceIsNotGuessed() {
-        XCTAssertEqual(UsbSwitch.resolve(devices: [Self.webcam, "dead:beef"], seen: Self.seen, hubs: hubs), .notSeen(["dead:beef"]))
+        guard case .refused = UsbSwitch.resolve(devices: [Self.webcam, "dead:beef"], seen: Self.seen, hubs: hubs) else { return XCTFail() }
+        XCTAssertEqual(UsbSwitch.resolve(devices: ["dead:beef"], seen: Self.seen, hubs: hubs), .notSeen(["dead:beef"]))
     }
 
     func testADeviceBehindNoSwitchableHubIsRefused() {
@@ -136,15 +137,64 @@ final class UsbSwitchTests: XCTestCase {
         guard case .refused = r else { return XCTFail("\(r)") }
     }
 
-    func testRememberedMappingIsRecheckedAndValidated() {
+    func testRememberedMappingIsValidated() {
         let r = UsbRemembered(devices: UsbSwitch.key([Self.mic, Self.webcam]), targets: [UsbTarget(hub: "1-1.3", ports: [2, 3])])
         XCTAssertEqual(UsbSwitch.decode(UsbSwitch.encode(r)), r)
-        XCTAssertNil(UsbSwitch.recheck(r, seen: Self.seen, hubs: hubs))
-        XCTAssertNotNil(UsbSwitch.recheck(UsbRemembered(devices: r.devices, targets: [UsbTarget(hub: "1-7", ports: [1])]), seen: [], hubs: hubs))
-        XCTAssertNotNil(UsbSwitch.recheck(r, seen: Self.seen + [UsbSeen(id: "1234:5678", location: "1-1.3.3", isHub: false)], hubs: hubs))
         XCTAssertNil(UsbSwitch.decode(Data("{\"devices\":[\"0fd9:0070\"],\"targets\":[{\"hub\":\"1-1;rm\",\"ports\":[2]}]}".utf8)))
         XCTAssertNil(UsbSwitch.decode(Data("{\"devices\":[\"0fd9:0070\"],\"targets\":[{\"hub\":\"1-1.3\",\"ports\":[0]}]}".utf8)))
         XCTAssertNil(UsbSwitch.decode(nil))
+    }
+
+    /// uhubctl's answer to `-l 1-1.3 -p 4` without `-a`: it lists the companion USB3 hub's port 4 too.
+    static let dryRunPort4 = """
+        Current status for hub 1-1.3 [05e3:0610 GenesysLogic USB2.1 Hub, USB 2.10, 4 ports, ppps]
+          Port 4: 0103 power enable connect [0fd9:0070 Elgato Systems Elgato Wave:3 SERIAL1]
+        Current status for hub 1-2.3 [05e3:0625 GenesysLogic USB3.2 Hub, USB 3.20, 4 ports, ppps]
+          Port 4: 0203 power 5gbps U0 enable connect [0b95:1790 ASIX AX88179B SERIAL2]
+        """
+
+    func testRefusesWhenTheCompanionHubsPortCarriesEthernet() {
+        // The mic moved to USB2 port 4; Ethernet sits on USB3 port 4 of the companion hub.
+        let seen = [UsbSeen(id: Self.mic, location: "1-1.3.4", isHub: false), UsbSeen(id: "0b95:1790", location: "1-2.3.4", isHub: false)]
+        let target = UsbTarget(hub: "1-1.3", ports: [4])
+        let why = UsbSwitch.checkWrite(target, dryRun: UsbSwitch.parseStatus(Self.dryRunPort4), devices: [Self.mic], seen: seen)
+        XCTAssertTrue(why?.contains("0b95:1790") == true, "\(why ?? "nil")")
+        // Even with IORegistry showing nothing, uhubctl's own listing of the port is enough.
+        XCTAssertNotNil(UsbSwitch.checkWrite(target, dryRun: UsbSwitch.parseStatus(Self.dryRunPort4), devices: [Self.mic], seen: []))
+    }
+
+    func testTheCompanionCheckPassesWhenItsPortsAreEmpty() {
+        let dry = """
+            Current status for hub 1-1.3 [05e3:0610 GenesysLogic USB2.1 Hub, USB 2.10, 4 ports, ppps]
+              Port 3: 0103 power enable connect [0fd9:0070 Elgato Systems Elgato Wave:3 SERIAL1]
+            Current status for hub 1-2.3 [05e3:0625 GenesysLogic USB3.2 Hub, USB 3.20, 4 ports, ppps]
+              Port 3: 02a0 power 5gbps Rx.Detect
+            """
+        XCTAssertNil(UsbSwitch.checkWrite(UsbTarget(hub: "1-1.3", ports: [3]), dryRun: UsbSwitch.parseStatus(dry), devices: [Self.mic], seen: Self.seen))
+    }
+
+    func testExplicitPortsGoThroughTheSameCheck() {
+        // hub 1-2.3 port 4 is Ethernet: an explicit pair naming it is refused, while the devices list does not name it.
+        let dry = UsbSwitch.parseStatus("""
+            Current status for hub 1-2.3 [05e3:0625 GenesysLogic USB3.2 Hub, USB 3.20, 4 ports, ppps]
+              Port 4: 0203 power 5gbps U0 enable connect [0b95:1790 ASIX AX88179B SERIAL2]
+            """)
+        let why = UsbSwitch.checkWrite(UsbTarget(hub: "1-2.3", ports: [4]), dryRun: dry, devices: [Self.mic, Self.webcam], seen: Self.seen)
+        XCTAssertTrue(why?.contains("0b95:1790") == true, "\(why ?? "nil")")
+    }
+
+    func testTheCheckNeedsUhubctlToListTheTarget() {
+        XCTAssertNotNil(UsbSwitch.checkWrite(UsbTarget(hub: "1-1.3", ports: [2, 3]), dryRun: [], devices: [Self.mic], seen: []))
+        let one = UsbSwitch.parseStatus(Self.dryRunPort4)
+        XCTAssertNotNil(UsbSwitch.checkWrite(UsbTarget(hub: "1-1.3", ports: [3, 4]), dryRun: one, devices: [Self.mic, "0b95:1790"], seen: []))
+    }
+
+    func testSomeDevicesVisibleAndSomeNotIsRefusedNotGuessed() {
+        // The webcam is unplugged and the mic moved to port 1: the saved ports 2 and 3 must not be reused.
+        let seen = [UsbSeen(id: Self.mic, location: "1-1.3.1", isHub: false)]
+        guard case .refused = UsbSwitch.resolve(devices: [Self.webcam, Self.mic], seen: seen, hubs: hubs) else { return XCTFail() }
+        // None visible: that is the case for the saved mapping.
+        XCTAssertEqual(UsbSwitch.resolve(devices: [Self.webcam, Self.mic], seen: [], hubs: hubs), .notSeen([Self.webcam, Self.mic]))
     }
 
     func testTheCommandNamesOnlyTheTargetPorts() {
@@ -182,7 +232,7 @@ final class UsbSwitchTests: XCTestCase {
     func testMenuTitleFollowsTheRealState() {
         XCTAssertEqual(UsbSwitch.menuTitle(name: "Webcam & Mic", state: .on), "Turn Off Webcam & Mic")
         XCTAssertEqual(UsbSwitch.menuTitle(name: "Webcam & Mic", state: .off), "Turn On Webcam & Mic")
-        XCTAssertEqual(UsbSwitch.menuTitle(name: "Webcam & Mic", state: .mixed), "Turn Off Webcam & Mic")
+        XCTAssertEqual(UsbSwitch.menuTitle(name: "Webcam & Mic", state: .mixed), "Turn On Webcam & Mic")
         XCTAssertEqual(UsbSwitch.displayName(UsbSwitchConfig(name: "  ")), "USB devices")
     }
 

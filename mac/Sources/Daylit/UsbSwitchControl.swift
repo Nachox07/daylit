@@ -49,52 +49,67 @@ enum UsbSwitchRun {
         return (p.terminationStatus, o.data, String(decoding: e.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
+    /// What uhubctl and ioreg show right now. Both must answer: a partial inventory could hide a device that would go down too.
+    private struct Inventory {
+        let hubs: [UsbHub]
+        let seen: [UsbSeen]
+    }
+
+    private static func inventory(_ path: String) -> Result<Inventory, UsbSwitch.UsbProblem> {
+        guard let r = exec(path, [], deadline: 10) else { return .failure(.init("uhubctl did not answer")) }
+        guard r.status == 0 else { return .failure(.init("uhubctl failed (exit \(r.status))" + (r.err.isEmpty ? "" : ": \(r.err)"))) }
+        let hubs = UsbSwitch.parseStatus(String(decoding: r.out, as: UTF8.self))
+        if hubs.isEmpty { return .failure(.init("uhubctl lists no hub whose ports can be switched")) }
+        guard let i = exec("/usr/sbin/ioreg", ["-p", "IOUSB", "-l", "-a"], deadline: 10), i.status == 0, let seen = UsbSwitch.parseIORegistry(i.out) else {
+            return .failure(.init("Daylit could not read the USB devices from ioreg, so it cannot tell what else is on the ports; nothing was switched"))
+        }
+        return .success(Inventory(hubs: hubs, seen: seen))
+    }
+
     private struct Plan {
         let path: String
         let targets: [UsbTarget]
-        let hubs: [UsbHub]
+        let devices: [String]      // what may sit on the ports: the configured devices
+        let inv: Inventory
+        let remember: UsbRemembered?   // a mapping found live that differs from the saved one; only a switch saves it
     }
 
-    private static func hubs(_ path: String) -> Result<[UsbHub], UsbSwitch.UsbProblem> {
-        guard let r = exec(path, [], deadline: 10) else { return .failure(.init("uhubctl did not answer")) }
-        let hubs = UsbSwitch.parseStatus(String(decoding: r.out, as: UTF8.self))
-        if hubs.isEmpty { return .failure(.init("uhubctl lists no hub whose ports can be switched" + (r.err.isEmpty ? "" : " (\(r.err))"))) }
-        return .success(hubs)
-    }
+    private static func readRemembered() -> UsbRemembered? { UsbSwitch.decode(try? Data(contentsOf: rememberedURL)) }
 
-    /// Which ports to switch: the explicit ones, or the devices' ports found now, or the ones remembered from when they were on.
-    private static func plan(_ c: UsbSwitchConfig, name: String) -> Result<Plan, UsbSwitch.UsbProblem> {
+    /// Which ports to switch: the explicit ones, the devices' ports found now, or, when none of the devices is visible, the
+    /// ones remembered from when they were on. Writes nothing.
+    private static func plan(_ c: UsbSwitchConfig) -> Result<Plan, UsbSwitch.UsbProblem> {
         guard let path = uhubctl else { return .failure(.init(missing)) }
-        let hubs: [UsbHub]
-        switch Self.hubs(path) { case .success(let h): hubs = h; case .failure(let f): return .failure(f) }
-        if let t = UsbSwitch.explicitTarget(c) {
-            if case .failure(let f) = UsbSwitch.state(of: [t], in: hubs) { return .failure(f) }
-            return .success(Plan(path: path, targets: [t], hubs: hubs))
-        }
+        let inv: Inventory
+        switch inventory(path) { case .success(let i): inv = i; case .failure(let f): return .failure(f) }
         let devices = UsbSwitch.deviceIDs(c)
-        var seen: [UsbSeen] = []
-        if let r = exec("/usr/sbin/ioreg", ["-p", "IOUSB", "-l", "-a"], deadline: 10), r.status == 0, let s = UsbSwitch.parseIORegistry(r.out) { seen = s }
-        else { Log.write("usb switch: \(name): could not read the USB devices from ioreg") }
-        switch UsbSwitch.resolve(devices: devices, seen: seen, hubs: hubs) {
+        if let t = UsbSwitch.explicitTarget(c) {
+            if case .failure(let f) = UsbSwitch.state(of: [t], in: inv.hubs) { return .failure(f) }
+            return .success(Plan(path: path, targets: [t], devices: devices, inv: inv, remember: nil))
+        }
+        switch UsbSwitch.resolve(devices: devices, seen: inv.seen, hubs: inv.hubs) {
         case .refused(let why):
             return .failure(.init(why))
         case .targets(let t):
             let r = UsbRemembered(devices: UsbSwitch.key(devices), targets: t)
-            if UsbSwitch.decode(try? Data(contentsOf: rememberedURL)) != r {
-                do {
-                    try FileManager.default.createDirectory(at: rememberedURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try UsbSwitch.encode(r).write(to: rememberedURL, options: .atomic)
-                    Log.write("usb switch: \(name): remembered \(describe(t))")
-                } catch { Log.write("usb switch: \(name): could not save usb-switch.json: \(error.localizedDescription)") }
-            }
-            return .success(Plan(path: path, targets: t, hubs: hubs))
+            return .success(Plan(path: path, targets: t, devices: devices, inv: inv, remember: readRemembered() == r ? nil : r))
         case .notSeen(let ids):
-            guard let r = UsbSwitch.decode(try? Data(contentsOf: rememberedURL)), r.devices == UsbSwitch.key(devices) else {
+            guard let r = readRemembered(), r.devices == UsbSwitch.key(devices) else {
                 return .failure(.init("Daylit cannot see \(ids.joined(separator: ", ")) on USB and has not seen it on yet. Plug it in once, or set hub and ports under usbSwitch in config.json."))
             }
-            if let why = UsbSwitch.recheck(r, seen: seen, hubs: hubs) { return .failure(.init(why)) }
-            return .success(Plan(path: path, targets: r.targets, hubs: hubs))
+            if case .failure(let f) = UsbSwitch.state(of: r.targets, in: inv.hubs) { return .failure(f) }
+            return .success(Plan(path: path, targets: r.targets, devices: devices, inv: inv, remember: nil))
         }
+    }
+
+    /// uhubctl's own answer to the command without `-a`: every hub and port it would act on, both USB halves. Refuses when that
+    /// includes anything that is not a configured device. (uhubctl shows a device only on a powered port, so on an off port this
+    /// can only check what IORegistry still lists.)
+    private static func checkWrite(_ p: Plan, _ t: UsbTarget, _ inv: Inventory) -> String? {
+        guard let r = exec(p.path, ["-l", t.hub, "-p", t.ports.map(String.init).joined(separator: ",")], deadline: 10), r.status == 0 else {
+            return "uhubctl could not list what it would switch on hub \(t.hub); nothing was switched"
+        }
+        return UsbSwitch.checkWrite(t, dryRun: UsbSwitch.parseStatus(String(decoding: r.out, as: UTF8.self)), devices: p.devices, seen: inv.seen)
     }
 
     static func describe(_ t: [UsbTarget]) -> String {
@@ -103,40 +118,82 @@ enum UsbSwitchRun {
 
     private static func word(_ s: UsbState) -> String { s == .on ? "on" : s == .off ? "off" : "partly on" }
 
-    /// The real state, from uhubctl's own port status.
-    static func status(_ c: UsbSwitchConfig) -> Outcome {
-        let name = UsbSwitch.displayName(c)
-        switch plan(c, name: name) {
-        case .failure(let f): Log.write("usb switch: \(name): \(f.text)"); return Outcome(ok: false, message: f.text, state: nil)
-        case .success(let p):
-            guard case .success(let s) = UsbSwitch.state(of: p.targets, in: p.hubs) else { return Outcome(ok: false, message: "could not read the port state", state: nil) }
-            return Outcome(ok: true, message: "\(name) is \(word(s)) (\(describe(p.targets)))", state: s)
+    /// One switch at a time across the app and the command line: a lock file in Daylit's state folder.
+    private static func withLock<T>(wait: TimeInterval, _ body: () -> T) -> T? {
+        let dir = rememberedURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fd = open(dir.appendingPathComponent("usb-switch.lock").path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        let end = Date().addingTimeInterval(wait)
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            if Date() > end { return nil }
+            Thread.sleep(forTimeInterval: 0.1)
         }
+        defer { flock(fd, LOCK_UN) }
+        return body()
     }
 
-    /// Switches the devices on or off (nil: the opposite of what they are now), then reads the state back.
-    static func set(_ c: UsbSwitchConfig, on want: Bool?) -> Outcome {
+    /// The real state, from uhubctl's own port status. Writes nothing.
+    static func status(_ c: UsbSwitchConfig) -> Outcome {
         let name = UsbSwitch.displayName(c)
-        func fail(_ why: String, _ state: UsbState? = nil) -> Outcome { Log.write("usb switch: \(name): \(why)"); return Outcome(ok: false, message: why, state: state) }
-        switch plan(c, name: name) {
-        case .failure(let f): return fail(f.text)
-        case .success(let p):
-            guard case .success(let before) = UsbSwitch.state(of: p.targets, in: p.hubs) else { return fail("could not read the port state") }
-            let on = want ?? (before != .on)
-            let goal: UsbState = on ? .on : .off
-            if before == goal { Log.write("usb switch: \(name) is already \(word(goal))"); return Outcome(ok: true, message: "\(name) is already \(word(goal))", state: goal) }
-            for t in p.targets {
-                let args = UsbSwitch.arguments(t, on: on)
-                Log.write("usb switch: \(name): turning \(on ? "on" : "off") (uhubctl \(args.joined(separator: " ")))")
-                guard let r = exec(p.path, args, deadline: 30) else { return fail("uhubctl did not finish turning \(on ? "on" : "off") \(describe([t]))") }
-                guard r.status == 0 else { return fail("uhubctl failed (exit \(r.status)) for \(describe([t]))" + (r.err.isEmpty ? "" : ": \(r.err)")) }
+        return withLock(wait: 3) {
+            switch plan(c) {
+            case .failure(let f): Log.write("usb switch: \(name): \(f.text)"); return Outcome(ok: false, message: f.text, state: nil)
+            case .success(let p):
+                guard case .success(let s) = UsbSwitch.state(of: p.targets, in: p.inv.hubs) else { return Outcome(ok: false, message: "could not read the port state", state: nil) }
+                return Outcome(ok: true, message: "\(name) is \(word(s)) (\(describe(p.targets)))", state: s)
             }
-            guard case .success(let h) = hubs(p.path), case .success(let after) = UsbSwitch.state(of: p.targets, in: h) else { return fail("could not read the port state afterwards") }
-            guard after == goal else { return fail("asked for \(word(goal)) but the ports are \(word(after))", after) }
-            // Devices take about 8 s to come back after "on"; the ports are powered at once.
-            Log.write("usb switch: \(name) is \(word(after)) (\(describe(p.targets)))")
-            return Outcome(ok: true, message: "\(name) is \(word(after))", state: after)
+        } ?? Outcome(ok: false, message: "another USB switch action is running", state: nil)
+    }
+
+    /// Switches the devices on or off (nil: the opposite of what they are now; mixed counts as off, so it goes on), then reads
+    /// every hub back. `current` gives the config as it is right now: a change since the request cancels it before any write.
+    static func set(_ c: UsbSwitchConfig, on want: Bool?, current: () -> UsbSwitchConfig?) -> Outcome {
+        let name = UsbSwitch.displayName(c)
+        return withLock(wait: 60) { setLocked(c, name: name, on: want, current: current) }
+            ?? { Log.write("usb switch: \(name): another USB switch action is still running"); return Outcome(ok: false, message: "another USB switch action is still running", state: nil) }()
+    }
+
+    private static func setLocked(_ c: UsbSwitchConfig, name: String, on want: Bool?, current: () -> UsbSwitchConfig?) -> Outcome {
+        func fail(_ why: String, _ state: UsbState? = nil) -> Outcome { Log.write("usb switch: \(name): \(why)"); return Outcome(ok: false, message: why, state: state) }
+        let p: Plan
+        switch plan(c) { case .success(let x): p = x; case .failure(let f): return fail(f.text) }
+        guard case .success(let before) = UsbSwitch.state(of: p.targets, in: p.inv.hubs) else { return fail("could not read the port state") }
+        let on = want ?? (before != .on)
+        let goal: UsbState = on ? .on : .off
+        if before == goal { Log.write("usb switch: \(name) is already \(word(goal))"); return Outcome(ok: true, message: "\(name) is already \(word(goal))", state: goal) }
+        // The mapping is saved before power goes off: with the devices off nothing can find the ports again. No save, no off.
+        if let r = p.remember {
+            do {
+                try FileManager.default.createDirectory(at: rememberedURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try UsbSwitch.encode(r).write(to: rememberedURL, options: .atomic)
+                Log.write("usb switch: \(name): remembered \(describe(r.targets))")
+            } catch {
+                if !on { return fail("could not save usb-switch.json (\(error.localizedDescription)), so turning off would lose the ports; nothing was switched") }
+                Log.write("usb switch: \(name): could not save usb-switch.json: \(error.localizedDescription)")
+            }
         }
+        var failure: String?
+        for t in p.targets {
+            // Right before each write: the config, the layout and the foreign-device check again.
+            if current() != c { failure = "the usbSwitch config changed; cancelled"; break }
+            guard case .success(let fresh) = plan(c), fresh.targets == p.targets else { failure = "the USB layout changed while switching; stopped"; break }
+            if let why = checkWrite(fresh, t, fresh.inv) { failure = why; break }
+            let args = UsbSwitch.arguments(t, on: on)
+            Log.write("usb switch: \(name): turning \(on ? "on" : "off") (uhubctl \(args.joined(separator: " ")))")
+            guard let r = exec(p.path, args, deadline: 30) else { failure = "uhubctl did not finish turning \(on ? "on" : "off") \(describe([t]))"; break }
+            guard r.status == 0 else { failure = "uhubctl failed (exit \(r.status)) for \(describe([t]))" + (r.err.isEmpty ? "" : ": \(r.err)"); break }
+        }
+        // Every hub is read back, also after a failure, so the menu shows what is true.
+        var after: UsbState?
+        if case .success(let i) = inventory(p.path), case .success(let s) = UsbSwitch.state(of: p.targets, in: i.hubs) { after = s }
+        if let failure { return fail(failure, after) }
+        guard let after else { return fail("could not read the port state afterwards") }
+        guard after == goal else { return fail("asked for \(word(goal)) but the ports are \(word(after))", after) }
+        // Devices take about 8 s to come back after "on"; the ports are powered at once.
+        Log.write("usb switch: \(name) is \(word(after)) (\(describe(p.targets)))")
+        return Outcome(ok: true, message: "\(name) is \(word(after))", state: after)
     }
 }
 
@@ -175,7 +232,7 @@ enum UsbSwitchRun {
         guard let c = config, !busy else { NSSound.beep(); return }
         busy = true
         q.async {
-            let o = UsbSwitchRun.set(c, on: on)
+            let o = UsbSwitchRun.set(c, on: on, current: { DispatchQueue.main.sync { MainActor.assumeIsolated { UsbSwitchController.shared.config } } })
             Task { @MainActor in
                 self.busy = false
                 if self.config == c { self.state = o.state ?? self.state }
@@ -202,8 +259,8 @@ enum UsbSwitchClient {
         let o: UsbSwitchRun.Outcome
         switch action {
         case .status: o = UsbSwitchRun.status(c)
-        case .off: o = UsbSwitchRun.set(c, on: false)
-        case .on: o = UsbSwitchRun.set(c, on: true)
+        case .off: o = UsbSwitchRun.set(c, on: false, current: { Config.load().0.usbSwitch })
+        case .on: o = UsbSwitchRun.set(c, on: true, current: { Config.load().0.usbSwitch })
         }
         if o.ok { print(o.message); return 0 }
         FileHandle.standardError.write(Data((o.message + "\n").utf8)); return 1
