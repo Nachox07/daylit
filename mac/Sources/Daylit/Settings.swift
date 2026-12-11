@@ -414,6 +414,9 @@ struct SettingsView: View {
                                 } label: { Row("Dim below minimum", "light.min") }
                                 Text("0 to 90: how far the picture may go darker than the monitor's own lowest level; empty is off").font(.caption).foregroundStyle(.secondary)
                             }
+                            if d.colorShared {
+                                Text("Evening warmth is set on the first monitor that uses this entry in config.json.").font(.caption).foregroundStyle(.secondary)
+                            } else {
                             LabeledContent {
                                 HStack(spacing: 6) {
                                     TextField("Evening warmth", text: $d.warmth, prompt: Text("Off"))
@@ -425,6 +428,7 @@ struct SettingsView: View {
                             Text(Self.warmthHelp).font(.caption).foregroundStyle(.secondary)
                             if !d.warmth.trimmingCharacters(in: .whitespaces).isEmpty {
                                 Toggle(isOn: $d.warmthNightOnly) { Row("Only after sunset", "sunset") }
+                            }
                             }
                         }
                     }
@@ -837,7 +841,7 @@ struct SettingsView: View {
         }
     }
 
-    static func fmt(_ v: Double) -> String { v == v.rounded() ? String(Int(v)) : String(v) }
+    static func fmt(_ v: Double) -> String { v == v.rounded() && abs(v) < 1e15 ? String(Int(v)) : String(v) }   // a huge or non-finite value is shown as it is, never converted (Int(1e30) traps)
 
     func entity(_ title: String, _ icon: String, _ v: Binding<String>, _ example: String) -> some View {
         TextField(text: v, prompt: Text("e.g. " + example)) { Row(title, icon) }
@@ -1002,12 +1006,11 @@ struct SettingsView: View {
                 if !ok { error = "Dim below minimum for \(d.label) is 0 to \(Int(DimBelow.maxDim)), or empty for off."; return nil }
                 me.dimBelowEditable = !keep; me.dimBelow = v
             }
-            do {
+            if !d.colorShared {   // a second monitor on the same entry has no warmth controls: the first one's are saved
                 let (ok, v, keep) = ContrastRule.parseField(d.warmth, unchangedFrom: d.warmthLoaded)
                 if !ok { error = "Evening warmth for \(d.label) is 0 to 100, or empty for off."; return nil }
-                me.warmthEditable = !keep || d.warmthNightOnly != d.warmthNightOnlyLoaded
-                me.warmth = keep ? ContrastRule.parseField(d.warmthLoaded).value : v   // an untouched box with only the switch changed keeps its number
-                me.warmthNightOnly = d.warmthNightOnly
+                me.warmthEditable = !keep; me.warmth = v   // an untouched box keeps the file's number, a decimal included
+                me.warmthNightOnlyEditable = d.warmthNightOnly != d.warmthNightOnlyLoaded; me.warmthNightOnly = d.warmthNightOnly
             }
             if d.softwareApplies { me.softwareDimEditable = d.softwareDim != d.softwareDimLoaded; me.softwareDim = d.softwareDim }
             if showsNightLights {

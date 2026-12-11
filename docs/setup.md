@@ -684,6 +684,11 @@ colour table.
 - **HDR.** Colour tables do nothing in HDR, so there the warmth is off and the table goes back (the log says so); it glides in
   again when HDR is off. Windows uses its HDR state from the last display check; macOS uses the screen's extended-range
   headroom, as for dimming.
+- **Duplicate mode (Windows).** Two monitors that show the same picture share one screen name, so one ramp: warmth is off for both
+  while they do (a tint would reach the one that opted out), as the colour settings are.
+- **A refused write.** If the display refuses the warmth, it is tried again a minute later; sunrise still clears a warmth that stayed on.
+  Windows does not install warmth when it cannot save the copy of the original ramp (`gamma.json`), because a hard kill would then
+  leave the tint with nothing to put back; after a hard kill the ramp comes back at the next start.
 - **Restored** on quit, at every exit that Daylit can see, and, like dimming, by the system when the process ends (macOS), and from the saved copy at
   the next start after a crash (Windows). A display change or a wake puts the warmth back at the point the glide was.
 - **Colour profile.** A colour profile Daylit sets (Settings → *Color profile*, [details](#color-profile-and-color-preset)) resets the

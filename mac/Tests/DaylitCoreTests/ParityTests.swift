@@ -130,6 +130,9 @@ final class ParityTests: XCTestCase {
     static func warmth(_ fn: String, _ i: [String: Any]) throws -> Any {
         func rgb(_ f: (r: Double, g: Double, b: Double)) -> [String: Any] { ["r": f.r, "g": f.g, "b": f.b] }
         switch fn {
+        case "retryDue": return Warmth.retryDue(failedAt: optNum(i["failedAt"]), now: num(i["now"]))
+        case "shouldWrite": return Warmth.shouldWrite(next: num(i["next"]), written: num(i["written"]), held: bool(i["held"]))
+        case "elevation": return Warmth.elevation(location: optNum(i["location"]), home: optNum(i["home"]), homeAge: optNum(i["homeAge"])).map { $0 as Any } ?? NSNull()
         case "effective": return Warmth.effective(optNum(i["v"]))
         case "amount": return Warmth.amount(elevation: num(i["elevation"]), nightOnly: bool(i["nightOnly"]))
         case "degree": return Warmth.degree(strength: optNum(i["strength"]), amount: num(i["amount"]))
@@ -302,7 +305,7 @@ final class ParityTests: XCTestCase {
                 m.colorProfile = optStr(j["colorProfile"]); m.colorProfileDark = optStr(j["colorProfileDark"])
                 m.colorPreset = optInt(j["colorPreset"]); m.colorPresetDark = optInt(j["colorPresetDark"])
                 m.colorByAppearance = bool(j["colorByAppearance"])
-                m.warmthEditable = bool(j["warmthEditable"]); m.warmth = optInt(j["warmth"]); m.warmthNightOnly = bool(j["warmthNightOnly"])
+                m.warmthEditable = bool(j["warmthEditable"]); m.warmth = optInt(j["warmth"]); m.warmthNightOnly = bool(j["warmthNightOnly"]); m.warmthNightOnlyEditable = bool(j["warmthNightOnlyEditable"])
                 return m
             }
             let edit = SettingsEdit(source: str(e["source"]), latitude: optNum(e["latitude"]), longitude: optNum(e["longitude"]), monitors: monitors,

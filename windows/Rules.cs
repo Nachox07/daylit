@@ -1086,6 +1086,24 @@ public static class Warmth {
     /// Whether the table needs writing: the degree moved by `MinChange`, or it reached or left zero.
     public static bool Changed(double applied, double next) =>
         Math.Abs(next - applied) >= MinChange || ((next == 0) != (applied == 0));
+    /// Seconds to wait after a table write was refused before trying the same write again.
+    public const double RetrySeconds = 60;
+    /// Whether a refused write may be tried again: never failed, or `RetrySeconds` ago.
+    public static bool RetryDue(double? failedAt, double now) {
+        if (failedAt is not double t || !double.IsFinite(t) || !double.IsFinite(now)) return true;
+        return now - t >= RetrySeconds || now < t;
+    }
+    /// Whether the table needs a write: the degree moved enough, or Daylit no longer holds the display's table
+    /// (a wake, a display change or a refused re-apply put it back) while some warmth is wanted.
+    public static bool ShouldWrite(double next, double written, bool held) => (next > 0 && !held) || Changed(written, next);
+    /// The sun's elevation for warmth: the configured location's, else Home Assistant's last real reading if it is less than
+    /// an hour old. null = no signal: the warmth stays where it is. (A substitute Home Assistant's brightness uses for a missing
+    /// sun entity is not a reading: it must not be passed here.)
+    public static double? Elevation(double? location, double? home, double? homeAge) {
+        if (location is double l && double.IsFinite(l)) return l;
+        if (home is double h && double.IsFinite(h) && homeAge is double a && double.IsFinite(a) && a >= 0 && a < 3600) return h;
+        return null;
+    }
     /// What each channel of the display's own table is multiplied by: the dim factor and the warmth together.
     public static (double r, double g, double b) TableFactors(double dim, double degree) => TableFactors(dim, Factors(degree));
     /// The same for channel factors already worked out (what the colour table code holds).

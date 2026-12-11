@@ -1061,6 +1061,26 @@ public enum Warmth {
     public static func changed(applied: Double, next: Double) -> Bool {
         abs(next - applied) >= minChange || ((next == 0) != (applied == 0))
     }
+    /// Seconds to wait after a table write was refused before trying the same write again.
+    public static let retrySeconds: Double = 60
+    /// Whether a refused write may be tried again: never failed, or `retrySeconds` ago.
+    public static func retryDue(failedAt: Double?, now: Double) -> Bool {
+        guard let t = failedAt, t.isFinite, now.isFinite else { return true }
+        return now - t >= retrySeconds || now < t
+    }
+    /// Whether the table needs a write: the degree moved enough, or Daylit no longer holds the display's table
+    /// (a wake, a display change or a refused re-apply put it back) while some warmth is wanted.
+    public static func shouldWrite(next: Double, written: Double, held: Bool) -> Bool {
+        (next > 0 && !held) || changed(applied: written, next: next)
+    }
+    /// The sun's elevation for warmth: the configured location's, else Home Assistant's last real reading if it is less than
+    /// an hour old. nil = no signal: the warmth stays where it is. (A substitute Home Assistant's brightness uses for a missing
+    /// sun entity is not a reading: it must not be passed here.)
+    public static func elevation(location: Double?, home: Double?, homeAge: Double?) -> Double? {
+        if let l = location, l.isFinite { return l }
+        if let h = home, h.isFinite, let a = homeAge, a.isFinite, a >= 0, a < 3600 { return h }
+        return nil
+    }
     /// What each channel of the display's own table is multiplied by: the dim factor and the warmth together.
     public static func tableFactors(dim: Double, degree: Double) -> (r: Double, g: Double, b: Double) {
         tableFactors(dim: dim, tint: factors(degree: degree))

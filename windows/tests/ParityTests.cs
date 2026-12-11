@@ -133,6 +133,9 @@ public class ParityTests {
     static JsonNode? WarmthCases(string fn, JsonObject i) {
         static JsonNode Rgb((double r, double g, double b) f) => new JsonObject { ["r"] = f.r, ["g"] = f.g, ["b"] = f.b };
         switch (fn) {
+            case "retryDue": return Warmth.RetryDue(OptNum(i["failedAt"]), Num(i["now"]));
+            case "shouldWrite": return Warmth.ShouldWrite(Num(i["next"]), Num(i["written"]), Bool(i["held"]));
+            case "elevation": return Warmth.Elevation(OptNum(i["location"]), OptNum(i["home"]), OptNum(i["homeAge"]));
             case "effective": return Warmth.Effective(OptNum(i["v"]));
             case "amount": return Warmth.Amount(Num(i["elevation"]), Bool(i["nightOnly"]));
             case "degree": return Warmth.Degree(OptNum(i["strength"]), Num(i["amount"]));
@@ -371,7 +374,7 @@ public class ParityTests {
                     new SettingsEdit.Monitor(Str(m["name"]), Str(m["suggestedMatch"]), Str(m["label"]), Int(m["day"]), Int(m["blindDown"]), Int(m["night"])) {
                         ColorEditable = Bool(m["colorEditable"]), ColorProfile = OptStr(m["colorProfile"]), ColorProfileDark = OptStr(m["colorProfileDark"]),
                         ColorPreset = OptInt(m["colorPreset"]), ColorPresetDark = OptInt(m["colorPresetDark"]), ColorByAppearance = Bool(m["colorByAppearance"]),
-                        Warmth = OptInt(m["warmth"]), WarmthEditable = Bool(m["warmthEditable"]), WarmthNightOnly = Bool(m["warmthNightOnly"]),
+                        Warmth = OptInt(m["warmth"]), WarmthEditable = Bool(m["warmthEditable"]), WarmthNightOnly = Bool(m["warmthNightOnly"]), WarmthNightOnlyEditable = Bool(m["warmthNightOnlyEditable"]),
                     }).ToList();
                 var edit = new SettingsEdit(Str(e["source"]), OptNum(e["latitude"]), OptNum(e["longitude"]), monitors, OptStr(e["haURL"]) ?? "",
                                             OptStr(e["autoSwitch"]) ?? "", OptStr(e["sun"]) ?? "", OptStr(e["cover"]) ?? "", OptStr(e["lights"]) ?? "");

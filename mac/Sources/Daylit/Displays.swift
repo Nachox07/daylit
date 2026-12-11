@@ -221,7 +221,7 @@ enum DDC {
     static func setTint(_ id: CGDirectDisplayID, _ tint: Tint) -> Bool { write(id, factor: factors[id] ?? 1, tint: tint) }
 
     private static func write(_ id: CGDirectDisplayID, factor: Double, tint: Tint) -> Bool {
-        if factor >= 1 && isNeutral(tint) { restore(id); return true }
+        if factor >= 1 && isNeutral(tint) { restore(id); return saved[id] == nil }   // true only when the display is really back
         if stopped.contains(id) { return false }
         if saved[id] == nil {
             guard let t = current(id) else { return false }
@@ -269,12 +269,15 @@ enum DDC {
     }
 
     /// The tables in force are the ones Daylit set for `factor` and the warmth in force: another program (a colour profile
-    /// loader, night shift) may have replaced them. A display Daylit did not change has nothing to compare.
-    static func installedMatches(_ id: CGDirectDisplayID, factor: Double) -> Bool {
+    /// loader, night shift) may have replaced them. A display Daylit did not change has nothing to compare. nil = the tables
+    /// could not be read just now: no answer, so nothing is adopted (a read that fails while Daylit's own tables are in place
+    /// must never make them the display's "original").
+    static func installedMatches(_ id: CGDirectDisplayID, factor: Double) -> Bool? {
         guard let t = saved[id] else { return true }
         var r = [CGGammaValue](repeating: 0, count: t.r.count), g = r, b = r
         var got: UInt32 = 0
-        guard CGGetDisplayTransferByTable(id, UInt32(t.r.count), &r, &g, &b, &got) == .success, Int(got) == t.r.count else { return false }
+        guard CGGetDisplayTransferByTable(id, UInt32(t.r.count), &r, &g, &b, &got) == .success, got > 0 else { return nil }
+        guard Int(got) == t.r.count else { return false }
         let m = Warmth.tableFactors(dim: factor, tint: tint(id))
         let (fr, fg, fb) = (Float(m.r), Float(m.g), Float(m.b))
         return zip(r, t.r).allSatisfy { abs($0 - $1 * fr) < 0.02 } && zip(g, t.g).allSatisfy { abs($0 - $1 * fg) < 0.02 }
@@ -353,5 +356,5 @@ struct Mon: Identifiable {
     var warmthNightOnly = false      // config `warmthNightOnly`
     var warmDegree: Double = 0       // where the glide is: 0 untouched, 1 the full warm white point (Warmth)
     var warmWritten: Double = 0      // the degree last written to the colour tables
-    var warmBlocked = false          // macOS did not take the warmth, or another program keeps changing the tables: not tried again until a display change or reload
+    var warmFailedAt: Double? = nil  // when macOS last refused the warmth (or another program keeps changing the tables): tried again a minute later (Warmth.retryDue)
 }

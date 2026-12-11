@@ -391,9 +391,8 @@ import DaylitCore
     /// The sun's elevation for warmth: from the configured location (the same sun as the brightness), else from Home
     /// Assistant's last answer if it is less than an hour old. nil = no signal: the warmth stays where it is.
     func warmElevation() -> Double? {
-        if let l = config.location { return solarElevation(latitude: l.latitude, longitude: l.longitude) }
-        if let h = lastHAElev, Date().timeIntervalSince(h.at) < 3600 { return h.value }
-        return nil
+        Warmth.elevation(location: config.location.map { solarElevation(latitude: $0.latitude, longitude: $0.longitude) },
+                         home: lastHAElev?.value, homeAge: lastHAElev.map { Date().timeIntervalSince($0.at) })
     }
 
     /// Evening warmth (Warmth): each monitor with `warmth` set glides toward the amount the sun's elevation gives, and the colour
@@ -401,15 +400,18 @@ import DaylitCore
     /// touched; one in HDR gets none (colour tables do nothing there) and is put back. `seconds` is the time since the last
     /// call, which sets how far the glide may move (0 after a display change or wake: the tables are written where it was).
     func applyWarmth(seconds: Double? = nil) {
+        guard mons.contains(where: { $0.warmth > 0 || $0.warmDegree > 0 || !Gamma.isNeutral(Gamma.tint($0.id)) }) else { return }   // nothing warm: no work
+        // First look at what is in the tables: a colour profile that was just set, or another program, may have replaced them,
+        // and a step written over that would make the old table the one that comes back.
+        verifyPictures()
         let now = Date()
         let dt = seconds ?? min(10, max(0, now.timeIntervalSince(lastWarmAt ?? now)))
         lastWarmAt = now
-        let elev = warmElevation()
+        let elev = mons.contains(where: { $0.warmth > 0 }) ? warmElevation() : nil
         for i in mons.indices {
             let m = mons[i]
-            let wasWarm = m.warmDegree > 0 || Gamma.isNeutral(Gamma.tint(m.id)) == false
+            let wasWarm = m.warmDegree > 0 || !Gamma.isNeutral(Gamma.tint(m.id))
             if m.warmth == 0 && !wasWarm { continue }   // off: never touched
-            if m.warmBlocked && m.warmth > 0 { continue }
             let hdr = Gamma.isHDR(m.id)
             if hdr {
                 if wasWarm {
@@ -426,12 +428,15 @@ import DaylitCore
             let next = Warmth.step(current: m.warmDegree, target: target, seconds: dt)
             mons[i].warmDegree = next
             // Written when it moved enough, and again when the tables were put back under it (a display change, a wake).
-            let lost = next > 0 && !Gamma.installed(m.id)
-            guard lost || Warmth.changed(applied: m.warmWritten, next: next) else { continue }
+            guard Warmth.shouldWrite(next: next, written: m.warmWritten, held: Gamma.installed(m.id)),
+                  Warmth.retryDue(failedAt: m.warmFailedAt, now: now.timeIntervalSince1970) else { continue }
             let t = next > 0 ? Warmth.factors(degree: next) : Gamma.neutral
-            if Gamma.setTint(m.id, t) { mons[i].warmWritten = next; continue }
-            Log.write("display: \(m.label) did not take evening warmth; it is off for it until a display change, wake or reload")
-            mons[i].warmDegree = 0; mons[i].warmWritten = 0; mons[i].warmBlocked = true
+            if Gamma.setTint(m.id, t) { mons[i].warmWritten = next; mons[i].warmFailedAt = nil; continue }
+            // Refused: what is on the display is what was there (or nothing): the record says so, and it is tried again in a
+            // minute, so a sunrise still clears a warmth that stayed on.
+            if mons[i].warmFailedAt == nil { Log.write("display: \(m.label) did not take evening warmth; trying again every minute") }
+            mons[i].warmFailedAt = now.timeIntervalSince1970
+            if Gamma.isNeutral(Gamma.tint(m.id)) { mons[i].warmWritten = 0 }
         }
     }
 
@@ -449,7 +454,7 @@ import DaylitCore
     /// not the ones Daylit set, set them again; where that fails, the monitor shows its full picture and says so.
     func verifyPictures() {
         for i in mons.indices where (mons[i].softFactor < 1 || mons[i].warmWritten > 0) && !Gamma.isHDR(mons[i].id) {
-            if Gamma.installedMatches(mons[i].id, factor: mons[i].softFactor) { continue }
+            if Gamma.installedMatches(mons[i].id, factor: mons[i].softFactor) != false { continue }   // matches, or could not be read: nothing to adopt
             // A change of colour profile by Daylit resets the tables: that is not another program's doing.
             let ours = colorChangedAt[mons[i].uuid].map { Date().timeIntervalSince($0) < 60 } ?? false
             switch Gamma.adoptForeign(mons[i].id, factor: mons[i].softFactor, ours: ours) {
@@ -461,7 +466,7 @@ import DaylitCore
             case .failed:
                 Log.write("display: \(mons[i].label) had its colour tables changed by another program and Daylit could not set its own again")
             }
-            if mons[i].warmWritten > 0 { mons[i].warmWritten = 0; mons[i].warmBlocked = true }   // the same went for the warmth: not fought over
+            if mons[i].warmWritten > 0 { mons[i].warmWritten = 0; mons[i].warmFailedAt = Date().timeIntervalSince1970 }   // the same went for the warmth: not fought over
             mons[i].softFactor = 1; mons[i].lastSet = nil
             mons[i].level = mons[i].control == .software ? 100 : Double(DimBelow.scale(hardware: 0, factor: 1, dimBelow: mons[i].dimBelow))
         }
@@ -506,8 +511,6 @@ import DaylitCore
         applyContrast()   // one left pending while idle, also with no source or paused on battery
         applyColor()      // a switch of light / dark mode, from the system or from Daylit
         applyWarmth()     // local to this Mac and follows the sun: runs with no source, paused on battery and with Automatic off too
-        // A colour profile Daylit just set resets the tables: look again at once, not at the next tick (30 s).
-        if colorChangedAt.values.contains(where: { Date().timeIntervalSince($0) < 60 }) { verifyPictures() }
         let battery = Power.onBattery
         if battery != onBattery {
             onBattery = battery
@@ -885,6 +888,7 @@ import DaylitCore
     struct Inputs {
         let elev, pos: Double; let lights: Bool; let levels: [String: [Double]]; var line: String
         var fromHA = false, hasBlind = false, bri = 0.0, sat = 100.0
+        var elevReported = false        // `elev` is Home Assistant's own sun reading (not the computed sun or the night substitute)
         var light = 1.0                 // the daylight part's scale from the light sensor (1: clear or none)
         var lightRatio: Double? = nil   // how clear the sky is, 0…1, when the sensor says
         var lastLights: Bool? = nil     // sun fallback: the room lights Home Assistant last gave (nil: none seen)
@@ -1065,7 +1069,7 @@ import DaylitCore
         guard !mons.isEmpty else { detail = ""; if live != nil { live = nil }; return }
         if paused { detail = "Paused on battery"; recorder.dropAll(); for i in mons.indices { mons[i].manual = false }; if live != nil { live = nil }; return }
         guard let inp = await inputs(), gen == generation else { return }
-        if inp.fromHA { lastHAElev = (inp.elev, Date()) }
+        if inp.fromHA && inp.elevReported { lastHAElev = (inp.elev, Date()) }   // a real sun reading only, never the night substitute for a missing entity
         // On battery since the wait for Home Assistant began: nothing automatic from this answer.
         if paused { detail = "Paused on battery"; recorder.dropAll(); for i in mons.indices { mons[i].manual = false }; if live != nil { live = nil }; return }
 
@@ -1369,6 +1373,7 @@ import DaylitCore
                 if ha.lights != nil { line += lightsNote(lights: s.lights, bri: s.bri, sat: s.sat, tuning: config.tuned) }
                 var i = Inputs(elev: elev, pos: pos, lights: s.lights, levels: s.m, line: line, fromHA: true,
                                hasBlind: ha.cover != nil, bri: s.bri, sat: s.sat)
+                i.elevReported = s.elev != nil
                 if let e = ha.light, Config.isEntityId(e), let loc = config.location {
                     noteLightUnit(e, s.lightUnit)
                     Task { await self.refreshLightReference(ha) }   // off the tick: the history call can take seconds

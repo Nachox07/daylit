@@ -802,6 +802,9 @@ sealed class SettingsWindow : Window {
             var more = new List<UIElement>();
             if (contrast != null) more.Add(Contrast(contrast));
             if (dim != null) more.Add(DimBelowBox(dim));
+            bool sharedEntry = !entryKeys.Add(MonitorMatch.Best(m.D.Friendly, matches) is int mi ? $"entry {mi}" : "new " + ConfigPatch.SuggestMatch(m.D.Friendly).ToLowerInvariant());
+            if (sharedEntry) more.Add(Hint("Evening warmth is set on the first monitor that uses this entry in config.json."));
+            else {
             var warmBox = new TextBox { Text = spec?.Warmth is double wv ? Fmt(wv) : "" };
             var warmNight = new CheckBox { Content = "Only after sunset", IsChecked = spec?.WarmthNightOnly == true, Margin = new Thickness(0, 4, 0, 4),
                 ToolTip = "Warm only once the sun has set, instead of from just before sunset." };
@@ -809,7 +812,7 @@ sealed class SettingsWindow : Window {
             warmNight.Visibility = warmBox.Text.Trim() == "" ? Visibility.Collapsed : Visibility.Visible;
             warmBox.TextChanged += (_, _) => warmNight.Visibility = warmBox.Text.Trim() == "" ? Visibility.Collapsed : Visibility.Visible;
             more.Add(OptionalNumber("Evening warmth", warmBox, WarmthHelp)); more.Add(warmNight);
-            bool sharedEntry = !entryKeys.Add(MonitorMatch.Best(m.D.Friendly, matches) is int mi ? $"entry {mi}" : "new " + ConfigPatch.SuggestMatch(m.D.Friendly).ToLowerInvariant());
+            }
             string? blocked = m.D.SharedGdi ? "Color settings are off while another display has the same screen name (Duplicate mode)."
                 : m.D.Hdr ? "Color profiles and presets are off while the display is in HDR."
                 : sharedEntry ? "Another monitor with the same name uses the same entry in config.json, so color choices are saved for the first one only."
@@ -906,13 +909,13 @@ sealed class SettingsWindow : Window {
                 if (!dimOk) { Say($"Dim below minimum for {r.label.Text} is 0 to {(int)DimBelow.MaxDim}, or empty for off.", true); return; }
                 dimBelow = dimValue; dimKeep = keepDim;
             }
-            int? warmth = null; bool warmEditable = false, warmNight = false;
+            int? warmth = null; bool warmEditable = false, warmNight = false, warmNightEditable = false;
             if (warm.TryGetValue(r.mon.Key, out var wb)) {
                 var (warmOk, warmValue, warmKeep) = ContrastRule.ParseField(wb.box.Text, wb.loaded);
                 if (!warmOk) { Say($"Evening warmth for {r.label.Text} is 0 to 100, or empty for off.", true); return; }
                 warmNight = wb.night.IsChecked == true;
-                warmEditable = !warmKeep || warmNight != wb.nightLoaded;
-                warmth = warmKeep ? ContrastRule.ParseField(wb.loaded).value : warmValue;   // an untouched box with only the switch changed keeps its number
+                warmEditable = !warmKeep; warmth = warmValue;   // an untouched box keeps the file's number, a decimal included
+                warmNightEditable = warmNight != wb.nightLoaded;
             }
             int? lit = null;
             if (ShowsNightLights) {
@@ -924,7 +927,7 @@ sealed class SettingsWindow : Window {
             mons.Add(new SettingsEdit.Monitor(r.mon.D.Friendly, ConfigPatch.SuggestMatch(r.mon.D.Friendly), r.label.Text,
                                               Whole(r.day.Value), Whole(r.blind.Value), Whole(r.night.Value), contrast, r.contrast != null && !contrastKeep,
                                               lit, ShowsNightLights && !litKeep, dimBelow, r.dim != null && !dimKeep,
-                                              r.soft?.IsChecked == true, r.soft != null && (r.soft.IsChecked == true) != r.softLoaded, warmth, warmEditable, warmNight) {
+                                              r.soft?.IsChecked == true, r.soft != null && (r.soft.IsChecked == true) != r.softLoaded, warmth, warmEditable, warmNight, warmNightEditable) {
                 ColorEditable = colors.TryGetValue(r.mon.Key, out var cs) && cs.Shown,
                 ColorProfile = colors.TryGetValue(r.mon.Key, out var c1) ? ProfileOf(c1.Profile, c1.ProfileShown, c1.LoadedProfile) : null,
                 ColorProfileDark = colors.TryGetValue(r.mon.Key, out var c2) ? ProfileOf(c2.ProfileDark, c2.ProfileShown, c2.LoadedProfileDark) : null,

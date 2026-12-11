@@ -52,6 +52,18 @@
     {"name": "a warmth of 60 is 60", "fn": "effective", "in": {"v": 60}, "out": 60},
     {"name": "a warmth above 100 is 100", "fn": "effective", "in": {"v": 500}, "out": 100},
     {"name": "a negative warmth is off", "fn": "effective", "in": {"v": -3}, "out": 0},
-    {"name": "a warmth that is not a number is off", "fn": "effective", "in": {"v": "NaN"}, "out": 0}
+    {"name": "a warmth that is not a number is off", "fn": "effective", "in": {"v": "NaN"}, "out": 0},
+    {"name": "never failed: try now", "fn": "retryDue", "in": {"failedAt": null, "now": 1000}, "out": true},
+    {"name": "failed 10 seconds ago: wait", "fn": "retryDue", "in": {"failedAt": 990, "now": 1000}, "out": false},
+    {"name": "failed a minute ago: try again", "fn": "retryDue", "in": {"failedAt": 940, "now": 1000}, "out": true},
+    {"name": "the clock going back does not block for ever", "fn": "retryDue", "in": {"failedAt": 2000, "now": 1000}, "out": true},
+    {"name": "a refused re-apply at a settled night target is written again when the table is not held", "fn": "shouldWrite", "in": {"next": 0.8, "written": 0.8, "held": false}, "out": true},
+    {"name": "a settled target with the table held is not written", "fn": "shouldWrite", "in": {"next": 0.8, "written": 0.8, "held": true}, "out": false},
+    {"name": "daylight with nothing held is not written", "fn": "shouldWrite", "in": {"next": 0, "written": 0, "held": false}, "out": false},
+    {"name": "sunrise clears a warmth that is still in force", "fn": "shouldWrite", "in": {"next": 0, "written": 0.8, "held": true}, "out": true},
+    {"name": "the location's sun wins", "fn": "elevation", "in": {"location": 30, "home": -20, "homeAge": 10}, "out": 30},
+    {"name": "no location: a fresh Home Assistant reading is used", "fn": "elevation", "in": {"location": null, "home": -20, "homeAge": 600}, "out": -20},
+    {"name": "no location: a reading older than an hour is not used", "fn": "elevation", "in": {"location": null, "home": -20, "homeAge": 3600}, "out": null},
+    {"name": "no location and no reading: no signal, never night by default", "fn": "elevation", "in": {"location": null, "home": null, "homeAge": null}, "out": null}
   ]
 }

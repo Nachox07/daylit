@@ -121,8 +121,7 @@ sealed partial class Controller {
         RegisterShortcuts();
 
         timer.Tick += (_, _) => _ = Tick("timer");
-        warmTimer.Tick += (_, _) => ApplyWarmth();
-        warmTimer.Start();
+        warmTimer.Tick += (_, _) => ApplyWarmth();   // started by SyncWarmTimer only while a monitor has warmth
         offWatch.Tick += (_, _) => CheckScreensOff();
         WatchScreensOff(extend: true);   // screens a crashed run left off that are not back yet
         idleWatch.Tick += (_, _) => {
@@ -167,7 +166,7 @@ sealed partial class Controller {
             m.Spec = Mon.Match(m.D, Cfg.Monitors); m.LastSet = m.LastTarget = m.Published = null; m.ContrastSet = null; m.FailedProfile = m.FailedPreset = null; m.RestoreFailed = false;
             // The scale means something else with another dimBelow; the old picture factor goes with it (the next write sets the right one).
             Gamma.Restore(m.D); Gamma.Resume(m.D); m.ResetSoft();
-            m.WarmWritten = 0; m.WarmBlocked = false; if (m.WarmStrength == 0) m.WarmDegree = 0;   // warmth goes on again from where the glide was (the next warmth step writes it)
+            m.WarmWritten = 0; m.WarmFailedAt = null; if (m.WarmStrength == 0) m.WarmDegree = 0;   // warmth goes on again from where the glide was (the next warmth step writes it)
             var after = m.Spec?.HomeAssistant;
             // Another "set" helper, or another Home Assistant: its current value is not a command (HaCacheRule).
             if (HaCacheRule.Stale(was?.Url, now?.Url, before?.Set, after?.Set)) { m.RemoteSeen = null; m.RemoteValue = null; }
@@ -175,6 +174,7 @@ sealed partial class Controller {
             if (HaCacheRule.Stale(was?.Url, now?.Url, LevelsKey(before), LevelsKey(after))) m.HaLevels = null;
         }
         foreach (var m in Mons) WantCaps(m);
+        SyncWarmTimer();
         UpdateFixedKeys(force: true);
         Log.Write($"config: source {Source}" + (ConfigError != null ? $" — {ConfigError}" : ""));
     }
@@ -324,53 +324,74 @@ sealed partial class Controller {
     void ForgetContrast() { foreach (var m in Mons) { m.ContrastSet = null; m.FailedProfile = m.FailedPreset = null; m.RestoreFailed = false; m.ResetCaps(); } _ = ReapplyGamma(); }
     (double Value, DateTime At)? lastHaElev;   // the sun's elevation from Home Assistant, for warmth with no location configured
     DateTime lastWarmAt = DateTime.UtcNow;
-    /// The sun's elevation for warmth: from the configured location (the same sun as the brightness), else from Home Assistant's last
-    /// answer if it is less than an hour old. null = no signal: the warmth stays where it is.
+    /// The sun's elevation for warmth (Warmth.Elevation): from the configured location (the same sun as the brightness), else from
+    /// Home Assistant's last real sun reading if it is less than an hour old. null = no signal: the warmth stays where it is.
     double? WarmElevation() =>
-        Cfg.Location is { } l ? Sun.Elevation(DateTimeOffset.UtcNow, l.Latitude, l.Longitude)
-        : lastHaElev is { } h && DateTime.UtcNow - h.At < TimeSpan.FromHours(1) ? h.Value : null;
+        Warmth.Elevation(Cfg.Location is { } l ? Sun.Elevation(DateTimeOffset.UtcNow, l.Latitude, l.Longitude) : null,
+                         lastHaElev?.Value, lastHaElev is { } h ? (DateTime.UtcNow - h.At).TotalSeconds : null);
+
+    /// A monitor's ramp can take warmth: not in HDR (gamma ramps do nothing there) and not in Duplicate mode, where two monitors
+    /// share one screen name and so one ramp (a tint would reach the one that opted out).
+    static bool CanWarm(Mon m) => !m.D.Hdr && !m.D.SharedGdi;
+    static bool Warm(Mon m) => m.WarmDegree > 0 || !Gamma.IsNeutral(Gamma.Tint(m.D));
+    /// The warmth timer runs only while a monitor has warmth set or still holds some: no wake-ups with warmth off everywhere.
+    void SyncWarmTimer() {
+        bool need = Mons.Any(m => m.WarmStrength > 0 || Warm(m));
+        if (need && !warmTimer.IsEnabled) warmTimer.Start(); else if (!need && warmTimer.IsEnabled) warmTimer.Stop();
+    }
 
     /// Evening warmth (Warmth): each monitor with `warmth` set glides toward the amount the sun's elevation gives, and the gamma ramp is
     /// written with the dim factor in force (Gamma has one owner of the ramp). A monitor with warmth off is never touched; one in HDR
-    /// gets none (gamma ramps do nothing there) and is put back. `seconds` sets how far the glide may move (0 after a display change or
+    /// or in Duplicate mode gets none and is put back. `seconds` sets how far the glide may move (0 after a display change or
     /// wake: the ramp is written where the glide was). The HDR state is the one the last display check saw.
     void ApplyWarmth(double? seconds = null) {
+        SyncWarmTimer();
+        if (!warmTimer.IsEnabled) return;
         var now = DateTime.UtcNow;
         double dt = seconds ?? Math.Min(10, Math.Max(0, (now - lastWarmAt).TotalSeconds));
         lastWarmAt = now;
-        double? elev = WarmElevation();
+        double? elev = Mons.Any(m => m.WarmStrength > 0) ? WarmElevation() : null;
         foreach (var m in Mons) {
-            bool wasWarm = m.WarmDegree > 0 || !Gamma.IsNeutral(Gamma.Tint(m.D));
+            bool wasWarm = Warm(m);
             if (m.WarmStrength == 0 && !wasWarm) continue;   // off: never touched
-            if (m.WarmBlocked && m.WarmStrength > 0) continue;
-            if (m.D.Hdr) {
+            if (!CanWarm(m)) {
                 if (wasWarm) {
                     if (!Gamma.IsNeutral(Gamma.Tint(m.D))) Gamma.SetTint(m.D, Gamma.Neutral);
                     m.WarmDegree = 0; m.WarmWritten = 0;
-                    Log.Write($"display: {m.Label} is in HDR, so evening warmth is off for it");
+                    Log.Write($"display: {m.Label} is in {(m.D.Hdr ? "HDR" : "Duplicate mode")}, so evening warmth is off for it");
                 }
                 continue;
             }
+            // First look at the ramp: a colour profile that was just set, or another program, may have replaced it, and a step
+            // written over that would make the old ramp the one that comes back.
+            if (Gamma.Installed(m.D)) Gamma.Verify(m.D, now - m.ColorChangedAt < TimeSpan.FromSeconds(60));
             double target = m.WarmStrength == 0 ? 0
                 : elev is double e ? Warmth.Degree(m.WarmStrength, Warmth.Amount(e, m.WarmNightOnly))
                 : m.WarmDegree;
             double next = Warmth.Step(m.WarmDegree, target, dt);
             m.WarmDegree = next;
-            // Written when it moved enough, and again when the ramp was put back under it (a display change, a wake).
-            bool lost = next > 0 && !Gamma.Installed(m.D);
-            if (!lost && !Warmth.Changed(m.WarmWritten, next)) continue;
+            // Written when it moved enough, and again when the ramp is no longer held (a display change, a wake, a refused re-apply).
+            if (!Warmth.ShouldWrite(next, m.WarmWritten, Gamma.Installed(m.D))) continue;
+            if (!Warmth.RetryDue(m.WarmFailedAt is DateTime f ? (f - DateTime.UnixEpoch).TotalSeconds : null, (now - DateTime.UnixEpoch).TotalSeconds)) continue;
             var put = Gamma.SetTint(m.D, next > 0 ? Warmth.Factors(next) : Gamma.Neutral);
-            if (put == Gamma.Put.Ok) { m.WarmWritten = next; continue; }
-            Log.Write($"display: {m.Label} did not take evening warmth ({put}); it is off for it until a display change, wake or reload");
-            m.WarmDegree = 0; m.WarmWritten = 0; m.WarmBlocked = true;
+            if (put == Gamma.Put.Ok) { m.WarmWritten = next; m.WarmFailedAt = null; continue; }
+            // Refused: the ramp is what it was (or the display is back to its own): the record says so, and it is tried again in a
+            // minute, so a sunrise still clears a warmth that stayed on.
+            if (m.WarmFailedAt == null) Log.Write($"display: {m.Label} did not take evening warmth ({put}); trying again every minute");
+            m.WarmFailedAt = now;
+            if (Gamma.IsNeutral(Gamma.Tint(m.D))) m.WarmWritten = 0;
         }
+        SyncWarmTimer();
     }
     /// A wake or display change may have reset the gamma ramps, or moved the DISPLAYn names: enumerate first (which also
-    /// says what is in HDR), then put the dimming back on the same device paths only.
+    /// says what is in HDR), then put the dimming back on the same device paths only, and bring the monitors up to date with that
+    /// enumeration before warmth looks at them (the list from the last tick can be a display behind).
     async Task ReapplyGamma() {
         var found = await Task.Run(Native.ActiveDisplays);
-        Gamma.Reapply(found.Where(d => !d.Internal).ToList());
-        foreach (var m in Mons) m.WarmBlocked = false;   // a display change or wake: another go
+        var ext = found.Where(d => !d.Internal).ToList();
+        Gamma.Reapply(ext);
+        RefreshDisplays(found);
+        foreach (var m in Mons) m.WarmFailedAt = null;   // a display change or wake: another go
         ApplyWarmth(seconds: 0);
     }
     void OnPrefs(object? s, UserPreferenceChangedEventArgs e) => ui.BeginInvoke(() => {
@@ -849,7 +870,8 @@ sealed partial class Controller {
         foreach (var gone in Mons.Where(m => !next.Contains(m))) Gamma.Detach(gone.D.Key, ext);   // an unplugged monitor's ramp must not stay for the next one on that name
         if (changed || moved) Gamma.Reapply(ext);
         Mons = next;
-        if (changed || moved) { foreach (var m in next) m.WarmBlocked = false; ApplyWarmth(seconds: 0); }   // a display change: another go
+        if (changed || moved) { foreach (var m in next) m.WarmFailedAt = null; ApplyWarmth(seconds: 0); }   // a display change: another go
+        SyncWarmTimer();
         lastFound = found;
         foreach (var m in next) WantCaps(m);
         UpdateFixedKeys(force: changed);
@@ -1035,6 +1057,7 @@ sealed partial class Controller {
                 var settled = new ColorRule.Seen(period, profile);
                 if (!Equals(m.FailedProfile, settled)) {
                     var seen = mem.Profile;
+                    m.ColorChangedAt = DateTime.UtcNow;   // before the write: the warmth timer must not take the profile's new ramp for another program's
                     var (action, why) = await Task.Run(() => {
                         try {
                             var a = ColorRule.Decide(profile, ColorProfiles.Current(d), seen, period);
@@ -1152,7 +1175,7 @@ sealed partial class Controller {
             for (int i = 0; i < mons.Length && i < s.Levels.Length; i++) mons[i].HaLevels = s.FromHa is { } haRow && i < haRow.Length ? haRow[i] : s.Levels[i];
             lastHaPos = s.HasBlind ? s.Pos : null;
             lastHaLights = s.Lights;
-            lastHaElev = (s.Elev, DateTime.UtcNow);
+            if (s.ElevReported) lastHaElev = (s.Elev, DateTime.UtcNow);   // a real sun reading only, never the night substitute for a missing entity
             if (s.Auto is bool seenAuto && Settings.LastHaAuto(Cfg.HomeAssistant?.AutoSwitch) != seenAuto) Settings.SetLastHaAuto(seenAuto, Cfg.HomeAssistant?.AutoSwitch);   // kept across restarts for the sun fallback
             if (HaTemplate.NoValueNote(s.Missing) is { } gone) {
                 Error = HaTemplate.ProblemLine(ConfigError, s.Missing);

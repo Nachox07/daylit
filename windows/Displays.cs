@@ -454,7 +454,7 @@ static class Gamma {
     /// The warmth asked for on this display (neutral when none).
     public static (double r, double g, double b) Tint(Display d) { lock (gate) return tintWanted.GetValueOrDefault(d.Key, Neutral); }
     /// Daylit holds this display's ramp (dimmed, warmed, or both).
-    public static bool Installed(Display d) { lock (gate) return saved.ContainsKey(d.Key); }
+    public static bool Installed(Display d) { lock (gate) return saved.ContainsKey(d.Key) && applied.ContainsKey(d.Key); }   // a refused re-apply keeps the original but not the ramp: that is not held
     /// Sets the ramp and reads it back: Ok only when what the display holds now is that ramp. Every way a ramp is put on a
     /// display (dimming, restoring, crash recovery) goes through here.
     static Put Install(string gdi, ushort[] ramp) {
@@ -489,7 +489,9 @@ static class Gamma {
             if (pending.Remove(key, out var left)) orig = left;
             else { orig = new ushort[Size]; if (!Get(d.Gdi, orig)) return Put.Error; }
             saved[key] = orig;
-            Persist();   // before the first change, so a crash after it can be undone
+            // Before the first change, so a crash after it can be undone. Warmth is not installed without that copy (a hard kill
+            // would leave the display tinted with no original to put back); dimming alone keeps its older best-effort rule.
+            if (!Persist() && !IsNeutral(tint)) { saved.Remove(key); Log.Write($"gamma: could not save a copy of the ramp of {d.Gdi}; warmth is not applied"); return Put.Error; }
         }
         Put r = Put.Refused;
         for (int k = 0; k <= 4; k++) {
@@ -540,9 +542,10 @@ static class Gamma {
     static void ResetStale(string key, string gdi, IReadOnlyList<Display> current) {
         var holder = current.FirstOrDefault(x => x.Gdi == gdi);
         if (holder == null || holder.Key == key || applied.ContainsKey(holder.Key) || holder.Hdr) return;
+        // Our ramp is still on that name: it goes back to what the name held before Daylit changed it, else to a plain ramp.
         var linear = new ushort[Size];
         for (int c = 0; c < 3; c++) for (int i = 0; i < 256; i++) linear[c * 256 + i] = (ushort)(i * 257);
-        Install(gdi, linear);
+        Install(gdi, saved.TryGetValue(key, out var was) ? was : linear);
         Log.Write($"gamma: {gdi} now belongs to another monitor; its ramp was reset");
     }
 
@@ -559,7 +562,8 @@ static class Gamma {
                 if (d == null) { Detach(key, current); continue; }
                 if (d.Hdr) { Restore(d); continue; }
                 if (!applied.TryGetValue(key, out var f)) continue;
-                if (Install(d.Gdi, Scaled(saved[key], f, TintOf(key))) == Put.Ok) at[key] = d.Gdi;
+                // The same write as any other, so a ramp that is too dark gets the warmth eased back instead of failing.
+                if (Write(d, f, tintWanted.GetValueOrDefault(key, Neutral)) == Put.Ok) at[key] = d.Gdi;
                 else { applied.Remove(key); at.Remove(key); tintWanted.Remove(key); tintIn.Remove(key); Log.Write($"gamma: could not set the ramp again on {d.Gdi}"); }   // the next write tries
             }
             foreach (var (key, orig) in pending.ToList())
@@ -613,14 +617,19 @@ static class Gamma {
         }
     }
 
-    static void Persist() {
+    /// Writes the copies of the originals (to a new file that then replaces the old one, so a failed write never leaves half a
+    /// file). False when it could not.
+    static bool Persist() {
         try {
             var all = new Dictionary<string, ushort[]>(pending);
             foreach (var (k, v) in saved) all[k] = v;
-            if (all.Count == 0) { File.Delete(File_); return; }
+            if (all.Count == 0) { File.Delete(File_); return true; }
             Directory.CreateDirectory(Path.GetDirectoryName(File_)!);
-            File.WriteAllText(File_, System.Text.Json.JsonSerializer.Serialize(all));
-        } catch { }   // the dimming still works; only the crash recovery is lost
+            var tmp = File_ + ".tmp";
+            File.WriteAllText(tmp, System.Text.Json.JsonSerializer.Serialize(all));
+            File.Move(tmp, File_, overwrite: true);
+            return true;
+        } catch { return false; }   // the dimming still works; only the crash recovery is lost
     }
 }
 
@@ -630,11 +639,11 @@ sealed class Mon {
     public MonitorConfig? Spec;
     /// Evening warmth (Rules.cs Warmth): config `warmth` as used (0 = off, the ramp is never touched), `warmthNightOnly`, where the glide is
     /// (0 untouched, 1 the full warm white point), the degree last written to the ramp, and whether Windows or another program
-    /// refused it (not tried again until a display change or reload).
+    /// refused it (tried again a minute later).
     public double WarmStrength => Warmth.Effective(Spec?.Warmth);
     public bool WarmNightOnly => Spec?.WarmthNightOnly == true;
     public double WarmDegree, WarmWritten;
-    public bool WarmBlocked;
+    public DateTime? WarmFailedAt;             // when Windows last refused the warmth: tried again a minute later (Warmth.RetryDue)
     public DateTime ColorChangedAt;            // when Daylit last changed this monitor's colour profile (that can reset the ramp)
     public int? Cur, LastSet, LastTarget, Published;
     public int? Offset; public double? OffsetSun, OffsetAt;   // a hand-set level as a distance from the target (Rules.Decide)

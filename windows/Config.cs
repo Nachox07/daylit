@@ -236,14 +236,14 @@ sealed record SettingsEdit(string Source, double? Latitude, double? Longitude, I
     /// `Contrast` null = not set: the key is removed. `NightLightsEditable`: the window shows the Lights on box;
     /// otherwise `nightLights` in the file is kept. `NightLights` null = not set: the key is removed.
     /// `DimBelowEditable`: the window shows the Dim below minimum box; otherwise `dimBelow` in the file is kept.
-    /// `WarmthEditable`: the window shows the Warmth box; otherwise `warmth` and `warmthNightOnly` in the file are kept. `Warmth` null = not set: the key is removed; `WarmthNightOnly` false = its key is removed.
+    /// `WarmthEditable`: the strength box was edited; otherwise `warmth` in the file is kept, a decimal included. `Warmth` null = not set: the key is removed, and `warmthNightOnly` with it. `WarmthNightOnlyEditable`: the switch was changed; otherwise `warmthNightOnly` is kept. `WarmthNightOnly` false = its key is removed.
     /// `SoftwareDimEditable`: the window shows the Software brightness box; otherwise `softwareDim` in the file is kept. `SoftwareDim` false = the key is removed.
     public sealed record Monitor(string Name, string SuggestedMatch, string Label, int Day, int BlindDown, int Night,
                                  int? Contrast = null, bool ContrastEditable = false,
                                  int? NightLights = null, bool NightLightsEditable = false,
                                  int? DimBelow = null, bool DimBelowEditable = false,
                                  bool SoftwareDim = false, bool SoftwareDimEditable = false,
-                                 int? Warmth = null, bool WarmthEditable = false, bool WarmthNightOnly = false) {
+                                 int? Warmth = null, bool WarmthEditable = false, bool WarmthNightOnly = false, bool WarmthNightOnlyEditable = false) {
         /// `ColorEditable`: the window shows the color pickers for it; otherwise the `color*` keys in the file are kept.
         /// A null choice is not set: the key is removed. `ColorByAppearance` false removes its key (off is the default).
         public bool ColorEditable { get; init; }
@@ -345,9 +345,9 @@ static class ConfigPatch {
             }
             if (m.SoftwareDimEditable) { if (m.SoftwareDim) entry["softwareDim"] = true; else entry.Remove("softwareDim"); }
             if (m.WarmthEditable) {
-                if (m.Warmth is int wm) entry["warmth"] = Math.Clamp(wm, 0, (int)Daylit.Warmth.MaxStrength); else entry.Remove("warmth");
-                if (m.Warmth != null && m.WarmthNightOnly) entry["warmthNightOnly"] = true; else entry.Remove("warmthNightOnly");   // off is the default; it means nothing without a strength
+                if (m.Warmth is int wm) entry["warmth"] = Math.Clamp(wm, 0, (int)Daylit.Warmth.MaxStrength); else { entry.Remove("warmth"); entry.Remove("warmthNightOnly"); }   // the switch means nothing without a strength
             }
+            if (m.WarmthNightOnlyEditable) { if (m.WarmthNightOnly && entry.ContainsKey("warmth")) entry["warmthNightOnly"] = true; else entry.Remove("warmthNightOnly"); }   // off is the default
             if (m.DimBelowEditable) {
                 if (m.DimBelow is int db) entry["dimBelow"] = Math.Clamp(db, 0, (int)Daylit.DimBelow.MaxDim); else entry.Remove("dimBelow");
             }
