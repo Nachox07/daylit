@@ -1,4 +1,4 @@
-// The panel, the on-screen indicator and the keyboard shortcuts window.
+// The panel, the on-screen indicator and the Keyboard Shortcuts pane of Settings.
 import SwiftUI
 import AppKit
 import Carbon.HIToolbox
@@ -440,8 +440,9 @@ struct HUDView: View {
     }
 }
 
-/// Keyboard shortcuts window: click a box, press the combination.
-struct ShortcutsView: View {
+/// Settings → Keyboard Shortcuts: click a box, press the combination. A new combination is tried and saved at once (nothing waits
+/// for Save); one another app owns, or that clashes with another shortcut, is refused and the old one stays.
+struct ShortcutsPane: View {
     // Passed in by the caller (main actor): older compilers treat @State defaults as nonisolated.
     @State var up: HotKeys.Combo
     @State var down: HotKeys.Combo
@@ -451,66 +452,73 @@ struct ShortcutsView: View {
     @State var monitor: Any? = nil
     /// The list of fixed shortcuts (ShortcutList.rows), made by the caller from the model's current state.
     let fixedRows: [ShortcutRow]
-    let done: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Click a box and press the new combination.")
-            Text("Brighter and Dimmer change the screen with the active window; hold ⇧ as well for fine steps of 1 instead of 6. The brightness keys keep working. The third one switches light and dark mode.")
+        Form {
+            Section {
+                LabeledContent("Brighter") { box(0, up) }
+                LabeledContent("Dimmer") { box(1, down) }
+                LabeledContent("Light / dark mode") { box(2, theme) }
+                HStack {
+                    Button("Reset to Defaults") { apply(HotKeys.defaultUp, HotKeys.defaultDown, HotKeys.defaultTheme) }
+                    Spacer()
+                }
+            } header: { Text("Shortcuts you can change") } footer: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Click a box and press the new combination; it takes effect at once. Brighter and Dimmer change the screen with the active window; hold ⇧ as well for fine steps of 1 instead of 6. The brightness keys keep working. The third one switches light and dark mode.")
+                    if let error { Text(error).foregroundStyle(.red) }
+                }
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
-                GridRow { Text("Brighter"); box(0, up) }
-                GridRow { Text("Dimmer"); box(1, down) }
-                GridRow { Text("Light / dark mode"); box(2, theme) }
             }
-            Divider().padding(.top, 4)
-            Text("Fixed shortcuts").font(.headline)
-            Text("These cannot be changed.").font(.caption).foregroundStyle(.secondary)
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+            Section {
                 ForEach(fixedRows, id: \.shortcut) { r in
-                    GridRow(alignment: .firstTextBaseline) {
+                    LabeledContent {
+                        Text(HotKeys.shared.combo(r.shortcut).text).monospaced()
+                    } label: {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(r.title)
                             Text(r.note ?? r.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
-                        Text(HotKeys.shared.combo(r.shortcut).text).monospaced().gridColumnAlignment(.trailing)
                     }
                     .opacity(r.available ? 1 : 0.5)
                     .accessibilityElement(children: .combine)
                 }
+            } header: { Text("Fixed shortcuts") } footer: {
+                Text("These cannot be changed.").font(.caption).foregroundStyle(.secondary)
             }
-            if let error { Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
-            HStack {
-                Button("Reset to Defaults") { up = HotKeys.defaultUp; down = HotKeys.defaultDown; theme = HotKeys.defaultTheme; error = nil }
-                Spacer()
-                Button("Cancel") { stop(); done() }.keyboardShortcut(.cancelAction)
-                Button("Save") {
-                    stop()
-                    if let c = ShortcutRule.clash(([up, down, theme, HotKeys.inputCombo] + HotKeys.shared.fixed.map(\.combo)).map { ($0.key, $0.mods) }) {
-                        let names = ["Brighter", "Dimmer", "Light / dark mode", "Switch input (\(HotKeys.inputCombo.text), fixed)"] + HotKeys.shared.fixed.map { ($0.id == 10 ? "Sleep screens" : $0.id == 11 ? "USB switch" : "Monitor \($0.what)") + " (\($0.combo.text), fixed)" }
-                        error = "\(names[c.first]) and \(names[c.second]) need different combinations."
-                        return
-                    }
-                    let taken = HotKeys.shared.apply(up, down, theme)
-                    if taken.isEmpty { done() }
-                    else { error = "The \(taken.joined(separator: " and ")) shortcut is taken by another app (or not allowed by macOS). Try another." }
-                }.keyboardShortcut(.defaultAction)
-            }.padding(.top, 6)
         }
-        .padding(20).frame(width: 440)
-        .onAppear { HotKeys.shared.editing = true; HotKeys.shared.unregister() }   // so pressing the current keys records them instead of firing
-        .onDisappear { stop(); HotKeys.shared.editing = false; HotKeys.shared.registerAll(log: false) }
+        .onDisappear { stop() }
     }
 
     func box(_ i: Int, _ c: HotKeys.Combo) -> some View {
         Button { start(i) } label: {
-            Text(recording == i ? "Press keys…" : c.text).frame(minWidth: 160).monospaced()
+            Text(recording == i ? "Press keys…" : c.text).frame(minWidth: 140).monospaced()
         }
         .accessibilityLabel(["Brighter shortcut", "Dimmer shortcut", "Light or dark mode shortcut"][i])
     }
 
+    /// Tries the three combinations together: a clash with a fixed shortcut or one another app owns is reported and the saved ones stay.
+    func apply(_ u: HotKeys.Combo, _ d: HotKeys.Combo, _ t: HotKeys.Combo) {
+        stop()
+        let hot = HotKeys.shared
+        let fixed = hot.fixed.map { f in (f.combo, f.id == 10 ? "Sleep screens" : f.id == 11 ? "USB switch" : "Monitor \(f.what)") }
+        let all: [(HotKeys.Combo, String)] = [(u, "Brighter"), (d, "Dimmer"), (t, "Light / dark mode"), (HotKeys.inputCombo, "Switch input")] + fixed
+        if let c = ShortcutRule.clash(all.map { ($0.0.key, $0.0.mods) }) {
+            let fixedName = { (n: String) in c.second >= 3 ? n + " (\(all[c.second].0.text), fixed)" : n }
+            error = "\(all[c.first].1) and \(fixedName(all[c.second].1)) need different combinations."
+            return
+        }
+        let taken = hot.apply(u, d, t)
+        if taken.isEmpty { up = u; down = d; theme = t; error = nil }
+        else {
+            hot.registerAll(log: false)   // apply left nothing registered: put the saved ones back
+            error = "The \(taken.joined(separator: " and ")) shortcut is taken by another app (or not allowed by macOS). Try another."
+        }
+    }
+
     func start(_ i: Int) {
         stop(); recording = i; error = nil
+        HotKeys.shared.editing = true; HotKeys.shared.unregister()   // so pressing the current keys records them instead of firing
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
             let f = e.modifierFlags
             if f.contains(.shift) {
@@ -526,29 +534,17 @@ struct ShortcutsView: View {
                                         kVK_PageUp: "⇞", kVK_PageDown: "⇟", kVK_Home: "↖", kVK_End: "↘"]
             let ch = names[Int(e.keyCode)] ?? (e.charactersIgnoringModifiers ?? "?").uppercased()
             let c = HotKeys.Combo(key: UInt32(e.keyCode), mods: mods, char: ch)
-            switch recording { case 0: up = c; case 1: down = c; default: theme = c }
-            error = nil; stop()
+            let which = recording
+            switch which { case 0: apply(c, down, theme); case 1: apply(up, c, theme); default: apply(up, down, c) }
             return nil
         }
     }
-    func stop() { if let m = monitor { NSEvent.removeMonitor(m) }; monitor = nil; recording = nil }
-}
-
-@MainActor enum ShortcutsWindow {
-    static var window: NSWindow?
-    static func show() {
-        StatusController.shared?.close()
-        if let w = window { AppMenu.opened(w); w.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
-        let w = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        w.title = "Daylit — Keyboard Shortcuts"; w.isReleasedWhenClosed = false
-        let model = StatusController.shared?.model
-        let rows = ShortcutList.rows(inputSwitching: model?.inputSwitchingSetUp ?? false, volume: model?.mons.contains { $0.volume != nil } ?? false,
-                                     usbName: UsbSwitchController.shared.enabled ? UsbSwitchController.shared.name : nil)
-        w.contentViewController = NSHostingController(rootView: ShortcutsView(up: HotKeys.shared.up, down: HotKeys.shared.down, theme: HotKeys.shared.theme, fixedRows: rows) { window?.close() })
-        w.center(); window = w; AppMenu.opened(w)
-        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
-            Task { @MainActor in window = nil; StatusController.shared?.model.objectWillChange.send() }
-        }
-        NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil)
+    /// Leaves recording: the local key monitor goes and every saved hot key is registered again.
+    func stop() {
+        if let m = monitor { NSEvent.removeMonitor(m) }
+        monitor = nil
+        guard recording != nil else { return }
+        recording = nil
+        HotKeys.shared.editing = false; HotKeys.shared.registerAll(log: false)
     }
 }

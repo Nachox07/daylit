@@ -775,7 +775,7 @@ static class ShortcutRule {
     }
 }
 
-/// The shortcuts that cannot be changed, listed once for the Keyboard shortcuts window and the menus (mac/Sources/DaylitCore/Rules.swift
+/// The shortcuts that cannot be changed, listed once for the Keyboard shortcuts page of Settings and the menus (mac/Sources/DaylitCore/Rules.swift
 /// is the twin; tests/parity/shortcuts.json holds the shared cases). Both apps take the key's letter from here, so a window row and the
 /// key that really fires cannot drift. The modifiers are the platform's own (⌃⌥⌘ on macOS, Ctrl+Alt on Windows).
 enum FixedShortcut { Sleep, TurnOff, SwitchInput, VolumeUp, VolumeDown, Usb }

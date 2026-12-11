@@ -95,7 +95,7 @@ indirect enum GearEntry {
         e.append(.toggle("Light or Dark Mode from Daylight", isOn: m.lookOn, enabled: m.source != .off) { m.setLook($0) })
         e.append(.divider)
         e.append(.button("Settings…") { SettingsWindow.show(m) })
-        e.append(.button("Keyboard Shortcuts…") { ShortcutsWindow.show() })
+        e.append(.button("Keyboard Shortcuts…") { SettingsWindow.show(m, pane: .shortcuts) })
         e.append(.button("Check for Updates…", opensPanel: true) { Task { await m.checkForUpdates(manual: true) } })
         e.append(.divider)
         e.append(.button("Quit Daylit") { NSApp.terminate(nil) })

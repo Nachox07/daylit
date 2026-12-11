@@ -142,7 +142,7 @@ computer right now, or no token stored yet) and which config entry matched which
   `homeAssistant.url` or `tokenName` changed on another Mac (or by hand in the file) waits for the user to
   choose **Use** in the panel before the token goes there; a URL changed in the Settings window does not.
 - Hotkeys default to `Ctrl+Alt+PgUp/PgDn` on Windows and `⌃⌥⌘↑/↓` on macOS (+Shift for steps of 1);
-  gear menu → *Keyboard Shortcuts…* (it also lists the fixed shortcuts: sleep, turn off, switch input, volume, the USB
+  gear menu → *Keyboard Shortcuts…* (the *Keyboard Shortcuts* pane of Settings; it also lists the fixed shortcuts: sleep, turn off, switch input, volume, the USB
   switch; the list is `ShortcutList` in `Rules.swift` / `Rules.cs`, shared by the window and the menu labels). `⌃⌥⌘D` / `Ctrl+Alt+D` switch light and dark mode (same switch as the
   gear menu item). On macOS the brightness keys also work once the user grants
   Accessibility permission; on Windows a keyboard's own brightness keys work with no setup.
@@ -171,7 +171,7 @@ computer right now, or no token stored yet) and which config entry matched which
 - "Open at sign-in" / "Open at login" and *Pause on battery* are in Settings → General (they apply at once; so does
   *Automatically check for updates*); *Light or dark mode from daylight* is in the gear menu and in Settings → Appearance. The gear menu
   also has each monitor's own actions (*Turn Off (Keep USB)*, *Switch to <input>*: flat with one monitor, a submenu per monitor with more), light/dark mode,
-  *Settings…*, *Keyboard Shortcuts…* and *Check for Updates…*. The panel itself only has the monitor sliders, the link (sync) button
+  *Settings…*, *Keyboard Shortcuts…* (opens that pane of Settings) and *Check for Updates…*. The panel itself only has the monitor sliders, the link (sync) button
   and *Automatic*. A level set by hand keeps its distance from the
   automatic one until sunset (one set at night: until the sun has come up, even if the computer slept through it; at most 36 hours; without a location in the config: 18 hours at night, the calendar day by day), and survives a restart (for up to 12 hours). Repeated hand changes in the
   same situation make the panel offer a new level (*Apply* / *Not now*, [docs/setup.md → Suggested

@@ -610,23 +610,41 @@ sealed partial class Controller {
         UpdateFixedKeys(force: true);
     }
 
-    /// The dialog tries each choice live; Cancel (or a failed try) puts the saved keys back.
-    public void EditShortcuts() {
-        panel.Hide();
+    /// The gear and tray menus' Keyboard shortcuts…: the Keyboard shortcuts page of Settings.
+    public void EditShortcuts() { panel.Hide(); SettingsWindow.Open(this, "shortcuts"); }
+
+    /// A shortcut box in Settings has the focus: every hotkey is released, so pressing the current keys records them instead of firing.
+    public void BeginShortcutEdit() {
+        if (keys is null) return;
         editingShortcuts = true;
-        keys.Unregister();   // so pressing the current keys in the dialog records them instead of firing
-        ShortcutDialog.Edit(Settings.Up, Settings.Down, Settings.ThemeKey, ShortcutList.Rows(InputSwitchingSetUp, Mons.Any(x => x.Volume != null), usbName: null), (up, down, theme) => {
-            bool brightnessOk = keys.Register(up, down);
-            bool themeOk = keys.RegisterTheme(theme);
-            if (!brightnessOk || !themeOk) {
-                keys.Unregister();
-                return !brightnessOk && !themeOk ? "brightness and light/dark" : !brightnessOk ? "brightness" : "light/dark";
-            }
-            Settings.Up = up; Settings.Down = down; Settings.ThemeKey = theme;
-            return null;
-        });
+        keys.Unregister();
+    }
+    /// The box lost the focus (or the window closed): the saved hotkeys are registered again.
+    public void EndShortcutEdit() {
+        if (keys is null) return;
         editingShortcuts = false;
         RegisterShortcuts();
+    }
+
+    /// Tries new brightness and light/dark shortcuts and saves them at once. Returns what is wrong (a clash with another shortcut, or a
+    /// combination another app or Windows owns), null when saved; nothing changes on a failure. Leaves every hotkey released, as
+    /// BeginShortcutEdit did, so the box keeps recording.
+    public string? ApplyShortcuts(Shortcut up, Shortcut down, Shortcut theme) {
+        if (keys is null) return null;
+        var fixedKeys = new[] { Shortcut.InputKey, Shortcut.VolumeUpKey, Shortcut.VolumeDownKey, Shortcut.PictureKey, Shortcut.SleepKey };
+        string[] names = ["Brighter", "Dimmer", "Light / dark mode", $"Switch input ({Shortcut.InputKey}, fixed)",
+                          $"Volume up ({Shortcut.VolumeUpKey}, fixed)", $"Volume down ({Shortcut.VolumeDownKey}, fixed)", $"Picture off / on ({Shortcut.PictureKey}, fixed)", $"Sleep screens ({Shortcut.SleepKey}, fixed)"];
+        var clash = ShortcutRule.Clash(new[] { up, down, theme }.Concat(fixedKeys).Select(s => (s.Mods, s.Vk)).ToList());
+        if (clash is { } c) return $"{names[c.Item1]} and {names[c.Item2]} need different combinations.";
+        bool brightnessOk = keys.Register(up, down);
+        bool themeOk = keys.RegisterTheme(theme);
+        keys.Unregister();
+        if (!brightnessOk || !themeOk) {
+            var taken = !brightnessOk && !themeOk ? "brightness and light/dark" : !brightnessOk ? "brightness" : "light/dark";
+            return $"The {taken} shortcut is taken by another app or by Windows. Try another.";
+        }
+        Settings.Up = up; Settings.Down = down; Settings.ThemeKey = theme;
+        return null;
     }
 
     public void UserSet(Mon m, int v, bool byKey = false) {

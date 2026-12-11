@@ -50,7 +50,7 @@ static class Snapshots {
             ColorProfiles.FixedNames = ["sRGB Color Space Profile.icm", "WideGamutRGB.icc", "AdobeRGB1998.icc"];   // not what this PC has installed
             ColorPresets.Fixed = [1, 5, 8, 11];
             SettingsWindow.FixedNow = DateTimeOffset.FromUnixTimeSeconds(1_781_870_400);   // 2026-06-19 12:00 UTC
-            foreach (var pane in new[] { "brightness", "automatic", "homeAssistant", "appearance", "general" }) {
+            foreach (var pane in new[] { "brightness", "automatic", "homeAssistant", "appearance", "shortcuts", "general" }) {
                 var settings = new SettingsWindow(new Controller(Config.Load(tmp).cfg, [Fake("LG 27UP850", 72, hdr: true), Fake("Dell U2723QE", 48)], ""), tmp, pane);
                 Save(Frame(settings.Detach(), 860, Palette.Solid, 8), Path.Combine(dir, $"settings-{pane.ToLowerInvariant()}-{mode}.png"));
                 settings.Close();

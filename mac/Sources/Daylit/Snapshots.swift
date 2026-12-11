@@ -95,6 +95,7 @@ import DaylitCore
             ("settings-layouts-keep", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), layoutScreens: ScreenLayouts(preview: layoutScreens, layouts: savedLayouts, waiting: "Desk"), locator: Locator(), initialPane: .layouts))),
             ("settings-screens", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), layoutScreens: ScreenLayouts(preview: layoutScreens, layouts: savedLayouts), windowChoices: [(1, "LG 27UP850"), (2, "Dell U2723QE")], locator: Locator(), initialPane: .screens))),
             ("settings-virtual", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .virtual))),
+            ("settings-shortcuts", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .shortcuts))),
             ("settings-general", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .general))),
         ] + chartScenes()
     }

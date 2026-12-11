@@ -53,39 +53,39 @@ struct Tile: View {
 }
 
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case brightness, automatic, homeAssistant, appearance, screens, resolution, layouts, virtual, general
+    case brightness, automatic, homeAssistant, appearance, screens, resolution, layouts, virtual, shortcuts, general
     var id: String { rawValue }
     var title: String {
         switch self {
         case .brightness: "Brightness"; case .automatic: "Automatic"; case .homeAssistant: "Home Assistant"; case .appearance: "Appearance"
         case .screens: "Screens"; case .resolution: "Resolution"; case .layouts: "Layouts"; case .virtual: "Virtual Screens & TV Mode"
-        case .general: "General"
+        case .shortcuts: "Keyboard Shortcuts"; case .general: "General"
         }
     }
     var color: Color {
         switch self {
         case .brightness: .blue; case .automatic: .orange; case .homeAssistant: HALogo.blue; case .appearance: .indigo
         case .screens: .green; case .resolution: .teal; case .layouts: .purple; case .virtual: .pink
-        case .general: .gray
+        case .shortcuts: .mint; case .general: .gray
         }
     }
     var icon: String {
         switch self {
         case .brightness: "display"; case .automatic: "sun.max"; case .homeAssistant: "ha"; case .appearance: "circle.lefthalf.filled"
         case .screens: "rectangle.on.rectangle"; case .resolution: "rectangle.expand.vertical"; case .layouts: "rectangle.3.group"; case .virtual: "tv"
-        case .general: "gearshape"
+        case .shortcuts: "keyboard"; case .general: "gearshape"
         }
     }
-    /// The sidebar's groups, in order; General stands alone at the end.
+    /// The sidebar's groups, in order; Keyboard Shortcuts and General stand alone at the end.
     static let groups: [(title: String?, panes: [SettingsPane])] = [
         ("Brightness", [.brightness, .automatic, .homeAssistant, .appearance]),
         ("Screens", [.screens, .resolution, .layouts, .virtual]),
-        (nil, [.general]),
+        (nil, [.shortcuts, .general]),
     ]
     /// Panes whose changes apply the moment they are made (no typed fields waiting for Save).
     var appliesAtOnce: Bool {
         switch self {
-        case .screens, .resolution, .layouts, .general: true
+        case .screens, .resolution, .layouts, .shortcuts, .general: true
         default: false
         }
     }
@@ -298,6 +298,10 @@ struct SettingsView: View {
         case .resolution: ResolutionPane(c: screens ?? .shared)
         case .layouts: LayoutsPane(c: layoutScreens ?? .shared)
         case .virtual: virtualPane
+        case .shortcuts:
+            ShortcutsPane(up: HotKeys.shared.up, down: HotKeys.shared.down, theme: HotKeys.shared.theme,
+                          fixedRows: ShortcutList.rows(inputSwitching: m.inputSwitchingSetUp, volume: m.mons.contains { $0.volume != nil },
+                                                       usbName: UsbSwitchController.shared.enabled ? UsbSwitchController.shared.name : nil))
         case .general: generalPane
         }
     }
