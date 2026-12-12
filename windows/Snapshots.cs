@@ -17,8 +17,17 @@ static class Snapshots {
 
     public static int Render(string dir) {
         Directory.CreateDirectory(dir);
+        var scratch = Directory.CreateTempSubdirectory("daylit-snapshots-");
+        try {
+            RenderScenes(dir, Path.Combine(scratch.FullName, "settings.json"));
+            return 0;
+        } finally {
+            scratch.Delete(recursive: true);
+        }
+    }
+
+    static void RenderScenes(string dir, string configFile) {
         var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        string tmp = Path.Combine(Path.GetTempPath(), "daylit-snapshot-config.json");
         foreach (var dark in new[] { false, true }) {
             Theme.Force = dark;
 #pragma warning disable WPF0001   // Fluent theme API is marked experimental
@@ -26,8 +35,8 @@ static class Snapshots {
 #pragma warning restore WPF0001
             string mode = dark ? "dark" : "light";
             foreach (var (name, json, mons, sync, subtitle) in Scenes()) {
-                File.WriteAllText(tmp, json);
-                var (cfg, _) = Config.Load(tmp);
+                File.WriteAllText(configFile, json);
+                var (cfg, _) = Config.Load(configFile);
                 Settings.SyncOverride = sync;
                 var list = mons();
                 var controller = new Controller(cfg, list, subtitle);
@@ -46,14 +55,14 @@ static class Snapshots {
                 Save(Frame(root, 340, Palette.Solid, 8), Path.Combine(dir, $"{name}-{mode}.png"));
                 flyout.Close();
             }
-            File.WriteAllText(tmp, SettingsJson);
+            File.WriteAllText(configFile, SettingsJson);
             SettingsWindow.FixedTokenStored = true;
             SettingsWindow.FixedOnBattery = false;
             ColorProfiles.FixedNames = ["sRGB Color Space Profile.icm", "WideGamutRGB.icc", "AdobeRGB1998.icc"];   // not what this PC has installed
             ColorPresets.Fixed = [1, 5, 8, 11];
             SettingsWindow.FixedNow = DateTimeOffset.FromUnixTimeSeconds(1_781_870_400);   // 2026-06-19 12:00 UTC
             foreach (var pane in new[] { "brightness", "automatic", "homeAssistant", "appearance", "shortcuts", "general" }) {
-                var settings = new SettingsWindow(new Controller(Config.Load(tmp).cfg, [Fake("LG 27UP850", 72, hdr: true), Fake("Dell U2723QE", 48)], ""), tmp, pane);
+                var settings = new SettingsWindow(new Controller(Config.Load(configFile).cfg, [Fake("LG 27UP850", 72, hdr: true), Fake("Dell U2723QE", 48)], ""), configFile, pane);
                 Save(Frame(settings.Detach(), 860, Palette.Solid, 8), Path.Combine(dir, $"settings-{pane.ToLowerInvariant()}-{mode}.png"));
                 settings.Close();
             }
@@ -63,8 +72,6 @@ static class Snapshots {
             Save(Frame(osd.Detach("LG 27UP850", 72), 260, Brushes.Transparent, 0), Path.Combine(dir, $"osd-{mode}.png"));
             osd.Close();
         }
-        File.Delete(tmp);
-        return 0;
     }
 
     const string SettingsJson = """
@@ -154,7 +161,7 @@ static class Snapshots {
         var names = Directory.Exists(current)
             ? Directory.GetFiles(current, "*.png").Select(Path.GetFileName).Where(n => !n!.StartsWith("diff-")).Order().ToList() : new();
         var base_ = Directory.Exists(baseline) ? Directory.GetFiles(baseline, "*.png").Select(Path.GetFileName).ToHashSet() : new();
-        if (base_.Count == 0) { Console.Out.WriteLine($"No baselines in {baseline} yet: nothing to compare (record them, see CONTRIBUTING.md)."); return 0; }
+        if (base_.Count == 0) { Console.Out.WriteLine($"No baselines in {baseline} (record them, see CONTRIBUTING.md)."); return 1; }
         var failed = new List<string>();
         foreach (var n in names) {
             if (!base_.Contains(n)) { failed.Add($"{n}: new scene, no baseline"); continue; }
