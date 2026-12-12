@@ -361,7 +361,7 @@ enum DisplaySleep {
         guard !list.isEmpty else { return }
         // Quitting while every display sleeps: macOS refused the restore. The screens held off on purpose (not the ones still
         // awaiting recovery from a crash) are named in the file, and the next launch keeps them held off (DisplayOff.launchPlan).
-        let held = list.keys.filter { !awaitingRecovery.contains($0) }
+        let held = list.keys.filter { !awaitingRecovery.contains($0) && !userTurnedOn.contains($0) }
         // The user's own Quit forgets everything, so it never leaves a screen held off for the next launch either.
         if ScreenOff.restoringAtQuit, !Self.userQuit, asleep(), !held.isEmpty, persist(list, heldWhileAsleep: held) {
             Log.write("display off: \(held.count) screen(s) stay off: the displays are asleep, so the next launch keeps them held off")
@@ -474,6 +474,11 @@ enum DisplaySleep {
 
     /// Tries again every screen still awaiting recovery; one that is back (or gone from the list) stops waiting.
     func retryRecovery(_ why: String) {
+        retryRecoveryNow(why)
+        applyRemembered(why)   // a screen that was awaiting recovery and is remembered is turned off again right when it is back
+    }
+
+    private func retryRecoveryNow(_ why: String) {
         awaitingRecovery = awaitingRecovery.filter { list.contains($0) }
         guard ownsLock, !awaitingRecovery.isEmpty, !restoring, !asleep() else { return }   // asleep: the wake retries (no log, no calls)
         restoring = true; defer { restoring = false }
@@ -525,7 +530,7 @@ enum DisplaySleep {
 
     /// A screen macOS lists again is no longer off; with no active screen left everything comes back.
     func screensChanged(why: String) {
-        applyRemembered(why)
+        defer { applyRemembered(why) }   // after anything cleared above (a recovered or reconciled screen), look at the remembered ones
         guard !list.isEmpty else { return }
         let s = seen()
         // While the displays sleep no screen is "active": that is not evidence that one is gone or back, so nothing is cleared,

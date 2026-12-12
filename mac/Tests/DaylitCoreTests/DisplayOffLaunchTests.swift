@@ -128,8 +128,14 @@ final class DisplayOffLaunchTests: XCTestCase {
         let b = ScreenState(id: 2, uuid: "B", name: "Dell")
         let c = ScreenState(id: 3, uuid: "C", name: "Other")
         XCTAssertEqual(DisplayOffFlow.picture([a, b, c], off: ["B"]), ["A", "C"])
-        XCTAssertNil(DisplayOffFlow.check("C", in: [a, b, c], off: []), "two real pictures: C may go")
-        XCTAssertNotNil(DisplayOffFlow.check("C", in: [b, c], off: ["B"]), "B is held off, so C is the last picture")
         XCTAssertEqual(DisplayOff.rememberedStep(target: "C", builtIn: false, active: DisplayOffFlow.picture([b, c], off: ["B"]), off: ["B"]), .wait)
+    }
+
+    func testOrdinaryTurnOffCountsAHeldScreenThatIsVisiblyBack() {
+        // B was turned off and replugged within the grace period: it shows a desktop but is still on the list. Turning off A is
+        // still a turn off (B is a picture that stays), never a sleep of every screen.
+        let a = ScreenState(id: 1, uuid: "A", name: "Main", main: true)
+        let b = ScreenState(id: 2, uuid: "B", name: "Dell")
+        XCTAssertEqual(DisplayOffFlow.plan("A", in: [a, b], off: ["B"]), .turnOff)
     }
 }

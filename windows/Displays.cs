@@ -174,7 +174,7 @@ static class Native {
     /// When the display was the main one (its source at 0,0), `MainKey` is the device path of the display that took over and
     /// `ShiftX`/`ShiftY` where that display sat before: every other display moved by the opposite amount, so the arrangement
     /// keeps its shape. Records from before this existed have none of the three and read as ever (not the main display).
-    internal sealed record SavedPath(string Key, string Path, string? Source, string? Target, string? MainKey = null, int ShiftX = 0, int ShiftY = 0, string? Identity = null) {
+    internal sealed record SavedPath(string Key, string Path, string? Source, string? Target, string? MainKey = null, int ShiftX = 0, int ShiftY = 0) {
         /// The size and place on the desktop, for the log (null without a source mode).
         public (int X, int Y, uint W, uint H)? Place() => Decode(Source, ModeSize) is { } m ? SourcePlace(m) : null;
         /// Base64 of exactly `size` bytes, else null: the payload comes from a file.
@@ -197,20 +197,6 @@ static class Native {
     /// tried and SetDisplayConfig's answer (0: Windows took it). The other displays keep their paths and modes as they
     /// are, except when the main display goes: the largest other display (DisplayOff.NewMain) is then moved to 0,0, which
     /// is what makes it the main one, and every other display moves by the same amount, all in the same call.
-    /// The monitor's own identity, "manufacturer product-serial" from the EDID Windows keeps in the registry for its device path
-    /// (`\\?\DISPLAY#DELA0A5#5&..#{..}`). The device path alone is not proof: a monitor swapped on the same port can reuse it. Null when it
-    /// cannot be read or the serial is 0 (two monitors of that model could not be told apart).
-    internal static string? HardwareIdentity(string devicePath) {
-        var parts = devicePath.Split('#');
-        if (parts.Length < 3 || !parts[0].EndsWith("DISPLAY", StringComparison.OrdinalIgnoreCase) || parts[1].Contains('\\') || parts[2].Contains('\\')) return null;
-        try {
-            using var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\DISPLAY\{parts[1]}\{parts[2]}\Device Parameters");
-            if (k?.GetValue("EDID") is not byte[] e || e.Length < 16) return null;
-            uint serial = BitConverter.ToUInt32(e, 12);
-            return serial == 0 ? null : $"{e[8]:X2}{e[9]:X2}{e[10]:X2}{e[11]:X2}-{serial}";
-        } catch { return null; }
-    }
-
     internal static (bool Tried, int Result)? Detach(string key, Func<SavedPath, bool> ready, out string? why) {
         why = null;
         for (int attempt = 0; attempt < 2; attempt++) {
@@ -987,13 +973,6 @@ static class ScreenOff {
     // behind a change that is broadcasting to its windows.
     static readonly object op = new(), gate = new();
     static readonly DisplayOffList list = new();
-    /// Screens an earlier Daylit had off when something other than the user's Quit ended it (a restart, a sign-out, an update that
-    /// stops it, a crash): each is turned off again once its monitor is seen active (ApplyRemembered), never leaving no screen with a picture.
-    /// Kept in the state file until then, or until it expires after 7 days. Guarded by `gate`.
-    static readonly List<DisplayOffRemembered> remembered = [];
-    /// The user chose Quit in Daylit's own menu: everything comes back and nothing is remembered.
-    public static volatile bool UserQuit;
-    public static bool AnyRemembered { get { lock (gate) return remembered.Count > 0; } }
     static readonly string File_ = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Daylit", "display-off.json");
 
     // One rule clears an entry: its monitor (by device path) is seen active in two enumerations in a row, both taken at
@@ -1004,7 +983,7 @@ static class ScreenOff {
     //    active it is attached again, at most every 10 s. Off: held off on purpose.
     //  - Changed: the last detach or attach Daylit made; Shown: the last enumeration since then saw it active;
     //    Streak: settled enumerations in a row that saw it active.
-    sealed class Track { public bool On, Own; public DateTime Changed; public bool Shown; public int Streak; public string? LastWhy; }
+    sealed class Track { public bool On; public DateTime Changed; public bool Shown; public int Streak; public string? LastWhy; }
     static readonly Dictionary<string, Track> track = [];
     static readonly TimeSpan Settle = TimeSpan.FromSeconds(10);
     static Track TrackOf(string key) => track.TryGetValue(key, out var t) ? t : track[key] = new Track { Changed = DateTime.UtcNow };
@@ -1055,7 +1034,6 @@ static class ScreenOff {
             }
             DisplayOffEntry? entry = null; bool stored = false;
             var r = Native.Detach(key, saved => {
-                saved = saved with { Identity = Native.HardwareIdentity(key) };
                 entry = new DisplayOffEntry(key, name, System.Text.Json.JsonSerializer.Serialize(saved));
                 // In the file before the change: a crash right after it must still bring the screen back at the next start.
                 var next = new DisplayOffList(before); next.TurnedOff(entry);
@@ -1079,7 +1057,7 @@ static class ScreenOff {
                 Log.Write($"display off: Windows did not take {name} out ({result}); nothing changed");
                 return "Windows did not turn that screen off.";
             }
-            lock (gate) { list.TurnedOff(entry!); track[key] = new Track { On = false, Own = true, Changed = DateTime.UtcNow }; Persist(list); }
+            lock (gate) { list.TurnedOff(entry!); track[key] = new Track { On = false, Changed = DateTime.UtcNow }; Persist(list); }
             Log.Write(Gone(key) ? $"display off: {name} is off, its USB stays on" : $"display off: Windows took {name} out; it still shows for now and stays on the list");
             return null;
         }
@@ -1096,17 +1074,12 @@ static class ScreenOff {
 
     /// Brings one screen back (an explicit Turn on, also while a detach may still be completing). True when Windows
     /// took the attach; the entry is cleared later, once the monitor is seen active in settled enumerations.
-    public static bool TurnOn(string key) { Forget(key); lock (op) return Attach(key, "asked", force: true); }
-
-    /// The user turned this screen on: Daylit no longer remembers it was off.
-    static void Forget(string key) { lock (gate) if (remembered.RemoveAll(r => r.Key == key) > 0) Persist(list); }
+    public static bool TurnOn(string key) { lock (op) return Attach(key, "asked", force: true); }
 
     /// Every screen on the list is wanted back and attached now. Waits at most 10 s for a change under way (at exit
     /// this runs on the UI thread, which that change may be broadcasting to). Returns how many Windows did not take.
-    /// `byUser` (the turn-on shortcut) also makes Daylit forget that these screens were off; Daylit's own restores do not.
-    public static int RestoreAll(string why, bool byUser = false) {
+    public static int RestoreAll(string why) {
         List<string> keys; lock (gate) keys = list.Keys;
-        if (byUser) foreach (var k in keys) Forget(k);
         if (keys.Count == 0) return 0;
         if (!Monitor.TryEnter(op, TimeSpan.FromSeconds(10))) { Log.Write($"display off: another change is still under way; nothing brought back ({why})"); return keys.Count; }
         try { return keys.Count(k => !Attach(k, why, force: true)); } finally { Monitor.Exit(op); }
@@ -1159,58 +1132,6 @@ static class ScreenOff {
         }
     }
 
-    /// At exit, before the restore: writes down which screens are held off so the next start can turn them off again, unless the user
-    /// chose Quit (then it forgets). The restore that follows still brings every screen back, as it always did. Safe to call twice.
-    public static void RememberAtExit() {
-        lock (gate) {
-            // Only a screen this run turned off itself (so it was seen active and held off here): an earlier memory that was never seen
-            // again keeps its own time and expires on it. Not the ones already wanted back (a crashed run's, a turn-on).
-            var held = list.Entries.Where(e => TrackOf(e.Key) is { On: false, Own: true }).ToList();
-            var next = DisplayOff.RememberAtQuit(UserQuit, held, remembered, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-            if (next.SequenceEqual(remembered)) return;
-            remembered.Clear(); remembered.AddRange(next);
-            Persist(list);
-            Log.Write(UserQuit ? "display off: Quit chosen in Daylit; screens come back and nothing is remembered"
-                               : $"display off: Daylit was ended, not quit; remembering {string.Join(", ", next.Select(r => r.Name))} to turn off again at the next start");
-        }
-    }
-
-    /// Turns off again the remembered screens whose monitor is now seen active, when another screen keeps a picture
-    /// (DisplayOff.RememberedStep). One still on the list (not settled as back yet), not seen yet, or the last screen showing waits for
-    /// the next enumeration. Slow like TurnOff: call it off the UI thread.
-    public static void ApplyRemembered(IReadOnlyList<Display> found) {
-        List<DisplayOffRemembered> pending; List<string> off;
-        lock (gate) {
-            var live = DisplayOff.StillRemembered(remembered, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-            if (live.Count != remembered.Count) {
-                Log.Write($"display off: {remembered.Count - live.Count} remembered screen(s) forgotten (older than 7 days)");
-                remembered.Clear(); remembered.AddRange(live); Persist(list);
-            }
-            pending = live.Where(r => !list.Contains(r.Key)).ToList();
-            off = list.Entries.Where(e => !TrackOf(e.Key).Shown).Select(e => e.Key).ToList();
-        }
-        // One screen at a time, enumerating again before each, so a screen just turned off cannot count as the picture that stays.
-        foreach (var r in pending) {
-            List<string> held; lock (gate) held = list.Keys;
-            var shown = Native.ActiveDisplays();
-            var active = Active(shown).Where(k => !held.Contains(k)).ToList();
-            var step = DisplayOff.RememberedStep(r.Key, shown.FirstOrDefault(x => x.Key == r.Key)?.Internal ?? false, active, off);
-            if (step == RememberStep.Wait) continue;
-            if (step == RememberStep.TurnOff) {
-                // The record must be for this very monitor: its saved path names this key and its saved hardware identity is the one
-                // readable now. A device path alone is not enough (a monitor swapped on the same port can reuse it).
-                var saved = Parse(r.Restore);
-                var id = saved == null || saved.Key != r.Key ? DisplayOff.RememberIdentity.Other : DisplayOff.RememberedIdentity(saved.Identity, Native.HardwareIdentity(r.Key));
-                if (id == DisplayOff.RememberIdentity.Unreadable) continue;
-                if (id == DisplayOff.RememberIdentity.Other) step = RememberStep.Drop;
-            }
-            lock (gate) { remembered.RemoveAll(x => x.Key == r.Key); Persist(list); }
-            if (step == RememberStep.Drop) { Log.Write($"display off: {r.Name} was remembered as off but is already off, is not the same monitor, or cannot be turned off; forgotten"); continue; }
-            Log.Write($"display off: {r.Name} was off when Daylit was last ended; turning it off again");
-            if (TurnOff(r.Key, r.Name) is { } why) Log.Write($"display off: {r.Name} was not turned off again: {why}");
-        }
-    }
-
     /// At start: the screens a Daylit that did not exit cleanly (or that quit before they had settled) left on the list
     /// are wanted back. One already active is attached as a no-op and clears once seen; one whose monitor is not here yet
     /// is tried again after every enumeration until it shows.
@@ -1219,29 +1140,21 @@ static class ScreenOff {
         try { if (!File.Exists(File_)) return; text = File.ReadAllText(File_); } catch (Exception e) { Log.Write("display off: " + e.Message); return; }
         var entries = DisplayOff.Decode(text);
         if (entries == null) { Log.Write("display off: the state file cannot be read; removed"); Delete(); return; }
-        var memory = DisplayOff.StillRemembered(DisplayOff.DecodeRemembered(text), DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-        if (entries.Count == 0 && memory.Count == 0) { Delete(); return; }
-        lock (gate) { remembered.Clear(); remembered.AddRange(memory); }
-        // A screen the last run held off when something other than the user's Quit ended it is not attached again: it stays on the list
-        // (held, "Turn on" in the menu) until Windows shows it by itself (a restart or sign-in), which clears it and lets ApplyRemembered
-        // turn it off again. Every other entry is brought back as before.
-        var kept = entries.Where(e => memory.Any(r => r.Key == e.Key)).ToList();
-        lock (gate) foreach (var e in entries) { list.TurnedOff(e); track[e.Key] = new Track { On = !kept.Contains(e), Changed = kept.Contains(e) ? DateTime.UtcNow : DateTime.MinValue }; }
-        int left; lock (op) left = entries.Where(e => !kept.Contains(e)).Count(e => !Attach(e.Key, "left on the list by the last run", force: true));
-        if (entries.Count > 0) Log.Write($"display off: {entries.Count} screen(s) on the list from the last run; {kept.Count} kept off (remembered); {left} not back yet"
+        if (entries.Count == 0) { Delete(); return; }
+        lock (gate) foreach (var e in entries) { list.TurnedOff(e); track[e.Key] = new Track { On = true, Changed = DateTime.MinValue }; }
+        int left = RestoreAll("left on the list by the last run");
+        Log.Write($"display off: {entries.Count} screen(s) on the list from the last run; {left} not back yet"
                   + (left > 0 ? ", tried again after every display change until each shows" : ""));
-        if (memory.Count > 0) Log.Write($"display off: an earlier Daylit was ended while {string.Join(", ", memory.Select(r => r.Name))} was off; it is turned off again once seen");
     }
 
     /// Written whole to a new file and moved over the old one, so a crash never leaves half a file; none when empty.
     /// False when it could not be written (or removed).
     static bool Persist(DisplayOffList l) {
         try {
-            List<DisplayOffRemembered> memory; lock (gate) memory = remembered.ToList();
-            if (l.IsEmpty && memory.Count == 0) { if (File.Exists(File_)) File.Delete(File_); return true; }
+            if (l.IsEmpty) { if (File.Exists(File_)) File.Delete(File_); return true; }
             Directory.CreateDirectory(Path.GetDirectoryName(File_)!);
             var tmp = File_ + ".tmp";
-            File.WriteAllText(tmp, DisplayOff.Encode(l, memory));
+            File.WriteAllText(tmp, DisplayOff.Encode(l));
             File.Move(tmp, File_, true);
             return true;
         } catch (Exception e) { Log.Write("display off: could not save the state file: " + e.Message); return false; }

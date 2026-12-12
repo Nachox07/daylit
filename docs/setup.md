@@ -541,14 +541,13 @@ off the screen holding the focused window); and on macOS `Daylit --display list 
   offers *Turn On* for it until the monitor shows up or you turn it on).
   When no other screen is left active (the others were unplugged) everything comes back at once. A screen the system lists
   again by itself (cable replugged, woken) is dropped from the list after 10 seconds.
-- **It stays off across restarts, unless you quit.** Daylit still turns every screen back on when it quits, for safety. But when
+- **It stays off across restarts, unless you quit (macOS only).** Daylit still turns every screen back on when it quits, for safety. But when
   something other than *Quit Daylit* in its own menu ends it (an update or reinstall that stops it, a logout, a restart or
-  shutdown, a crash handled on the way out), it also writes the screens it had off as "remembered" in `display-off.json`. At the
-  next launch Daylit turns a remembered screen off again once it is seen active and is the same monitor (same hardware identity on
-  macOS, same device path on Windows; a screen with no identity is never remembered), unless that would leave no screen with a
-  picture. The monitor may light up for a moment first (about half a minute on Windows, where Daylit waits until Windows shows
-  it as back). The memory is forgotten when you choose *Quit Daylit*, when you turn that screen on (menu, `⌃⌥⌘O` /
-  `Ctrl+Alt+O`, `--display on`), and **7 days** after Daylit last held the screen off, so an old memory cannot surprise you.
+  shutdown), it also writes the screens it had off as "remembered" in `display-off.json`. At the
+  next launch Daylit turns a remembered screen off again once it is seen active and has the same hardware identity (vendor, model
+  and serial; a screen with no identity is never remembered), unless that would leave no screen with a picture. The monitor may
+  light up for a moment first. Windows does not do this yet: it cannot identify a monitor reliably enough to turn it off unattended,
+  so there a screen always comes back at the next start. The memory is forgotten when you choose *Quit Daylit*, when you turn that screen on (menu, `⌃⌥⌘O`, `--display on`), and **7 days** after Daylit last held the screen off, so an old memory cannot surprise you.
   The log says `remembering …` at quit and `turning it off again` at launch.
 - A screen is dropped from the list only once macOS shows that very monitor active again (not just because the call returned
   success, and never because another monitor now uses its old display number). All saved screens are loaded before the first

@@ -28,9 +28,9 @@ static class Program {
         app.ThemeMode = ThemeMode.System;   // Windows 11 Fluent controls, following the system light/dark setting
 #pragma warning restore WPF0001
         app.DispatcherUnhandledException += (_, e) => { Log.Write("error: " + e.Exception); e.Handled = true; };
-        AppDomain.CurrentDomain.UnhandledException += (_, e) => { Log.Write("fatal: " + e.ExceptionObject); Gamma.RestoreAll(); ScreenOff.RememberAtExit(); ScreenOff.RestoreAll("crash"); };
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => { Gamma.RestoreAll(); ScreenOff.RememberAtExit(); ScreenOff.RestoreAll("exit"); };   // Windows keeps a gamma ramp after its process ends, and a screen out of the desktop
-        app.SessionEnding += (_, _) => { ScreenOff.RememberAtExit(); ScreenOff.RestoreAll("signing out"); };
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => { Log.Write("fatal: " + e.ExceptionObject); Gamma.RestoreAll(); ScreenOff.RestoreAll("crash"); };
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => { Gamma.RestoreAll(); ScreenOff.RestoreAll("exit"); };   // Windows keeps a gamma ramp after its process ends, and a screen out of the desktop
+        app.SessionEnding += (_, _) => ScreenOff.RestoreAll("signing out");
         Gamma.RecoverAfterCrash();
         ScreenOff.RecoverAfterCrash();   // screens a Daylit that did not exit cleanly left off
         TaskScheduler.UnobservedTaskException += (_, e) => { Log.Write("task: " + e.Exception); e.SetObserved(); };
@@ -235,7 +235,6 @@ sealed partial class Controller {
         SystemEvents.UserPreferenceChanged -= OnPrefs;
         keys.Dispose();
         Gamma.RestoreAll();
-        ScreenOff.UserQuit = true; ScreenOff.RememberAtExit();   // the user's own Quit: nothing is remembered
         ScreenOff.RestoreAll("quit");   // on the UI thread: the display change it broadcasts reaches our own windows directly
         tray.Visible = false; tray.Dispose();
         app.Shutdown();
@@ -516,7 +515,7 @@ sealed partial class Controller {
 
     /// Ctrl+Alt+O: brings back every screen Daylit turned off; with none off, turns off the one with the active window.
     void PictureHotkey() {
-        if (ScreenOff.AnyOff) { RunPicture("turn on", () => ScreenOff.RestoreAll("shortcut", byUser: true)); return; }
+        if (ScreenOff.AnyOff) { RunPicture("turn on", () => ScreenOff.RestoreAll("shortcut")); return; }
         var gdi = Win.ForegroundScreen();
         var here = lastFound.Where(x => x.Gdi == gdi).ToList();
         if (here.Count != 1) { Log.Write("display off: the active window's screen is not a single display; nothing turned off"); return; }
@@ -559,16 +558,13 @@ sealed partial class Controller {
     /// completed after a Turn on). The monitor list shrinking because a screen was turned off is not an unplug for
     /// ScreenOff: only this decides what is still off.
     async Task AfterDisplays(List<Display> found, DateTime seenAt) {
-        if (pictureBusy || (ScreenOff.IsEmpty && !ScreenOff.AnyRemembered)) { WatchScreensOff(); return; }
-        if (!ScreenOff.IsEmpty) ScreenOff.Observe(found.Select(d => d.Key).ToList(), seenAt);
+        if (ScreenOff.IsEmpty || pictureBusy) { WatchScreensOff(); return; }
+        ScreenOff.Observe(found.Select(d => d.Key).ToList(), seenAt);
         bool all = DisplayOff.MustRestoreNow(ScreenOff.Active(found).Count, ScreenOff.Off.Count);
         if (all || ScreenOff.AnyWanted) {
             if (all) Log.Write("display off: no screen shows a desktop; bringing back every screen Daylit turned off");
             pictureBusy = true;
             try { await Task.Run(() => { if (all) ScreenOff.RestoreAll("no other screen"); else ScreenOff.RetryWanted(); }); } finally { pictureBusy = false; }
-        } else if (ScreenOff.AnyRemembered) {
-            pictureBusy = true;
-            try { await Task.Run(() => ScreenOff.ApplyRemembered(found)); } finally { pictureBusy = false; }
         }
         UpdateFixedKeys();
         WatchScreensOff();
