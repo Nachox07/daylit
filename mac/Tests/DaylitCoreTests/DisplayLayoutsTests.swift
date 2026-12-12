@@ -133,14 +133,25 @@ final class DisplayLayoutsTests: XCTestCase {
 
     func testAQuarterTurnChangesTheLayoutOfAnIndependentScreen() {
         var rotated = two
-        rotated.displays[1].rotated = true
+        rotated.displays[1].rotation = 90
         XCTAssertFalse(DisplayLayouts.isSame(two, as: rotated))
+    }
+
+    func testOppositeQuarterTurnsAreDifferentEvenWithTheSameBounds() {
+        var saved = two
+        saved.displays[1].rotation = 90
+        var current = saved
+        current.displays[1].rotation = 270
+        XCTAssertEqual(saved.displays[1].size().w, current.displays[1].size().w)
+        XCTAssertFalse(DisplayLayouts.isSame(saved, as: current))
+        let present = [LiveDisplay(uuid: "A", modes: [fhd]), LiveDisplay(uuid: "B", modes: [fhd], rotation: 270)]
+        XCTAssertEqual(problem(DisplayLayouts.plan(saved, present: present, current: current)), .rotationChanged("Screen B"))
     }
 
     func testAMirroredScreenHasNoIndependentRotationInTheLayout() {
         let mirrored = DisplayLayout(name: "desk", displays: [d("A", main: true), d("B", mirrorOf: "A")])
         var rotated = mirrored
-        rotated.displays[1].rotated = true
+        rotated.displays[1].rotation = 90
         XCTAssertTrue(DisplayLayouts.isSame(mirrored, as: rotated))
     }
 
@@ -336,8 +347,8 @@ final class DisplayLayoutsTests: XCTestCase {
 
     func testARotatedScreenIsMeasuredTurnedForOverlapAndTouching() {
         // Turned, B is 1080 wide and 1920 tall: at x 1920 it touches A, and a screen at y 1500 under it overlaps.
-        var b = d("B", x: 1920); b.rotated = true
-        let present = [LiveDisplay(uuid: "A", modes: [fhd]), LiveDisplay(uuid: "B", modes: [fhd], rotated: true)]
+        var b = d("B", x: 1920); b.rotation = 90
+        let present = [LiveDisplay(uuid: "A", modes: [fhd]), LiveDisplay(uuid: "B", modes: [fhd], rotation: 90)]
         XCTAssertNil(problem(DisplayLayouts.plan(DisplayLayout(name: "x", displays: [d("A", main: true), b]), present: present, current: nil)))
         let c = d("C", x: 1920, y: 1500)
         let l2 = DisplayLayout(name: "x", displays: [d("A", main: true), b, c])
@@ -345,14 +356,23 @@ final class DisplayLayoutsTests: XCTestCase {
     }
 
     func testAScreenRotatedDifferentlyThanSavedRefusesTheLayout() {
-        let present = [LiveDisplay(uuid: "A", modes: [fhd]), LiveDisplay(uuid: "B", modes: [fhd], rotated: true)]
+        let present = [LiveDisplay(uuid: "A", modes: [fhd]), LiveDisplay(uuid: "B", modes: [fhd], rotation: 90)]
         XCTAssertEqual(problem(DisplayLayouts.plan(two, present: present, current: nil)), .rotationChanged("Screen B"))
     }
 
-    func testRotationIsReadFromTheBoundsAgainstTheMode() {
-        XCTAssertTrue(LayoutDisplay.isRotated(boundsWidth: 1080, boundsHeight: 1920, mode: fhd))
-        XCTAssertFalse(LayoutDisplay.isRotated(boundsWidth: 1920, boundsHeight: 1080, mode: fhd))
-        XCTAssertFalse(LayoutDisplay.isRotated(boundsWidth: 1080, boundsHeight: 1080, mode: mode(9, 1080, 1080)))
+    func testLegacyLayoutStillReadsItsSwappedAxes() throws {
+        let data = try XCTUnwrap(DisplayLayouts.encode([two]))
+        var file = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var layouts = try XCTUnwrap(file["layouts"] as? [[String: Any]])
+        var screens = try XCTUnwrap(layouts[0]["displays"] as? [[String: Any]])
+        screens[1]["rotation"] = nil
+        screens[1]["rotated"] = true
+        layouts[0]["displays"] = screens
+        file["layouts"] = layouts
+        let saved = try XCTUnwrap(DisplayLayouts.decode(try JSONSerialization.data(withJSONObject: file))?.first)
+        XCTAssertEqual(saved.displays[1].size().w, 1080)
+        let present = [LiveDisplay(uuid: "A", modes: [fhd]), LiveDisplay(uuid: "B", modes: [fhd], rotation: 270)]
+        XCTAssertNil(problem(DisplayLayouts.plan(saved, present: present, current: nil)))
     }
 
     func testRollbackAfterAScreenWasUnpluggedPutsBackWhatIsStillThere() {

@@ -29,7 +29,8 @@ Hook it into Sunshine as a prep command and it just happens: [setup](docs/setup.
 **Extra screens and a screen in a window (macOS).** *Screens…* in the gear menu opens Settings → Screens, and Settings → Virtual Screens & TV Mode makes virtual screens of any
 size (width, height, sharp HiDPI text, refresh rate) for screen sharing, recordings or a Mac with no monitor, and
 shows any screen live in a resizable window that stays on top (picture in picture). Virtual screens disappear
-when Daylit quits. Nothing runs while there is no virtual screen and no window open
+when Daylit quits (on a headless Mac that started with only the macOS placeholder display, a virtual
+screen can stay until you log out or restart). Nothing runs while there is no virtual screen and no window open
 ([details](docs/setup.md#extra-screens-and-picture-in-picture-macos)).
 
 ## Three ways to use it
