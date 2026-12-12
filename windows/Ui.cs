@@ -80,7 +80,7 @@ sealed class Flyout : Window {
         // Daily controls only: the monitors and Automatic. Everything set once lives in the gear menu.
         outer = new Grid { Margin = new Thickness(16, 14, 16, 16) };
         outer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        outer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = 120 });
+        outer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         outer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         var header = new Grid { Margin = new Thickness(0, 0, 0, 12) };
