@@ -97,8 +97,7 @@ import DaylitCore
     }
 
     /// Every online display (mirrored ones too), read fresh. Nil when one cannot be keyed (no UUID or no mode):
-    /// then nothing is saved or applied, because the layout could not be undone exactly. Sizes come from
-    /// CGDisplayBounds, so a rotated screen is recorded as rotated.
+    /// then nothing is saved or applied, because the layout could not be undone exactly.
     private func read(name: String = "", allowEmpty: Bool = false) -> Snapshot? {
         for s in NSScreen.screens {
             if let n = s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID, let u = Self.uuid(n) { names[u] = s.localizedName }
@@ -114,11 +113,10 @@ import DaylitCore
             let target = mirrored == kCGNullDirectDisplay ? nil : byID[mirrored]
             if mirrored != kCGNullDirectDisplay && target == nil { return nil }
             let b = CGDisplayBounds(id)
-            let rotated = target == nil && LayoutDisplay.isRotated(boundsWidth: Int(b.width), boundsHeight: Int(b.height), mode: cur)
             let rotation = CGDisplayRotation(id)
             out.append(LayoutDisplay(uuid: u, name: names[u] ?? "Screen", x: target == nil ? Int(b.origin.x) : 0, y: target == nil ? Int(b.origin.y) : 0,
-                                     main: target == nil && CGDisplayIsMain(id) != 0, mirrorOf: target, mode: cur, rotated: rotated, rotation: rotation))
-            live.append(LiveDisplay(uuid: u, modes: ScreenModes.modes(id).map(\.info), rotated: rotated, rotation: rotation))
+                                     main: target == nil && CGDisplayIsMain(id) != 0, mirrorOf: target, mode: cur, rotation: rotation))
+            live.append(LiveDisplay(uuid: u, modes: ScreenModes.modes(id).map(\.info), rotation: rotation))
             ids[u] = id
         }
         guard allowEmpty || !out.isEmpty else { return nil }
