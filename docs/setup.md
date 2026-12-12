@@ -859,7 +859,7 @@ Daylit does not have; building from source is the way to trust only what you hav
 </p>
 
 Settings → *Resolution* has, for each external monitor: a slider over the sizes macOS offers for it
-(*Looks like 2560 × 1440*), a *Sharp text* switch (double-density modes, where macOS lists any), and
+(*Looks like 2560 × 1440*), a *Sharp text* switch for double-density modes, and
 the refresh rates that size offers. The slider applies when you let go.
 
 - Every change starts as a trial: it is applied for Daylit only, so macOS puts the old mode back by itself
@@ -869,9 +869,8 @@ the refresh rates that size offers. The slider applies when you let go.
   *Undo Last Change* steps back through the kept ones (10 per monitor, until Daylit quits). Only one monitor
   can wait for *Keep* at a time, because keeping one saves the whole layout. If a monitor drops out during
   the countdown, the trial goes on; a revert that macOS refuses stays queued and is retried every second and at each screen change until it works, you choose something else on that monitor, or Daylit quits. If the monitor is gone the queued revert is dropped (the change was for Daylit only, so macOS restores it itself). A change is refused when the monitor's current mode is not one macOS lists, because it could not be undone. *Go Back*, not *Keep*, answers Return. Other monitors cannot change meanwhile. Going back and *Undo* only use the exact saved mode, never a near one.
-- Only modes macOS lists are offered. A monitor with no double-density mode shows the switch off: making
-  one needs a virtual screen, which Daylit does not create for a real monitor. Rotation is not offered
-  (macOS has no public API for it). The built-in screen is not listed.
+- The *Sharp text* switch shows the current density. It is disabled when macOS offers no usable mode
+  at the other density. Set rotation in System Settings → Displays. The pane lists external monitors.
 - Nothing is written to `config.json`; macOS remembers the mode itself.
 
 ## Display layouts and turning a display off (macOS)
@@ -889,7 +888,7 @@ stays right when cables move. It is kept on this Mac in `~/Library/Application S
 
 - A layout applies only when it can be applied in full: every screen in it is connected, every connected
   screen is in it, each screen still lists the exact saved mode, the mirrors make sense, one unmirrored
-  screen is main, no two screens overlap (rotated screens are measured as they sit) and every screen touches another. Otherwise the pane says why and **nothing changes**. The
+  screen is main, every independent screen has its saved orientation, no two screens overlap (rotated screens are measured as they sit) and every screen touches another. Otherwise the pane says why and **nothing changes**. The
   change itself is one CoreGraphics configuration; a refusal at any step cancels all of it.
 - Applying works like a resolution change: it is applied for Daylit only, the pane shows *Keep* and
   *Go Back*, and with no answer in 15 seconds the screens go back to how they were. *Keep* closes the trial before saving, so it cannot revert mid-save; after applying, Daylit reads the screens back, and if macOS moved any, *Keep* saves what it did. If the screens change again during the countdown (a move in System Settings, a plug), *Keep* is refused and everything goes back. A screen whose original resolution is not listed is never unmirrored or put back at the wrong one: it stays turned off, or the rollback stays pending, and Daylit tries again. If a monitor is plugged or unplugged during the trial, the screens still connected are put back and the pane says the rest stays until Daylit quits. macOS also undoes it
@@ -917,13 +916,18 @@ Two prep commands in the streaming host turn it on before a stream and off after
 ```
 
 - `on` starts Daylit if it is not running, then adds a virtual screen named "Daylit TV" (1920x1080,
-  HiDPI, 60 Hz unless the `tv` block below says otherwise), makes it the main screen and mirrors every
-  other screen onto it, so every window shows on the TV. The monitors go to brightness 0 first (or the
-  `dim` level), and automatic brightness pauses (the panel
-  says *TV mode*). It answers within 10 seconds; on any failure it undoes everything and exits 1, so
-  the host does not start a broken stream.
-- `off` puts the screens back as they were and each monitor at its level from before; automatic
-  brightness then carries on as usual.
+  HiDPI, 60 Hz unless the `tv` block below says otherwise), makes it the main screen and mirrors the
+  physical screens onto it. Extra virtual screens stay unmirrored. The monitors go to brightness 0 first (or the
+  `dim` level), and automatic brightness pauses (the panel says *TV mode*). Daylit stops startup
+  before mirroring if it cannot confirm a monitor's original brightness or dim it. The command answers
+  within 10 seconds. On timeout it asks Daylit to undo the session started by that request.
+- `off` restores the layout and each screen's resolution, HiDPI setting and refresh rate. If a mode is
+  temporarily unavailable, Daylit keeps the layout and retries on screen changes. The command reports when
+  recovery is still pending. Daylit keeps each saved hardware brightness level until the monitor accepts the
+  restore write, including after a reconnect, wake or restart. Automatic brightness resumes for each monitor
+  once its level is restored.
+- Finish any resolution or layout trial, including its rollback, before turning on TV mode. Resolution
+  and layout trials wait until TV mode has finished restoring the screens.
 - TV mode also ends by itself when the program that ran `on` exits (the streaming host, found by
   skipping the shells above the command), when the virtual screen goes away, or from the gear menu
   (*Turn Off TV Mode*). The same menu item says *Turn On TV Mode* while it is off: that starts TV mode
@@ -940,8 +944,7 @@ Two prep commands in the streaming host turn it on before a stream and off after
   macOS without it, `on` fails with "this macOS has no virtual screen support" and changes nothing.
 - Sunshine needs version 2026.1202 or later: older versions lose the pointer on a virtual screen
   whose display id changes on each connect.
-- Nothing runs while TV mode is off. Any program running as you can turn it on or off, the same way
-  it could run the command.
+- Any program running as you can turn TV mode on or off, the same way it could run the command.
 
 ### Changing the screen, the dimming and the grace time
 
@@ -989,11 +992,11 @@ The command line asks the running app (starting it for `add`), like `--tv`:
 ~/Applications/Daylit.app/Contents/MacOS/Daylit --screen remove 1
 ```
 
-With no monitor plugged in (every online display is a virtual one), `add` refuses with "No monitor is plugged in. macOS may keep
+With no physical display online, `add` refuses with "No monitor is plugged in. macOS may keep
 this screen until you restart, even after you remove it or quit Daylit." and exit 1 unless you pass `--force`; Settings → Virtual Screens & TV Mode
 asks the same with *Add Anyway* / *Cancel*. With a monitor attached nothing changes. Daylit tells a real monitor from a virtual one
-by the vendor it reports (none or "unknown" means virtual, and so does a Daylit screen), so a monitor without EDID data can trigger the
-warning too; `--force` or *Add Anyway* gets past it.
+by the vendor and model it reports. The macOS placeholder and Daylit's virtual screens do not count as monitors.
+A monitor without EDID data can trigger the warning too. `--force` or *Add Anyway* gets past it.
 
 `add` prints the new screen's line and exits 1 with the reason if macOS refuses (size out of range, no virtual
 screen support, the screen did not come up). Starting Daylit has its own wait; after that it waits up to 15 seconds for the

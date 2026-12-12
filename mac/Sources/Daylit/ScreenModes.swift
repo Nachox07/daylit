@@ -29,6 +29,7 @@ import DaylitCore
     private var timer: Timer?
     private var observer: NSObjectProtocol?
     private var rollingBack = false
+    private var changing = false
     /// Snapshots and tests: made-up displays, and nothing is ever applied.
     private let preview: Bool
 
@@ -41,9 +42,9 @@ import DaylitCore
     }
 
     func session(_ uuid: String) -> ModeSession { trials.session(uuid) }
-    /// Nothing can be changed while a display waits for its answer or for its rollback.
-    /// Also not while a layout waits for its answer or a screen is turned off. (Made-up displays never read the layouts file.)
-    func canChange(_ uuid: String) -> Bool { trials.canChange(uuid) && (preview || !ScreenLayouts.shared.holdsScreens) }
+    var busy: Bool { changing || rollingBack || trials.needsTimer }
+    private var screensAvailable: Bool { preview || (!TVMode.shared.busy && !ScreenLayouts.shared.holdsScreens) }
+    func canChange(_ uuid: String) -> Bool { !changing && !rollingBack && trials.canChange(uuid) && screensAvailable }
 
     /// The displays that exist right now, by UUID, read fresh: never from `entries`, which can be stale.
     private func live() -> [String: CGDirectDisplayID] {
@@ -75,6 +76,7 @@ import DaylitCore
             return
         }
         message = nil
+        changing = true; defer { changing = false }
         if !preview {
             guard let id = live()[uuid], Self.apply(id, want, permanently: false) else {
                 message = "macOS would not switch \(e.name) to \(Self.describe(want))."
@@ -93,7 +95,9 @@ import DaylitCore
     func keep(_ uuid: String) {
         now = ProcessInfo.processInfo.systemUptime
         guard let e = entries.first(where: { $0.id == uuid }) else { return }
-        guard trials.canKeep(uuid, now: now), preview || !ScreenLayouts.shared.holdsScreens else { tick(); return }
+        guard !changing, screensAvailable else { return }
+        guard trials.canKeep(uuid, now: now) else { tick(); return }
+        changing = true; defer { changing = false }
         if !preview {
             guard let id = live()[uuid], Self.apply(id, e.current, permanently: true) else {
                 message = "macOS would not save it; going back."
@@ -106,6 +110,7 @@ import DaylitCore
     }
 
     func revert(_ uuid: String) {
+        guard preview || !TVMode.shared.busy else { return }
         trials.revert(uuid)
         rollBack()
         updateTimer()
@@ -115,6 +120,7 @@ import DaylitCore
     /// mode: if macOS does not list it now, nothing changes and the history entry stays.
     func undo(_ uuid: String) {
         guard canChange(uuid), let e = entries.first(where: { $0.id == uuid }), let back = trials.undoTarget(uuid) else { return }
+        changing = true; defer { changing = false }
         if !preview {
             guard let id = live()[uuid], Self.apply(id, back, permanently: true) else {
                 message = "\(e.name) could not go back to \(Self.describe(back)) right now. Use System Settings → Displays."
@@ -135,7 +141,7 @@ import DaylitCore
     private func rollBack() {
         // Applying a mode can run the run loop, so the screen-change observer may call this again before the
         // first pass has marked its rollback done: one pass at a time, or the revert runs and logs twice.
-        guard !rollingBack else { return }
+        guard !rollingBack, preview || !TVMode.shared.busy else { return }
         rollingBack = true; defer { rollingBack = false }
         let present = preview ? Set(entries.map(\.id)) : Set(live().keys)
         for u in trials.dropAbsent(present: present) { Log.write("screen: \(u) is gone; its pending rollback is dropped (the change was for Daylit only)") }
@@ -246,7 +252,7 @@ private struct ScreenSection: View {
 
     var session: ModeSession { c.session(e.id) }
     var locked: Bool { !c.canChange(e.id) }
-    var hasSharp: Bool { DisplayModes.hasHiDPI(e.modes) }
+    var canSwitchDensity: Bool { DisplayModes.canSwitchDensity(e.modes, fromHiDPI: sharp) }
     var sharp: Bool { e.current.hiDPI }
     var stops: [DisplaySize] { DisplayModes.stops(e.modes, hiDPI: sharp) }
     var here: Int { DisplayModes.nearestStop(stops, to: e.current.size) ?? 0 }
@@ -298,12 +304,12 @@ private struct ScreenSection: View {
             }
             Toggle(isOn: Binding(get: { sharp }, set: { on in
                 dropSlider()
-                // Same look, doubled pixels: the nearest size the other density offers.
+                // Pick the closest size at the other density.
                 let other = DisplayModes.stops(e.modes, hiDPI: on)
                 guard let i = DisplayModes.nearestStop(other, to: e.current.size) else { return }
                 c.choose(e.id, size: other[i], hiDPI: on, refresh: e.current.refresh)
             })) { Row("Sharp text", "textformat.size") }
-            .disabled(!hasSharp || locked)
+            .disabled(!canSwitchDensity || locked)
             if rates.count > 1, e.current.knownRefresh {
                 Picker(selection: Binding(get: { rates.first { abs($0 - e.current.refresh) < 0.01 } ?? e.current.refresh }, set: { hz in
                     dropSlider()
@@ -327,8 +333,10 @@ private struct ScreenSection: View {
     var footer: String {
         let rate = e.current.knownRefresh ? ", \(DisplayModes.rateText(e.current.refresh))" : ""
         let now = "Now \(e.current.width) × \(e.current.height) points, \(e.current.pixelWidth) × \(e.current.pixelHeight) pixels\(rate)."
-        let note = hasSharp ? "" : " This monitor offers no sharp (double density) modes in macOS."
+        let densityNote = sharp
+            ? " This monitor offers only sharp (double density) modes in macOS."
+            : " This monitor offers no sharp (double density) modes in macOS."
         let other = locked && !session.isTrying ? " Another screen is waiting for Keep or to go back." : ""
-        return now + note + other + " A change goes back by itself in \(Int(ModeSession.window)) seconds unless you keep it."
+        return now + (canSwitchDensity ? "" : densityNote) + other + " A change goes back by itself in \(Int(ModeSession.window)) seconds unless you keep it."
     }
 }
