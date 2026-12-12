@@ -414,6 +414,28 @@ final class ParityTests: XCTestCase {
             case .none: return "none"
             case .many: return "many"
             }
+        case "rememberedStep":
+            switch DisplayOff.rememberedStep(target: str(i["target"]), builtIn: bool(i["builtIn"]), active: strings(i["active"]), off: strings(i["off"])) {
+            case .wait: return "wait"
+            case .turnOff: return "turnOff"
+            case .drop: return "drop"
+            }
+        case "rememberedIdentity":
+            switch DisplayOff.rememberedIdentity(saved: i["saved"] as? String, now: i["now"] as? String) {
+            case .same: return "same"
+            case .unreadable: return "unreadable"
+            case .other: return "other"
+            }
+        case "stillRemembered":
+            let r = (i["remembered"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }.map { DisplayOff.Remembered(key: str($0["key"]), name: "n", restore: "r", at: num($0["at"])) }
+            return DisplayOff.stillRemembered(r, now: num(i["now"]), skip: Set(strings(i["skip"]))).map(\.key)
+        case "rememberAtQuit":
+            let held = strings(i["held"]).map { DisplayOff.Entry(key: $0, name: "n", restore: "r") }
+            let pending = (i["pending"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }.map { DisplayOff.Remembered(key: str($0["key"]), name: "n", restore: "r", at: num($0["at"])) }
+            return DisplayOff.rememberAtQuit(userQuit: bool(i["userQuit"]), held: held, pending: pending, now: num(i["now"])).map { ["key": $0.key, "at": $0.at] as [String: Any] }
+        case "decodeRemembered":
+            guard let r = DisplayOff.decodeRecord(Data(str(i["text"]).utf8)) else { return NSNull() }
+            return r.remembered.map(\.key)
         case "decode":
             return DisplayOff.decode(Data(str(i["text"]).utf8)).map { $0.map(out) as Any } ?? NSNull()
         case "roundTrip":
