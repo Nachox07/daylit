@@ -191,14 +191,80 @@ public class ColorUndoTests {
     }
 
     [Fact] public void AFailedPerUserResetIsStillOwedOnTheNextTry() {
+        // Per-user was off before, so Daylit's profile stays the default until the switch is turned off: the retry still sees it.
         var u = new ColorUndoRecord { PerUserTurnedOn = true, Last = "mine.icm" }; var os = Os(); os.PerUserStuck = true;
         Assert.Equal(RestoreKind.Failed, ColorRestorer.RunKind(u, os).Kind);
-        os.Default = "system.icm";   // removing Daylit's profile exposed another one: not a choice by the user, Daylit's own profile was already taken off
         Assert.True(u.PerUserTurnedOn);
         os.PerUserStuck = false;
         Assert.Null(ColorRestorer.Run(u, os));
         Assert.False(os.PerUser);
         Assert.True(u.IsEmpty);
+    }
+
+    [Fact] public void ARetryThatFindsTheUsersNewProfileDropsThePerUserPartAndNeverTurnsItOff() {
+        var u = new ColorUndoRecord { PerUserTurnedOn = true, Last = "mine.icm", ProfileDone = true, AfterOurs = "system.icm" };
+        var os = Os(); os.Default = "theirs.icm";   // chosen by the user after the first, failed try
+        Assert.Null(ColorRestorer.Run(u, os));
+        Assert.True(os.PerUser);
+        Assert.DoesNotContain(os.Calls, c => c.StartsWith("peruser"));
+        Assert.True(u.IsEmpty);
+    }
+
+    [Fact] public void ARetryThatStillSeesWhatDaylitLeftBehindTurnsPerUserOff() {
+        var u = new ColorUndoRecord { PerUserTurnedOn = true, Last = "mine.icm", ProfileDone = true, AfterOurs = "system.icm" };
+        var os = Os(); os.Default = "system.icm";
+        Assert.Null(ColorRestorer.Run(u, os));
+        Assert.False(os.PerUser);
+    }
+
+    [Fact] public void APresetThatStillShowsTheOriginalWhileOneIsPendingKeepsTheRecord() {
+        var u = new ColorUndoRecord { PresetWas = 5 }; u.AfterPresetSend(true, 5, 8, 5, u.BeforePresetSend(5, 8));
+        var os = Os(); os.Preset = 5;   // Quit reads the original: the monitor may yet switch to 8
+        Assert.Equal(RestoreKind.RetryLater, ColorRestorer.RunKind(u, os).Kind);
+        Assert.Equal([8], u.PresetPendings);
+        Assert.Equal(5, u.PresetWas);
+        Assert.DoesNotContain(os.Calls, c => c.StartsWith("preset"));
+        Assert.False(u.IsEmpty);
+        os.Preset = 8;   // a later read shows it: it is Daylit's
+        Assert.Null(ColorRestorer.Run(u, os));
+        Assert.Equal(5, os.Preset);
+        Assert.True(u.IsEmpty);
+    }
+
+    [Fact] public void APendingValueUnconfirmedAfterSevenDaysIsDropped() {
+        var u = new ColorUndoRecord { PresetWas = 5 }; u.AfterPresetSend(true, 5, 8, 5, u.BeforePresetSend(5, 8));
+        var os = Os(); os.Preset = 5;
+        Assert.Null(ColorRestorer.Run(u, os, now: DateTime.UtcNow.AddDays(8)));
+        Assert.True(u.IsEmpty);
+        Assert.Equal(5, os.Preset);
+    }
+
+    [Fact] public void AProfileThatStillShowsTheOriginalWhileOneIsPendingKeepsTheRecord() {
+        var u = new ColorUndoRecord { DefaultWas = "orig.icm", Pending = "mine.icm", Added = ["mine.icm"], PendingAt = DateTime.UtcNow };
+        var os = Os(); os.Default = "orig.icm";
+        Assert.Equal(RestoreKind.RetryLater, ColorRestorer.RunKind(u, os, withPreset: false).Kind);
+        Assert.Equal("mine.icm", u.Pending);
+        Assert.Equal(["mine.icm"], u.Added);
+        Assert.DoesNotContain(os.Calls, c => c.StartsWith("disassociate") || c.StartsWith("default"));
+        os.Default = "mine.icm";   // it landed
+        Assert.Null(ColorRestorer.Run(u, os, withPreset: false));
+        Assert.Equal("orig.icm", os.Default);
+        Assert.True(u.IsEmpty);
+    }
+
+    [Fact] public void AProfileWriteThatStillShowsTheOldValueStaysPendingAndAnotherValueIsNotDaylits() {
+        var u = new ColorUndoRecord { Pending = "mine.icm" };
+        Assert.False(u.AfterProfileWrite("mine.icm", ok: true, shown: "orig.icm", old: "orig.icm"));   // slow monitor: unknown
+        Assert.Equal("mine.icm", u.Pending);
+        Assert.False(u.AfterProfileWrite("mine.icm", ok: false, shown: null, old: "orig.icm"));        // unreadable: unknown
+        Assert.Equal("mine.icm", u.Pending);
+        Assert.True(u.AfterProfileWrite("mine.icm", ok: true, shown: "theirs.icm", old: "orig.icm"));
+        Assert.Null(u.Pending);
+        Assert.Null(u.Last);
+        u.Pending = "mine.icm";
+        Assert.True(u.AfterProfileWrite("mine.icm", ok: true, shown: "MINE.icm", old: "orig.icm"));
+        Assert.Equal("mine.icm", u.Last);
+        Assert.Null(u.Pending);
     }
 
     [Fact] public void ThePerUserQueryFailingKeepsTheRecord() {
@@ -300,6 +366,13 @@ public class ColorUndoTests {
         var labels = QuitHelp.LabelsByKey([("", "One"), ("", "Two"), ("a", "Three")]);
         Assert.Equal("One", labels[""]);
         Assert.Equal("Three", labels["a"]);
+    }
+
+    [Fact] public void EveryQuitWaitIsTheSmallerOfItsOwnTimeoutAndTheTimeLeft() {
+        var now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(2000, QuitHelp.WaitMs(2000, now.AddSeconds(8), now));
+        Assert.Equal(300, QuitHelp.WaitMs(2000, now.AddMilliseconds(300), now));
+        Assert.Equal(0, QuitHelp.WaitMs(500, now.AddSeconds(-1), now));   // nothing left: skipped, record kept
     }
 
     [Fact] public void TheProcessExitWaitSharesQuitsDeadline() {

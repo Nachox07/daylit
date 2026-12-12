@@ -645,6 +645,8 @@ static class ColorRule {
     public enum RestoreStepKind { Restore, Drop, Keep }
     public static RestoreStepKind RestoreStep(string? lastWritten, string? current, bool readable) =>
         !readable ? RestoreStepKind.Keep : ShouldRestore(lastWritten, current) ? RestoreStepKind.Restore : RestoreStepKind.Drop;
+    /// A write was sent and not seen yet, and the monitor still shows the original: unconfirmed, nothing is decided from it.
+    public static bool IsUnconfirmed(string? current, string? original) => Same(current, original);
     /// A put-back counts only when reading the monitor again shows the original (none = none). A write Windows acknowledged
     /// is not enough: the record is deleted only after this holds.
     public static bool RestoredAs(string? wanted, string? readBack) => Same(wanted, readBack);

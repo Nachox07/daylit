@@ -25,7 +25,9 @@ struct EnumType {
 sealed class ColorUndoRecord {
     public string? Name { get; set; }          // the monitor's name, for the log when it is not connected
     public bool PerUserTurnedOn { get; set; }  // Daylit turned per-user profiles on, so it turns them off again (checked on its own, whatever the profile shows)
-    public bool ProfileDone { get; set; }      // Daylit's own profile has been taken off the monitor; only then is turning per-user off safe whatever profile shows now
+    public bool ProfileDone { get; set; }      // Daylit's own profile has been taken off the monitor
+    public string? AfterOurs { get; set; }     // what the monitor showed right after that ("" none): a retry to turn per-user off goes on only while it still shows that
+    public DateTime? PendingAt { get; set; }   // when a value was last sent and not confirmed (UTC): pending values older than 7 days are dropped
     /// Only in records written by older versions (true: per-user profiles were on before Daylit). `Migrate` turns it into PerUserTurnedOn.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? PerUserWas { get; set; }
     public string? DefaultWas { get; set; }    // the default profile (file name) before Daylit first set one
@@ -45,6 +47,7 @@ sealed class ColorUndoRecord {
     /// the sent value is pending until the monitor is seen to show it. True when it was already pending (an earlier attempt).
     public bool BeforePresetSend(int was, int sending) {
         if (!HasPresetWork) PresetWas = was;
+        PendingAt = DateTime.UtcNow;
         bool already = PresetPendings.Contains(sending);
         if (!already) PresetPendings.Add(sending);
         return already;
@@ -61,8 +64,27 @@ sealed class ColorUndoRecord {
         PresetPendings.Remove(sent);                      // it shows something else: that is not Daylit's
     }
 
+    public static readonly TimeSpan PendingLife = TimeSpan.FromDays(7);
+
+    /// A value sent and never seen to show is not kept for ever: after 7 days the pending values are dropped.
+    public void ExpirePending(DateTime now) {
+        if (PendingAt is not { } at || now - at <= PendingLife) return;
+        Pending = null; PresetPendings.Clear(); PendingAt = null;
+    }
+
+    /// After a profile write that Windows accepted: what the monitor shows now (`ok`: the read worked) against what it showed
+    /// before the write (`old`). Exactly `file` is Daylit's. The old value (a slow monitor) or an unreadable monitor is unknown:
+    /// the value stays pending until a later read shows it. Anything else is not Daylit's. Returns true when the record changed.
+    public bool AfterProfileWrite(string file, bool ok, string? shown, string? old) {
+        if (!ok) return false;
+        if (ColorRule.Same(shown, file)) { Last = file; Pending = null; return true; }
+        if (ColorRule.Same(shown, old)) return false;
+        Pending = null;
+        return true;
+    }
+
     public ColorUndoRecord Clone() => new() { Name = Name, PerUserTurnedOn = PerUserTurnedOn, DefaultWas = DefaultWas, Last = Last, Pending = Pending, Added = [.. Added],
-        PresetWas = PresetWas, PresetLast = PresetLast, PresetPendings = [.. PresetPendings], ProfileDone = ProfileDone };
+        PresetWas = PresetWas, PresetLast = PresetLast, PresetPendings = [.. PresetPendings], ProfileDone = ProfileDone, AfterOurs = AfterOurs, PendingAt = PendingAt };
 }
 
 /// One lock per key (a monitor's device path), so a slow monitor never holds up another.
@@ -98,16 +120,17 @@ sealed record RestoreResult(RestoreKind Kind, string? Why = null);
 /// leaves Daylit's own profile and associations in place, so the next try still recognises it. `u` is changed to what is left;
 /// the caller deletes the record when `u.IsEmpty` and the result is Done.
 static class ColorRestorer {
-    public static string? Run(ColorUndoRecord u, IColorOs os, bool withProfile = true, bool withPreset = true) {
-        var r = RunKind(u, os, withProfile, withPreset);
+    public static string? Run(ColorUndoRecord u, IColorOs os, bool withProfile = true, bool withPreset = true, DateTime? now = null) {
+        var r = RunKind(u, os, withProfile, withPreset, now);
         return r.Kind == RestoreKind.Done ? null : r.Why ?? "not put back";
     }
 
-    public static RestoreResult RunKind(ColorUndoRecord u, IColorOs os, bool withProfile = true, bool withPreset = true) {
+    public static RestoreResult RunKind(ColorUndoRecord u, IColorOs os, bool withProfile = true, bool withPreset = true, DateTime? now = null) {
         RestoreResult? bad = null;
+        u.ExpirePending(now ?? DateTime.UtcNow);
         if (withProfile && u.HasProfileWork) {
             var r = Profile(u, os);
-            if (r.Kind == RestoreKind.Done) { u.Last = null; u.Pending = null; u.ProfileDone = false; } else bad = r;   // done: a retry for the preset alone must not look at it again
+            if (r.Kind == RestoreKind.Done) { u.Last = null; u.Pending = null; u.ProfileDone = false; u.AfterOurs = null; } else bad = r;   // done: a retry for the preset alone must not look at it again
         }
         if (withPreset && u.HasPresetWork) {
             var r = Preset(u, os);
@@ -121,6 +144,10 @@ static class ColorRestorer {
         if (!now.Readable) return new(RestoreKind.RetryLater, "could not read the monitor's current profile (the record stays, to be tried again)");
         bool mine = ColorRule.RestoreStep(u.Last, now.Name, true) == ColorRule.RestoreStepKind.Restore
                  || ColorRule.RestoreStep(u.Pending, now.Name, true) == ColorRule.RestoreStepKind.Restore;
+        // A value was sent and the monitor still shows the original: a slow monitor may yet show it, so nothing is decided now. The
+        // record and the pending value stay and a later read settles it. (A user who later picks exactly the value Daylit asked for
+        // is treated as Daylit's: the two cannot be told apart.)
+        if (!mine && u.Pending != null && ColorRule.IsUnconfirmed(now.Name, u.DefaultWas)) return new(RestoreKind.RetryLater, "a profile Daylit sent is not showing yet; kept until a later read decides");
         RestoreResult? problem = null;
         // With per-user profiles off before, turning them off again (below) brings the original back; nothing is written into the user scope.
         if (mine && !u.PerUserTurnedOn && u.DefaultWas != null && !ColorRule.Same(now.Name, u.DefaultWas)) {
@@ -139,9 +166,13 @@ static class ColorRestorer {
             if (left.Contains(file, StringComparer.OrdinalIgnoreCase)) problem ??= new(RestoreKind.Failed, $"\"{file}\" was still associated afterwards");
             else u.Added.Remove(file);
         }
-        if (mine) u.ProfileDone = true;   // Daylit's profile is off the monitor now: what shows next is not a change by the user
-        if (u.PerUserTurnedOn) {   // its own record field
-            if (!mine && !u.ProfileDone) u.PerUserTurnedOn = false;   // the user chose their own profile (C): turning per-user off would hide it, so that part of the record is dropped
+        if (mine && problem == null) {   // Daylit's profile is off the monitor: remember what shows now, to tell a later change by the user from it
+            var after = os.CurrentDefault();
+            if (after.Readable) { u.ProfileDone = true; u.AfterOurs = after.Name ?? ""; }
+        }
+        if (u.PerUserTurnedOn) {   // its own record field; the current profile is re-checked on every try
+            bool ours = mine || (u.ProfileDone && ColorRule.Same(now.Name, u.AfterOurs));
+            if (!ours) u.PerUserTurnedOn = false;   // the user chose their own profile: turning per-user off would hide it, so that part of the record is dropped
             else if (os.PerUserOn() is not bool on) problem ??= new(RestoreKind.RetryLater, "Windows did not say whether per-user profiles are on");
             else if (on && !os.SetPerUser(false)) problem ??= new(RestoreKind.Failed, "Windows would not turn per-user profiles back off");
             else if (on && os.PerUserOn() is not false) problem ??= new(RestoreKind.Failed, "per-user profiles were not off afterwards");
@@ -152,7 +183,8 @@ static class ColorRestorer {
 
     static RestoreResult Preset(ColorUndoRecord u, IColorOs os) {
         if (os.ReadPreset() is not int now) return new(RestoreKind.RetryLater, "the monitor did not answer for its color preset (the record stays, to be tried again)");
-        bool mine = now == u.PresetLast || u.PresetPendings.Contains(now);
+        bool mine = now == u.PresetLast || u.PresetPendings.Contains(now);   // a user who picks exactly a pending value is treated as Daylit's: they cannot be told apart
+        if (!mine && u.PresetPendings.Count > 0 && now == u.PresetWas) return new(RestoreKind.RetryLater, "a preset Daylit sent is not showing yet; kept until a later read decides");
         if (mine && u.PresetWas is int was && was != now) {   // still what Daylit installed: put the original back
             if (!os.WritePreset(was)) return new(RestoreKind.Failed, "the monitor would not take its original color preset back");
             if (os.ReadPreset() is not int back) return new(RestoreKind.RetryLater, "the monitor did not answer after taking its original color preset back");
@@ -198,6 +230,9 @@ static class QuitHelp {
         foreach (var (k, l) in items) d.TryAdd(k, l);
         return d;
     }
+
+    /// The same in milliseconds: the smaller of the wait's own timeout and the time left to the deadline (never negative).
+    public static double WaitMs(int ownMs, DateTime by, DateTime now) => Math.Min(ownMs, Math.Max(0, (by - now).TotalMilliseconds));
 
     /// How long a wait may last: what was asked, but never past the one deadline Quit and the process exit share.
     public static double WaitSeconds(double asked, DateTime? by, DateTime now) =>

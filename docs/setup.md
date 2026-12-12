@@ -445,13 +445,19 @@ When it writes, and when it holds back (the same on both apps, `tests/parity/col
     is never put back over. Before its first change on a monitor, every value it records as the original (per-user switch,
     default profile, associations, preset) must have been read successfully; if a read fails, Daylit leaves that monitor's
     colors alone this time and logs it. A monitor whose DDC preset cannot be read therefore never gets the preset change.
+  - **A write not seen yet.** A slow monitor can take a while to show what Daylit sent. Until a read shows it, the value stays
+    pending and the original stays recorded. If Quit (or a check) reads the original while a value is pending, it keeps the
+    record and puts nothing back; a later read decides (if it shows the pending value, that is Daylit's). A user who picks exactly
+    the value Daylit asked for is treated as Daylit's, because the two cannot be told apart. A pending value that is still
+    unconfirmed after 7 days is dropped.
   - **When a record goes.** Only when the original was read back, or when a successful read showed something other than what
     Daylit installed (you changed it: Daylit leaves your choice and forgets the record). A failed or unclear read, a refusal or a
     timeout keeps the record. On Windows the profile, the per-user switch (Daylit turns it off again if it turned it on) and
     the preset are put back independently; an association that is already gone counts as removed; clearing only the preset
     (profile kept) puts the preset back while Daylit runs, once the PC is not idle.
   - **Quit budget (Windows).** Screens Daylit turned off are brought back first, then every monitor is put back at the same
-    time, all within about 8 seconds of the Quit; what does not fit keeps its record.
+    time, all within about 8 seconds of the Quit: every wait (bringing screens back, locks, HDR checks) takes the smaller of its own
+    timeout and the time left, and what does not fit keeps its record.
   - **What stays, and when it is tried again.** A monitor that is not connected at quit, one in HDR on Windows, or one that did
     not answer keeps its record, and the log says `color: not put back at quit, kept for the next launch`. The records are not
     put back at the next start while the choice is still set (the start writes the choice and keeps the record); they are used at the next *Quit Daylit*, or at

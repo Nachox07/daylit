@@ -723,6 +723,8 @@ public enum ColorRule {
         guard readable else { return .keep }
         return shouldRestore(lastWritten: lastWritten, current: current) ? .restore : .drop
     }
+    /// A write was sent and not seen yet, and the display still shows the original: unconfirmed, nothing is decided from it.
+    public static func isUnconfirmed(current: String?, original: String?) -> Bool { same(current, original) }
     /// A put-back counts only when reading the display again shows the original (none = none). A write the OS acknowledged
     /// is not enough: the record is deleted only after this holds.
     public static func restoredAs(wanted: String?, readBack: String?) -> Bool { same(wanted, readBack) }
@@ -787,8 +789,13 @@ public protocol ColorProfileAccess {
 /// it themselves) or the original is in place and was read back. Anything else keeps the record.
 public enum ColorRestore {
     public enum Result: Equatable { case done, retryLater, failed(String) }
-    public static func profile(last: String?, before: String?, access: some ColorProfileAccess) -> Result {
+    /// `pending`: Daylit's write has not been seen to show yet. If the display still shows the original then, nothing is decided
+    /// (a slow display may yet show it): the record stays and a later read settles it. A user who later picks exactly the value Daylit
+    /// asked for is treated as Daylit's: the two cannot be told apart.
+    public static func profile(last: String?, before: String?, pending: Bool = false, access: some ColorProfileAccess) -> Result {
         let now = access.current()
+        if now.readable, pending, !ColorRule.shouldRestore(lastWritten: last, current: now.name),
+           ColorRule.isUnconfirmed(current: now.name, original: before) { return .retryLater }
         switch ColorRule.restoreStep(lastWritten: last, current: now.name, readable: now.readable) {
         case .keep: return .retryLater
         case .drop: return .done

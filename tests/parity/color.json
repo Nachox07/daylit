@@ -88,6 +88,11 @@
     {"name": "quit keeps the record of a display it cannot read", "fn": "colorRestore", "in": {"last": "P3", "before": "Orig", "current": null, "readable": false, "putOk": true}, "out": {"result": "retryLater", "put": []}},
     {"name": "quit keeps the record when the system refuses the put-back", "fn": "colorRestore", "in": {"last": "P3", "before": "Orig", "current": "P3", "readable": true, "putOk": false}, "out": {"result": "failed", "put": ["Orig"]}},
     {"name": "quit keeps the record when the system said yes but the display still shows Daylit's profile", "fn": "colorRestore", "in": {"last": "P3", "before": "Orig", "current": "P3", "readable": true, "putOk": true, "stuck": true}, "out": {"result": "failed", "put": ["Orig"]}},
-    {"name": "quit keeps the record when the display cannot be read back after the put-back", "fn": "colorRestore", "in": {"last": "P3", "before": "Orig", "current": "P3", "readable": true, "putOk": true, "unreadableAfter": true}, "out": {"result": "retryLater", "put": ["Orig"]}}
+    {"name": "quit keeps the record when the display cannot be read back after the put-back", "fn": "colorRestore", "in": {"last": "P3", "before": "Orig", "current": "P3", "readable": true, "putOk": true, "unreadableAfter": true}, "out": {"result": "retryLater", "put": ["Orig"]}},
+    {"name": "a value that is still unconfirmed while the display shows the original is not decided", "fn": "isUnconfirmed", "in": {"current": "orig", "original": "ORIG"}, "out": true},
+    {"name": "a display that shows another value is not unconfirmed", "fn": "isUnconfirmed", "in": {"current": "P3", "original": "orig"}, "out": false},
+    {"name": "quit keeps the record while the write is not showing yet and the display shows the original", "fn": "colorRestore", "in": {"last": "P3", "before": "Orig", "current": "Orig", "readable": true, "putOk": true, "pending": true}, "out": {"result": "retryLater", "put": []}},
+    {"name": "quit puts the original back once a later read shows the pending write", "fn": "colorRestore", "in": {"last": "P3", "before": "Orig", "current": "P3", "readable": true, "putOk": true, "pending": true}, "out": {"result": "done", "put": ["Orig"]}},
+    {"name": "quit leaves another profile the user picked even while a write is pending", "fn": "colorRestore", "in": {"last": "P3", "before": "Orig", "current": "Mine", "readable": true, "putOk": true, "pending": true}, "out": {"result": "done", "put": []}}
   ]
 }

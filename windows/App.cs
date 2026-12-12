@@ -251,19 +251,31 @@ sealed partial class Controller {
         // One budget for the whole quit (the installer waits 10 s): screens Daylit turned off come back first, so their colors can
         // be put back too, then every monitor's colors within what is left. What does not fit keeps its record for the next start.
         // The installer's quit (not the tray's) is an update: the next start writes the saved choice again, so the colors stay as they are.
-        var budget = System.Diagnostics.Stopwatch.StartNew();
-        ScreenOff.QuitBy = DateTime.UtcNow.AddSeconds(8);   // one deadline for the screens, here and again at process exit
+        var by = DateTime.UtcNow.AddSeconds(8);
+        ScreenOff.QuitBy = by;   // one deadline for the screens, the colors and the process exit's restore
         try {
             ColorProfiles.Closing = true;
-            ScreenOff.RestoreAll("quit", waitSeconds: 4);   // on the UI thread: the display change it broadcasts reaches our own windows directly
+            // Bringing the screens back can block: it runs in a task and the UI keeps pumping meanwhile (the display change it
+            // broadcasts reaches our own windows), for at most 4 s and never past the deadline.
+            var attach = Task.Run(() => ScreenOff.RestoreAll("quit", waitSeconds: 4));
+            if (!PumpUntil(attach, TimeSpan.FromMilliseconds(QuitHelp.WaitMs(4000, by, DateTime.UtcNow)))) Log.Write("display off: screens were still being brought back at quit; colors of those screens are kept for the next launch");
             if (userQuit) {
                 var named = QuitHelp.LabelsByKey(Mons.Select(m => (m.D.Key, m.Label)));
                 var now = Native.ActiveDisplays().Select(d => (D: d, Label: named.TryGetValue(d.Key, out var l) ? l : d.Friendly != "" ? d.Friendly : d.Gdi.Replace(@"\\.\", ""))).ToList();
                 foreach (var m in Mons) if (!now.Any(x => x.D.Key == m.D.Key)) now.Add((m.D, m.Label));
-                foreach (var left in ColorProfiles.RestoreAtQuit(now, TimeSpan.FromSeconds(Math.Max(1, 8 - budget.Elapsed.TotalSeconds)))) Log.Write($"color: not put back at quit, kept for the next launch: {left}");
+                foreach (var left in ColorProfiles.RestoreAtQuit(now, by)) Log.Write($"color: not put back at quit, kept for the next launch: {left}");
             }
         } catch (Exception e) { Log.Write("quit: " + e); }   // nothing here may keep the app from closing
         finally { tray.Visible = false; tray.Dispose(); app.Shutdown(); }
+    }
+
+    /// Waits for `t` for at most `max` while the UI thread keeps handling messages. True when it finished.
+    bool PumpUntil(Task t, TimeSpan max) {
+        if (t.IsCompleted) return true;
+        var frame = new System.Windows.Threading.DispatcherFrame();
+        Task.WhenAny(t, Task.Delay(max)).ContinueWith(_ => app.Dispatcher.BeginInvoke(() => frame.Continue = false));
+        System.Windows.Threading.Dispatcher.PushFrame(frame);
+        return t.IsCompleted;
     }
 
     // MARK: timing

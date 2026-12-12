@@ -289,10 +289,11 @@ final class ParityTests: XCTestCase {
         case "restoreStep":
             let step = ColorRule.restoreStep(lastWritten: optStr(i["lastWritten"]), current: optStr(i["current"]), readable: bool(i["readable"]))
             return step == .restore ? "restore" : step == .drop ? "drop" : "keep"
+        case "isUnconfirmed": return ColorRule.isUnconfirmed(current: optStr(i["current"]), original: optStr(i["original"]))
         case "restoredAs": return ColorRule.restoredAs(wanted: optStr(i["wanted"]), readBack: optStr(i["readBack"]))
         case "colorRestore":
             let fake = FakeProfile(i)
-            let r = ColorRestore.profile(last: optStr(i["last"]), before: optStr(i["before"]), access: fake)
+            let r = ColorRestore.profile(last: optStr(i["last"]), before: optStr(i["before"]), pending: bool(i["pending"]), access: fake)
             let name: String
             switch r { case .done: name = "done"; case .retryLater: name = "retryLater"; case .failed: name = "failed" }
             return ["result": name, "put": fake.put] as [String: Any]

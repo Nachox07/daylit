@@ -170,7 +170,9 @@ static class ColorProfiles {
         if (!next.HasProfileWork) next.DefaultWas = def.Name;   // the first profile change: what was there before it
         if (!perUserWas) next.PerUserTurnedOn = true;
         next.Pending = file;
+        next.PendingAt = DateTime.UtcNow;
         next.ProfileDone = false;
+        next.AfterOurs = null;
         if (willAssociate && !next.Added.Contains(file, StringComparer.OrdinalIgnoreCase)) next.Added.Add(file);
         if (!Keep(d, next)) {   // no record, no write
             Keep(d, previous ?? new ColorUndoRecord());
@@ -195,11 +197,7 @@ static class ColorProfiles {
         var shown = ReadDefault(key);
         if (shown.Ok && !ColorRule.Same(shown.Name, file) && ColorRule.Same(shown.Name, def.Name)) { Thread.Sleep(250); shown = ReadDefault(key); }
         var after = Peek(d, out _, 5000);
-        if (after != null && shown.Ok) {   // unreadable: it stays pending, which still reads as Daylit's
-            after.Pending = null;
-            if (ColorRule.Same(shown.Name, file)) after.Last = file;   // anything else is not Daylit's and is never put back over
-            Keep(d, after);
-        }
+        if (after != null && after.AfterProfileWrite(file, shown.Ok, shown.Name, def.Name)) Keep(d, after);   // the old value or no answer stays pending
         return null;
     }
 
@@ -274,36 +272,34 @@ static class ColorProfiles {
         } finally { Monitor.Exit(gate); }
     }
 
-    /// Quit: stops new color writes, then puts back every monitor in `monitors`, all at once off the UI thread, each within
-    /// `deadline` in all. A monitor in HDR, one sharing its screen name, one that did not finish in time and one that is not
+    /// Quit: stops new color writes, then puts back every monitor in `monitors`, all at once off the UI thread, all within
+    /// the one deadline `by` (Quit's, shared with the screens). A monitor in HDR, one sharing its screen name, one that did not finish in time and one that is not
     /// in the list (unplugged, or turned off and not back) keeps its record: it is kept at the next start, and put back at
     /// the next Quit or when its choice is cleared. Returns what was not put back, for the log.
-    public static List<string> RestoreAtQuit(IEnumerable<(Display D, string Label)> monitors, TimeSpan deadline) {
+    public static List<string> RestoreAtQuit(IEnumerable<(Display D, string Label)> monitors, DateTime by) {
         Closing = true;
-        var end = DateTime.UtcNow + deadline;
+        int Ms(int own) => (int)QuitHelp.WaitMs(own, by, DateTime.UtcNow);   // every wait is the smaller of its own timeout and the time left
         var list = monitors.ToList();
         var left = new List<string>();
         var work = new List<(string Label, Task<string?> Task)>();
         foreach (var (d, label) in list) {
-            if (d.Hdr || d.SharedGdi) { if (Peek(d, out bool k) != null || !k) left.Add($"{label}: HDR or a shared screen name"); continue; }
+            if (d.Hdr || d.SharedGdi) { if (Peek(d, out bool k, Ms(2000)) != null || !k) left.Add($"{label}: HDR or a shared screen name"); continue; }
             work.Add((label, Task.Run(() => {
-                try { return Restore(d, wait: Max(end - DateTime.UtcNow, TimeSpan.FromMilliseconds(200))).Problem; } catch (Exception e) { return e.Message; }
+                try { return Restore(d, wait: TimeSpan.FromMilliseconds(Ms(3000))).Problem; } catch (Exception e) { return e.Message; }
             })));
         }
-        try { Task.WaitAll(work.Select(w => (Task)w.Task).ToArray(), Max(end - DateTime.UtcNow, TimeSpan.Zero)); } catch { }
+        try { Task.WaitAll(work.Select(w => (Task)w.Task).ToArray(), Ms(int.MaxValue)); } catch { }
         foreach (var (label, task) in work) {
             if (!task.IsCompleted) left.Add($"{label}: not finished in time");
             else if (task.Result is string why) left.Add($"{label}: {why}");
         }
         var present = new HashSet<string>(list.Select(m => m.D.DevicePath).Where(p => p != ""), StringComparer.OrdinalIgnoreCase);
-        if (Monitor.TryEnter(recLock, 500)) {
+        if (Monitor.TryEnter(recLock, Ms(500))) {
             try { foreach (var (path, r) in Records) if (!present.Contains(path) && !r.IsEmpty) left.Add($"{(string.IsNullOrEmpty(r.Name) ? "a monitor" : r.Name)}: not connected"); }
             finally { Monitor.Exit(recLock); }
         }
         return left;
     }
-
-    static TimeSpan Max(TimeSpan a, TimeSpan b) => a > b ? a : b;
 }
 
 /// DDC color presets (VCP 0x14). Only the values a monitor lists in its capabilities are offered, and only those are sent.
