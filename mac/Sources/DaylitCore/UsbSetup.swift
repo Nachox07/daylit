@@ -120,16 +120,24 @@ public enum UsbSetup {
         return UsbSwitch.networkWarning(all)
     }
 
-    /// What to ask before the switch is taken out of config.json while its ports may be off: removing it drops the menu item,
-    /// the shortcut and the config `--usb on` needs, so the devices would stay without power. nil when they are on.
-    public struct RemovalPrompt: Equatable, Sendable { public var title: String; public var message: String }
-    public static func removalPrompt(name: String, state: UsbState?) -> RemovalPrompt? {
+    /// What to ask before the saved selection is replaced or removed while its ports may be off: the devices that were switched off
+    /// would stay without power, and the new config no longer knows their ports. nil when they are on.
+    public struct RemovalPrompt: Equatable, Sendable { public var title: String; public var message: String; public var removing: Bool }
+    public static func removalPrompt(name: String, state: UsbState?, removing: Bool = true) -> RemovalPrompt? {
+        let what = removing ? "removing this switch" : "changing the selection"
+        let tail = removing ? "Without the switch, Daylit can no longer turn these devices on." : "Afterwards Daylit can no longer turn the old devices on."
         switch state {
         case .on: return nil
-        case .off: return RemovalPrompt(title: "\(name) is off", message: "Turn it back on before removing this switch? Without the switch, Daylit can no longer turn these devices on.")
-        case .mixed: return RemovalPrompt(title: "\(name) is partly off", message: "Turn it back on before removing this switch? Without the switch, Daylit can no longer turn these devices on.")
-        case nil: return RemovalPrompt(title: "Daylit could not check \(name)", message: "Its ports may be off. Turn it on before removing this switch, or remove it anyway.")
+        case .off: return RemovalPrompt(title: "\(name) is off", message: "Turn it back on before \(what)? \(tail)", removing: removing)
+        case .mixed: return RemovalPrompt(title: "\(name) is partly off", message: "Turn it back on before \(what)? \(tail)", removing: removing)
+        case nil: return RemovalPrompt(title: "Daylit could not check \(name)", message: "Its ports may be off. Turn it on before \(what), or continue anyway.", removing: removing)
         }
+    }
+
+    /// The pane's words when the devices could not be listed: a hub that cannot switch ports is a different problem from a read that failed.
+    public static func failureSummary(noHub: Bool) -> String {
+        noHub ? "No compatible USB hub found. Connect your monitor's USB cable and try again. Some hubs can only switch all their ports together."
+              : "Daylit could not read the USB devices (uhubctl or ioreg failed or took too long). Try Again; nothing was switched."
     }
 
     /// The config as it would be saved: what the file has now (hand-set `hub` and `ports` stay) with these devices. The verdict is asked of this.

@@ -204,6 +204,7 @@ struct SettingsView: View {
     @State private var usbConfig: UsbSwitchConfig? = nil   // the file's usbSwitch block; Settings → USB Power saves it by itself
     @State private var usbFooter: UsbFooter? = nil   // what the USB Power pane wants its footer button to say
     @State private var usbSaveTick = 0   // bumped when that button is pressed
+    @State private var usbThenSave = false   // the one Save was pressed with other pages edited too: USB first, then the rest
     @State private var checkUpdatesOn = true   // what the file said; General applies a change at once (Daylit.setCheckUpdates)
     @State private var sleepDelay = SleepScreensRule.defaultDelay   // Sleep Screens, what the file said; General applies a change at once
     @State private var sleepWake = true
@@ -309,7 +310,7 @@ struct SettingsView: View {
         case .resolution: ResolutionPane(c: screens ?? .shared)
         case .layouts: LayoutsPane(c: layoutScreens ?? .shared)
         case .virtual: virtualPane
-        case .usb: UsbSwitchPane(config: usbConfig, monitors: m.mons.map(\.name), save: saveUsb, footer: $usbFooter, saveTick: usbSaveTick, fixedInventory: usbFixed?.inventory, fixedInstalled: usbFixed?.installed, fixedVerdict: usbFixed?.verdict)
+        case .usb: UsbSwitchPane(config: usbConfig, monitors: m.mons.map(\.name), save: saveUsb, footer: $usbFooter, saveTick: usbSaveTick, done: usbSaveDone, fixedInventory: usbFixed?.inventory, fixedInstalled: usbFixed?.installed, fixedVerdict: usbFixed?.verdict)
         case .shortcuts:
             ShortcutsPane(up: HotKeys.shared.up, down: HotKeys.shared.down, theme: HotKeys.shared.theme,
                           fixedRows: ShortcutList.rows(inputSwitching: m.inputSwitchingSetUp, volume: m.mons.contains { $0.volume != nil },
@@ -327,8 +328,13 @@ struct SettingsView: View {
                 // Nothing on this page waits for Save. Edits typed on another page still do, so Close never drops them silently.
                 Text(current == .usb ? (dirty ? "Changes here wait for Save. Other pages have unsaved changes." : "Changes here wait for Save.") : dirty ? "This page applies right away. Other pages have unsaved changes." : "Changes apply right away.").font(.callout).foregroundStyle(.secondary)
                 Button("Close", action: close).keyboardShortcut(.cancelAction)
-                if current == .usb, let u = usbFooter { Button(u.title) { usbSaveTick += 1 }.disabled(!u.enabled) }
-                if dirty { Button("Save", action: save) }   // no default action: Return answers a Keep / Go Back question on the screen pages
+                if current == .usb, let u = usbFooter, dirty, u.pending {
+                    // One Save only: it writes the USB selection first, then the other pages' edits, so neither is dropped.
+                    Button("Save") { usbThenSave = true; usbSaveTick += 1 }.disabled(!u.enabled)
+                } else {
+                    if current == .usb, let u = usbFooter { Button(u.title) { usbSaveTick += 1 }.disabled(!u.enabled) }
+                    if dirty { Button("Save", action: save) }
+                }   // no default action: Return answers a Keep / Go Back question on the screen pages
             } else {
                 Button("Cancel", action: close).keyboardShortcut(.cancelAction)
                 Button("Save", action: save).keyboardShortcut(.defaultAction)
@@ -610,6 +616,13 @@ struct SettingsView: View {
     /// setCheckUpdates does for its key, but off the main thread (the file may be in iCloud Drive). Never switches a port. The file is read
     /// again right before the write and the save is refused when it changed since the window read it, so an edit from another Mac is not
     /// overwritten. True when the file was written.
+    /// The USB pane's save attempt ended: when the one Save started it, the other pages' edits follow once the USB selection is written.
+    func usbSaveDone(_ ok: Bool) {
+        guard usbThenSave else { return }
+        usbThenSave = false
+        if ok { save() }
+    }
+
     func saveUsb(_ devices: [String], _ name: String) async -> Bool {
         let p = path, loaded = opened
         enum Result { case saved(ConfigLocation.Opened, UsbSwitchConfig?), failed(String) }

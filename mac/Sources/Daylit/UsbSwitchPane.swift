@@ -12,6 +12,8 @@ import DaylitCore
 struct UsbFooter: Equatable {
     var title: String
     var enabled: Bool
+    /// There is a selection or name not saved yet (the window must not close over it silently).
+    var pending: Bool
 }
 
 struct UsbSwitchPane: View {
@@ -24,19 +26,22 @@ struct UsbSwitchPane: View {
     /// The footer's button: this pane sets what it says, the window bumps the counter when it is pressed.
     @Binding var footer: UsbFooter?
     let saveTick: Int
+    /// Told when a save attempt ends: true when the file was written, false when it was cancelled, refused or failed.
+    var done: (Bool) -> Void = { _ in }
     /// Snapshots pass a made-up inventory and install state; otherwise uhubctl and ioreg are asked.
     var fixedInventory: UsbInventory? = nil
     var fixedInstalled: Bool? = nil
     var fixedVerdict: UsbSaveVerdict? = nil
 
-    private enum Phase { case loading, ready(UsbInventory), failed(String) }
+    private enum Phase { case loading, ready(UsbInventory), failed(String, noHub: Bool) }
     private enum Confirm: Equatable {
         case network(String)
-        case remove(UsbSetup.RemovalPrompt)
+        /// The saved devices may be off; `UsbSwitchConfig` is the config the user saw, the one Turn On acts on.
+        case change(UsbSetup.RemovalPrompt, UsbSwitchConfig)
         var title: String {
             switch self {
             case .network: "Turn off a network adapter?"
-            case .remove(let p): p.title
+            case .change(let p, _): p.title
             }
         }
     }
@@ -64,10 +69,9 @@ struct UsbSwitchPane: View {
                 switch phase {
                 case .loading:
                     Section { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Reading the USB devices…").foregroundStyle(.secondary) } }
-                case .failed(let why):
+                case .failed(let why, let noHub):
                     Section {
-                        Label("No compatible USB hub found. Connect your monitor's USB cable and try again. Some hubs can only switch all their ports together.",
-                              systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Label(UsbSetup.failureSummary(noHub: noHub), systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                         DisclosureGroup("Technical details") { Text(why).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
                         Button("Try Again") { reload() }
                     }
@@ -85,17 +89,17 @@ struct UsbSwitchPane: View {
         .alert(confirm?.title ?? "", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), presenting: confirm) { c in
             switch c {
             case .network:
-                Button("Save Anyway") { confirm = nil; if let m = currentModel() { commit(m) } }
-                Button("Cancel", role: .cancel) { confirm = nil }
-            case .remove:
-                Button("Turn On and Remove") { confirm = nil; turnOnThenRemove() }
-                Button("Remove Anyway", role: .destructive) { confirm = nil; if let m = currentModel() { commit(m) } }
-                Button("Cancel", role: .cancel) { confirm = nil }
+                Button("Save Anyway") { confirm = nil; if let m = currentModel() { commit(m) } else { done(false) } }
+                Button("Cancel", role: .cancel) { confirm = nil; done(false) }
+            case .change(let p, let seen):
+                Button(p.removing ? "Turn On and Remove" : "Turn On and Save") { confirm = nil; turnOnThenContinue(seen) }
+                Button(p.removing ? "Remove Anyway" : "Save Anyway", role: .destructive) { confirm = nil; proceed() }
+                Button("Cancel", role: .cancel) { confirm = nil; done(false) }
             }
         } message: { c in
             switch c {
             case .network(let w): Text(w + " Saving does not turn anything off; it only makes this selection the one the menu and shortcut switch.")
-            case .remove(let p): Text(p.message)
+            case .change(let p, _): Text(p.message)
             }
         }
     }
@@ -231,6 +235,7 @@ struct UsbSwitchPane: View {
             }
         }
         .toggleStyle(.checkbox)
+        .disabled(saving || confirm != nil)   // the selection a save works on does not change under it
     }
 
     // MARK: state
@@ -246,7 +251,8 @@ struct UsbSwitchPane: View {
         guard installed, case .ready(let inv) = phase else { return nil }
         let m = model(inv)
         return UsbFooter(title: ticked.isEmpty ? "Remove USB Power" : "Save",
-                         enabled: !saving && changed(m) && (ticked.isEmpty || (verdict != nil && verdict?.reason == nil)))
+                         enabled: !saving && confirm == nil && changed(m) && (ticked.isEmpty || (verdict != nil && verdict?.reason == nil)),
+                         pending: changed(m))
     }
 
     /// Starts from what the file says.
@@ -257,30 +263,34 @@ struct UsbSwitchPane: View {
         loadedName = c?.name ?? ""
     }
 
-    /// The footer's button: a removal asks first when the ports may be off; a selection that takes a network adapter down asks first.
+    /// The footer's button. A save that changes or removes the selection first checks the ports the user saw (the loaded config): when
+    /// they may be off it asks, so devices are not left without power and without a way back. Then a selection that takes a network
+    /// adapter down asks. The selection cannot change meanwhile (the rows are disabled), and a config that changed underneath stops it.
     func startSave() {
-        guard let m = currentModel(), footerState?.enabled == true else { return }
-        if ticked.isEmpty {
-            guard let c = config, fixedInventory == nil else { commit(m); return }
-            saving = true
-            Task { @MainActor in
-                let state = await Task.detached(priority: .userInitiated) { UsbSwitchRun.status(c).state }.value
-                saving = false
-                if let p = UsbSetup.removalPrompt(name: UsbSwitch.displayName(c), state: state) { confirm = .remove(p) } else { commit(m) }
-            }
-        } else if let w = UsbSetup.networkWarning(rows: m.rows, ticked: ticked, verdict: verdict) {
-            confirm = .network(w)
-        } else {
-            commit(m)
+        guard currentModel() != nil, footerState?.enabled == true else { done(false); return }
+        let sent = ticked
+        guard ticked != loadedTicked, let c = config, fixedInventory == nil else { proceed(); return }
+        saving = true
+        Task { @MainActor in
+            let state = await Task.detached(priority: .userInitiated) { UsbSwitchRun.status(c).state }.value
+            saving = false
+            guard ticked == sent, config == c else { done(false); return }
+            if let p = UsbSetup.removalPrompt(name: UsbSwitch.displayName(c), state: state, removing: sent.isEmpty) { confirm = .change(p, c) } else { proceed() }
         }
     }
 
-    /// Turns the devices back on (the switch is still configured), and removes it once that worked.
-    func turnOnThenRemove() {
+    /// After the ports are known to be fine (or the user chose to go on): the network confirmation for what is actually saved, then the write.
+    func proceed() {
+        guard let m = currentModel() else { done(false); return }
+        if !ticked.isEmpty, let w = UsbSetup.networkWarning(rows: m.rows, ticked: ticked, verdict: verdict) { confirm = .network(w) } else { commit(m) }
+    }
+
+    /// Turns the devices the user saw back on, then goes on with the save. Acts only on `seen`: a config that changed since refuses.
+    func turnOnThenContinue(_ seen: UsbSwitchConfig) {
         saving = true
-        UsbSwitchController.shared.request(on: true) { ok in
+        UsbSwitchController.shared.request(on: true, expecting: seen) { ok in
             saving = false
-            if ok, let m = currentModel() { commit(m) }
+            if ok { proceed() } else { done(false) }
         }
     }
 
@@ -292,6 +302,7 @@ struct UsbSwitchPane: View {
         Task { @MainActor in
             let ok = await save(devices, n)
             saving = false
+            done(ok)
             if ok, ticked == sent { loadedTicked = ticked; if !ticked.isEmpty { name = n; nameEdited = true; loadedName = n } else { name = ""; nameEdited = false; loadedName = "" } }
         }
     }
@@ -319,7 +330,7 @@ struct UsbSwitchPane: View {
             guard mine == generation else { return }
             switch r {
             case .success(let inv): phase = .ready(inv)
-            case .failure(let f): phase = .failed(f.text)
+            case .failure(let f): phase = .failed(f.text, noHub: f.noHub)
             }
         }
     }

@@ -77,7 +77,7 @@ final class UsbSetupTests: XCTestCase {
     func testAnIdenticalSecondDeviceBehindAnUnswitchableHubIsSeenByThePlan() {
         var s = seen; s.append(UsbSeen(id: Self.mic, location: "1-1.3.2.1", isHub: false, name: "Elgato Wave:3"))
         // Both mics are switched: the second one is behind port 2, which also carries the webcam and the lamp.
-        guard case .refused = UsbSwitch.resolve(devices: [Self.mic], seen: s, hubs: hubs) else { return XCTFail("expected a refusal") }
+        guard case .refusedShared = UsbSwitch.resolve(devices: [Self.mic], seen: s, hubs: hubs) else { return XCTFail("expected a refusal") }
         guard case .failure = UsbSwitch.plan(UsbSwitchConfig(devices: [Self.mic]), hubs: hubs, seen: s, saved: nil) else { return XCTFail("expected a refusal") }
     }
 
@@ -278,5 +278,47 @@ final class UsbSetupTests: XCTestCase {
         XCTAssertEqual(UsbSetup.removalPrompt(name: "Webcam & Mic", state: .off)?.title, "Webcam & Mic is off")
         XCTAssertEqual(UsbSetup.removalPrompt(name: "Webcam & Mic", state: .mixed)?.title, "Webcam & Mic is partly off")
         XCTAssertEqual(UsbSetup.removalPrompt(name: "Webcam & Mic", state: nil)?.title, "Daylit could not check Webcam & Mic")
+    }
+
+    // MARK: review fixes
+
+    func testChangingTheSelectionAsksLikeRemovingDoes() {
+        let p = UsbSetup.removalPrompt(name: "Webcam & Mic", state: .off, removing: false)
+        XCTAssertEqual(p?.removing, false)
+        XCTAssertTrue(p!.message.contains("changing the selection"))
+        XCTAssertNil(UsbSetup.removalPrompt(name: "Webcam & Mic", state: .on, removing: false))
+        XCTAssertNotNil(UsbSetup.removalPrompt(name: "Webcam & Mic", state: nil, removing: false), "unknown is asked about too")
+    }
+
+    func testAPlanningRefusalKeepsTheDeviceItBlames() {
+        // The webcam shares its port with the lamp, which is not selected: the failure carries the lamp, so the pane can name it.
+        let r = UsbSwitch.plan(UsbSwitchConfig(devices: [Self.webcam]), hubs: hubs, seen: seen, saved: nil)
+        guard case .failure(let f) = r else { return XCTFail("expected a refusal") }
+        XCTAssertEqual(f.foreign?.id, "1111:2222")
+        XCTAssertEqual(f.foreign?.name, "Desk Lamp")
+        let m = UsbSetup.model(inv, configured: [], monitors: [])
+        let say = UsbSetup.explain(UsbSaveVerdict(reason: f.text, foreign: f.foreign), rows: m.rows, ticked: [Self.webcam], seen: seen)
+        XCTAssertTrue(say!.summary.contains("Desk Lamp"))
+    }
+
+    /// Two hubs: the webcam's port went off and the device vanished, the mic is still listed. Normal planning refuses; restoring uses the memory.
+    func testTurningBackOnUsesTheRememberedPortsWhenPlanningRefuses() {
+        let saved = UsbRemembered(devices: UsbSwitch.key([Self.webcam, Self.mic]), targets: [UsbTarget(hub: "1-1.3", ports: [2, 3])])
+        let c = UsbSwitchConfig(devices: [Self.webcam, Self.mic])
+        let visible = seen.filter { $0.id != Self.webcam }
+        if case .success = UsbSwitch.plan(c, hubs: hubs, seen: visible, saved: saved) { XCTFail("normal planning should refuse a partly visible selection") }
+        XCTAssertEqual(try? UsbSwitch.planForRestore(c, hubs: hubs, saved: saved).get(), saved.targets)
+        XCTAssertNotNil({ if case .failure = UsbSwitch.planForRestore(c, hubs: hubs, saved: nil) { return 1 } else { return nil } }() as Int?, "nothing remembered: nothing to restore")
+        XCTAssertNotNil({ if case .failure = UsbSwitch.planForRestore(UsbSwitchConfig(devices: [Self.mic]), hubs: hubs, saved: saved) { return 1 } else { return nil } }() as Int?, "the memory is for other devices")
+    }
+
+    func testReadFailureAndNoHubAreToldApart() {
+        XCTAssertTrue(UsbSetup.failureSummary(noHub: true).hasPrefix("No compatible USB hub"))
+        XCTAssertTrue(UsbSetup.failureSummary(noHub: false).contains("could not read"))
+        XCTAssertFalse(UsbSetup.failureSummary(noHub: false).contains("No compatible"))
+    }
+
+    func testAnUnreadableDryRunStillWarnsAboutTheNetwork() {
+        XCTAssertTrue(UsbSwitch.networkUnknownWarning.contains("network connection will drop"))
     }
 }

@@ -104,6 +104,8 @@ public enum UsbResolve: Equatable {
     case notSeen([String])
     /// Switching would take something else down, or the device is behind no hub that can switch it.
     case refused(String)
+    /// The same, because the port also carries a device that is not selected: the device is kept so the pane can name it.
+    case refusedShared(String, UsbForeign)
 }
 
 /// What was learned while the devices were on: for these devices, these ports.
@@ -232,7 +234,11 @@ public enum UsbSwitch {
 
     public struct UsbProblem: Error, Equatable {
         public let text: String
-        public init(_ t: String) { text = t }
+        /// The unselected device on a selected port, when that is the problem.
+        public let foreign: UsbForeign?
+        /// uhubctl answered but lists no hub whose ports can be switched (as opposed to a read that failed).
+        public let noHub: Bool
+        public init(_ t: String, foreign: UsbForeign? = nil, noHub: Bool = false) { text = t; self.foreign = foreign; self.noHub = noHub }
     }
 
     // MARK: IORegistry
@@ -430,7 +436,9 @@ public enum UsbSwitch {
         if !missing.isEmpty { return .notSeen(missing) }
         let targets = ports.keys.sorted().map { UsbTarget(hub: $0, ports: ports[$0]!.sorted()) }
         for t in targets {
-            if let why = foreignDevice(on: t, devices: wanted, seen: seen, hubs: hubs) { return .refused("not switching: " + why) }
+            guard let h = hubs.first(where: { $0.location == t.hub }) else { continue }
+            let own = [UsbHub(location: h.location, ports: h.ports.filter { t.ports.contains($0.number) })]
+            if let f = foreignMatch(in: own, devices: wanted, seen: seen, all: hubs) { return .refusedShared("not switching: " + f.text, f) }
         }
         return .targets(targets)
     }
@@ -448,6 +456,8 @@ public enum UsbSwitch {
         switch resolve(devices: devices, seen: visible, hubs: hubs) {
         case .refused(let why):
             return .failure(UsbProblem(why))
+        case .refusedShared(let why, let f):
+            return .failure(UsbProblem(why, foreign: f))
         case .targets(let t):
             let r = UsbRemembered(devices: key(devices), targets: t)
             return .success((t, saved == r ? nil : r))
@@ -459,6 +469,22 @@ public enum UsbSwitch {
             return .success((r.targets, nil))
         }
     }
+
+    /// The ports to turn back ON when normal planning refuses (a device on one hub vanished after its port went off, so only part of the
+    /// selection is visible): the explicit hub and ports, or the remembered ones for exactly these devices, when uhubctl can still read them.
+    /// Never used to turn anything off: a stale mapping must not choose ports to power down.
+    public static func planForRestore(_ c: UsbSwitchConfig, hubs: [UsbHub], saved: UsbRemembered?) -> Result<[UsbTarget], UsbProblem> {
+        let devices = deviceIDs(c)
+        let targets: [UsbTarget]
+        if let t = explicitTarget(c) { targets = [t] }
+        else if let r = saved, r.devices == key(devices) { targets = r.targets }
+        else { return .failure(UsbProblem("Daylit has no remembered ports for these devices")) }
+        if case .failure(let f) = state(of: targets, in: hubs) { return .failure(f) }
+        return .success(targets)
+    }
+
+    /// When uhubctl's dry run could not be read, nothing is known about what else is on the ports: say so rather than say nothing.
+    public static let networkUnknownWarning = "Daylit could not check whether a network adapter is on these ports. If one is, your network connection will drop while the devices are off."
 
     /// IORegistry keeps listing a device for a while after its port went off (and not one behind a downstream hub), at its old
     /// location. When uhubctl reports every saved port off, a configured device listed under one of them is that leftover, not a

@@ -601,9 +601,14 @@ and on together*, tick the devices to switch, check the menu name (default: the 
   so (read from `ioreg -r -c IOUSBHostDevice -l -a`). If the selection would switch one off, including one on the companion
   USB3 hub that `uhubctl` switches with the same port number, the pane says "This also turns off <adapter>: your network connection
   will drop while the devices are off." before Save, and Save asks you to confirm. The menu item and `⌃⌥⌘U` never block; the first
-  turn-off after such a save shows the same note once. `Daylit --usb off` prints it to stderr and goes ahead.
-- Removing the switch (nothing ticked, then *Remove USB Power*) while its ports are off asks first: *Turn On and Remove*, *Remove Anyway* or
-  Cancel, so devices are not left without power and without a way to turn them on.
+  turn-off after such a save shows the same note once. `Daylit --usb off` prints it to stderr and goes ahead; when uhubctl's dry run
+  cannot be read, it warns that a network adapter may be on the ports.
+- Changing or removing the selection (*Save*, or nothing ticked and *Remove USB Power*) while the saved devices' ports are off, partly off or
+  unreadable asks first: *Turn On and Save/Remove*, *Save/Remove Anyway* or Cancel, so devices are not left without power and without a way to
+  turn them on. Turn On acts on the config the window showed; if the file changed since, nothing is switched and you are asked to reopen
+  Settings. The network confirmation is asked for what is actually saved, after that. The rows are locked while a save is working.
+- When the devices cannot be listed, the pane says whether uhubctl or ioreg failed or timed out (Try Again) or no hub can switch ports.
+- With only one *Save* in the footer: when other Settings pages have unsaved edits, it writes the USB selection first and then those edits.
 - While Daylit has not read the ports' state, the menu item says `Checking <name>…` and does nothing but look again; if the read
   failed it says `<name>: USB power unavailable` and opens this pane.
 - Without `uhubctl` the pane explains what it needs, shows `brew install uhubctl` with *Copy*, *Open Terminal*, *Get Homebrew* and *Check Again*, and the gear-menu item and `⌃⌥⌘U` are not
@@ -638,7 +643,8 @@ built; a device that IORegistry still lists is not proof it is working. After *o
   while it is off is seen only through IORegistry, and not at all if that does not list it either.
 - If the mic is on and the webcam off (or the other way round), the item says `Turn On <name>` and turns everything on.
 - The app and `--usb` take turns through a lock file (`usb-switch.lock` next to the saved mapping); every hub is read back after
-  a switch, including after a failure part-way; the message then names the ports that did switch.
+  a switch, including after a failure part-way; the message then names the ports that did switch. If devices on two hubs left the
+  second hub unswitched and the first one's device vanished, *Turn On* still works from the remembered ports (it never uses them to turn off).
 - `uhubctl` runs off the main thread with a deadline. Each action and its result is a `usb switch:` line in the log.
 - **Quitting Daylit leaves the ports as they are**: if you turned the devices off, they stay off until you turn them on
   (menu, shortcut or `Daylit --usb on`). Daylit never turns them back on by itself.

@@ -61,7 +61,7 @@ enum UsbSwitchRun {
         guard let r = exec(path, [], deadline: 10) else { return .failure(.init("uhubctl did not answer")) }
         guard r.status == 0 else { return .failure(.init("uhubctl failed (exit \(r.status))" + (r.err.isEmpty ? "" : ": \(r.err)"))) }
         let hubs = UsbSwitch.parseStatus(String(decoding: r.out, as: UTF8.self))
-        if hubs.isEmpty { return .failure(.init("uhubctl lists no hub whose ports can be switched")) }
+        if hubs.isEmpty { return .failure(.init("uhubctl lists no hub whose ports can be switched", noHub: true)) }
         guard let i = exec("/usr/sbin/ioreg", ["-p", "IOUSB", "-l", "-a"], deadline: 10), i.status == 0, let seen = UsbSwitch.parseIORegistry(i.out) else {
             return .failure(.init("Daylit could not read the USB devices from ioreg, so it cannot tell what else is on the ports; nothing was switched"))
         }
@@ -85,7 +85,7 @@ enum UsbSwitchRun {
     /// of every target), without any `-a`. A failed or incomplete dry run is a refusal. Nothing is written. Off the main thread.
     static func canSave(_ c: UsbSwitchConfig) -> UsbSaveVerdict {
         switch plan(c) {
-        case .failure(let f): return UsbSaveVerdict(reason: f.text)
+        case .failure(let f): return UsbSaveVerdict(reason: f.text, foreign: f.foreign)
         case .success(let p):
             var adapters: [UsbNetworkAdapter] = []
             for t in p.targets {
@@ -109,20 +109,26 @@ enum UsbSwitchRun {
         let devices: [String]      // what may sit on the ports: the configured devices
         let inv: Inventory
         let remember: UsbRemembered?   // a mapping found live that differs from the saved one; only a switch saves it
+        var restored = false           // the ports are the remembered ones, used because normal planning refused: only for turning ON
     }
 
     private static func readRemembered() -> UsbRemembered? { UsbSwitch.decode(try? Data(contentsOf: rememberedURL)) }
 
     /// Which ports to switch: the explicit ones, the devices' ports found now, or, when none of the devices is visible, the
     /// ones remembered from when they were on. Writes nothing.
-    private static func plan(_ c: UsbSwitchConfig) -> Result<Plan, UsbSwitch.UsbProblem> {
+    private static func plan(_ c: UsbSwitchConfig, restore: Bool = false) -> Result<Plan, UsbSwitch.UsbProblem> {
         guard let path = uhubctl else { return .failure(.init(missing)) }
         let inv: Inventory
         switch inventory(path) { case .success(let i): inv = i; case .failure(let f): return .failure(f) }
         let devices = UsbSwitch.deviceIDs(c)
         // The same planning the setup pane's Save asks: one rule for what gets switched.
         switch UsbSwitch.plan(c, hubs: inv.hubs, seen: inv.seen, saved: readRemembered()) {
-        case .failure(let f): return .failure(f)
+        case .failure(let f):
+            // Part of the selection can vanish once its port is off (two hubs): turning back on goes by the remembered ports.
+            if restore, case .success(let t) = UsbSwitch.planForRestore(c, hubs: inv.hubs, saved: readRemembered()) {
+                return .success(Plan(path: path, targets: t, devices: devices, inv: inv, remember: nil, restored: true))
+            }
+            return .failure(f)
         case .success(let r): return .success(Plan(path: path, targets: r.targets, devices: devices, inv: inv, remember: r.remember))
         }
     }
@@ -170,7 +176,7 @@ enum UsbSwitchRun {
     static func status(_ c: UsbSwitchConfig) -> Outcome {
         let name = UsbSwitch.displayName(c)
         return withLock(wait: 3) {
-            switch plan(c) {
+            switch plan(c, restore: true) {
             case .failure(let f): Log.write("usb switch: \(name): \(f.text)"); return Outcome(ok: false, message: f.text, state: nil)
             case .success(let p):
                 guard case .success(let s) = UsbSwitch.state(of: p.targets, in: p.inv.hubs) else { return Outcome(ok: false, message: "could not read the port state", state: nil) }
@@ -191,9 +197,10 @@ enum UsbSwitchRun {
     private static func setLocked(_ c: UsbSwitchConfig, name: String, on want: Bool?, current: () -> UsbSwitchConfig?, warn: (String) -> Void) -> Outcome {
         func fail(_ why: String, _ state: UsbState? = nil) -> Outcome { Log.write("usb switch: \(name): \(why)"); return Outcome(ok: false, message: why, state: state) }
         let p: Plan
-        switch plan(c) { case .success(let x): p = x; case .failure(let f): return fail(f.text) }
+        switch plan(c, restore: want != false) { case .success(let x): p = x; case .failure(let f): return fail(f.text) }
         guard case .success(let before) = UsbSwitch.state(of: p.targets, in: p.inv.hubs) else { return fail("could not read the port state") }
         let on = want ?? UsbSwitch.turnsOn(from: before)
+        if p.restored && !on { return fail("Daylit can only see part of these devices now, so it will not guess which ports to turn off; turn them on first") }
         let goal: UsbState = on ? .on : .off
         if before == goal { Log.write("usb switch: \(name) is already \(word(goal))"); return Outcome(ok: true, message: "\(name) is already \(word(goal))", state: goal) }
         // The mapping is saved before power goes off: with the devices off nothing can find the ports again. No save, no off.
@@ -211,15 +218,19 @@ enum UsbSwitchRun {
         var warning: String?
         if !on {
             var found: [UsbNetworkAdapter] = []
-            for t in p.targets { if case .success(let dry) = dryRun(p, t) { for a in UsbSwitch.networkAdapters(in: dry, seen: p.inv.seen) where !found.contains(a) { found.append(a) } } }
-            if let w = UsbSwitch.networkWarning(found) { warning = w; Log.write("usb switch: \(name): \(w)"); warn(w) }
+            var unknown = false
+            for t in p.targets {
+                if case .success(let dry) = dryRun(p, t) { for a in UsbSwitch.networkAdapters(in: dry, seen: p.inv.seen) where !found.contains(a) { found.append(a) } }
+                else { unknown = true }
+            }
+            if let w = UsbSwitch.networkWarning(found) ?? (unknown ? UsbSwitch.networkUnknownWarning : nil) { warning = w; Log.write("usb switch: \(name): \(w)"); warn(w) }
         }
         var failure: String?
         var done: [UsbTarget] = []
         for t in p.targets {
             // Right before each write: the config, the layout and the foreign-device check again.
             if current() != c { failure = "the usbSwitch config changed; cancelled"; break }
-            guard case .success(let fresh) = plan(c), fresh.targets == p.targets else { failure = "the USB layout changed while switching; stopped"; break }
+            guard case .success(let fresh) = plan(c, restore: p.restored), fresh.targets == p.targets else { failure = "the USB layout changed while switching; stopped"; break }
             if let why = checkWrite(fresh, t, fresh.inv) { failure = why; break }
             let args = UsbSwitch.arguments(t, on: on)
             Log.write("usb switch: \(name): turning \(on ? "on" : "off") (uhubctl \(args.joined(separator: " ")))")
@@ -313,7 +324,13 @@ enum UsbSwitchRun {
     }
 
     /// `on` nil: the opposite of the real state (the shortcut). `done` is told whether the switch went through (Remove asks).
-    func request(on: Bool?, done: ((Bool) -> Void)? = nil) {
+    /// `expecting`: the config the caller showed the user; when the controller's has changed since (the file was edited elsewhere),
+    /// nothing is switched.
+    func request(on: Bool?, expecting: UsbSwitchConfig? = nil, done: ((Bool) -> Void)? = nil) {
+        if let expecting, expecting != config {
+            ScreenOff.report("The USB Power settings changed since this window was opened. Close and reopen Settings, then try again.")
+            done?(false); return
+        }
         guard enabled, let c = config, !busy else { NSSound.beep(); done?(false); return }
         busy = true
         q.async {

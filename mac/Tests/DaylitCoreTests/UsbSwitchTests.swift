@@ -110,14 +110,14 @@ final class UsbSwitchTests: XCTestCase {
     func testRefusesAPortThatAlsoCarriesAnotherDevice() {
         var seen = Self.seen
         seen.append(UsbSeen(id: "1234:5678", location: "1-1.3.2.1", isHub: false))   // a keyboard on the same downstream hub
-        guard case .refused(let why) = UsbSwitch.resolve(devices: [Self.webcam, Self.mic], seen: seen, hubs: hubs) else { return XCTFail() }
+        guard case .refusedShared(let why, _) = UsbSwitch.resolve(devices: [Self.webcam, Self.mic], seen: seen, hubs: hubs) else { return XCTFail() }
         XCTAssertTrue(why.contains("1234:5678"), why)
     }
 
     func testRefusesWhenUhubctlShowsAnotherDeviceOnThePort() {
         // The mic's port shows a device that is not in the list (the list names only the webcam and a mic with another ID).
         let r = UsbSwitch.resolve(devices: [Self.webcam, "0fd9:0071"], seen: Self.seen + [UsbSeen(id: "0fd9:0071", location: "1-1.3.3", isHub: false)], hubs: hubs)
-        guard case .refused(let why) = r else { return XCTFail("\(r)") }
+        guard case .refusedShared(let why, _) = r else { return XCTFail("\(r)") }
         XCTAssertTrue(why.contains("0fd9:0070"), why)
     }
 
