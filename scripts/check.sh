@@ -44,11 +44,10 @@ no_warnings() {   # <log> : fails when the build log has a compiler warning
 
 mac_build() {
   # A clean compile in a scratch folder: an incremental build does not repeat a warning from a file it
-  # did not recompile. Then build.sh, which wraps and signs the app the way a user gets it.
-  (cd mac && swift build -c release --product Daylit --scratch-path "$tmp/swift-build") >"$tmp/mac-build.out" 2>&1 ||
+  # did not recompile. Build and sign the app from that same compile.
+  DAYLIT_SCRATCH="$tmp/swift-build" mac/build.sh "$tmp/app" >"$tmp/mac-build.out" 2>&1 ||
     { cat "$tmp/mac-build.out"; return 1; }
-  no_warnings "$tmp/mac-build.out" || return 1
-  mac/build.sh "$tmp/app"
+  no_warnings "$tmp/mac-build.out"
 }
 
 win_build() {

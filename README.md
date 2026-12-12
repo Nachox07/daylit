@@ -228,7 +228,8 @@ iCloud bringing it over. macOS only: Windows keeps its own file.
 ## Contributing
 
 Build, test and screenshot steps for both apps are in [CONTRIBUTING.md](CONTRIBUTING.md). Both apps
-share their rules and have unit tests that run in CI on every push.
+share their rules and have unit tests that run in CI for affected platforms on pull requests and for both
+platforms on pushes to `main`.
 
 Daylit is built with [Claude Code](https://www.anthropic.com/claude-code) as a coding assistant,
 which is why Claude shows up as a co-author on commits. Every change is tested on real monitors, on
