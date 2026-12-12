@@ -94,7 +94,7 @@ static class Cli {
                 lightsNotes.Add($"monitor \"{m.Match}\": nightLights needs homeAssistant.lights; without it the lights count as off");
             return new { match = m.Match, label = m.Label, connected = hit?.Friendly };
         }).ToList();
-        bool tokenStored = cfg.Effective == Source.HomeAssistant && Cred.ReadUsable(cfg.TokenName) != null;   // presence only, never printed
+        bool tokenStored = cfg.Effective == Source.HomeAssistant && Cred.Stored(cfg.TokenName);
         var notes = new List<string>();
         notes.AddRange(lightsNotes);
         if (!exists) notes.Add("no config.json: Daylit runs with sliders and hotkeys only");
@@ -116,7 +116,7 @@ static class Cli {
             // the numbers in use, defaults included
             tuning = TuningField.All.ToDictionary(f => f.Id, f => TuningField.SetValues(cfg.Tuning).GetValueOrDefault(f.Id, f.Default))
                 .Append(new KeyValuePair<string, double>("theme.room", cfg.Tuned.Room ? 1 : 0)).ToDictionary(),
-            homeAssistant = cfg.Effective == Source.HomeAssistant ? new { url = cfg.HomeAssistant?.Url, tokenName = cfg.TokenName, tokenStored, push = PushRule.IsOn(cfg.HomeAssistant?.Push) } : null,
+            homeAssistant = cfg.Effective == Source.HomeAssistant ? new { url = "[redacted]", tokenName = cfg.TokenName, tokenStored, push = PushRule.IsOn(cfg.HomeAssistant?.Push) } : null,
         };
         return (JsonSerializer.Serialize(result, Out), problems.Count == 0 ? 0 : 1);
     }

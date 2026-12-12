@@ -20,6 +20,8 @@ sealed record Inputs(double Elev, double Pos, bool Lights, double Bri, double Sa
     /// Per monitor: Home Assistant's own [day, blindDown, night, nightLights] (-1 where it has no value), for the Settings
     /// chart; null when these inputs did not come from Home Assistant.
     public double[][]? FromHa { get; init; }
+    /// `Elev` is Home Assistant's own sun reading (not the computed sun or the night substitute for a missing entity).
+    public bool ElevReported { get; init; }
     /// Configured entities Home Assistant does not have (autoSwitch, sun); empty when none is missing.
     public IReadOnlyList<string> Missing { get; init; } = [];
 }
@@ -78,7 +80,7 @@ static class HAClient {
             // A sun entity Home Assistant does not have: the computed sun when there is a location, else night as before.
             double elev = a.elev ?? (c.Location is { } loc ? Sun.Elevation(DateTimeOffset.UtcNow, loc.Latitude, loc.Longitude) : -10);
             var missing = HaTemplate.Missing(h, a.elev == null, a.auto == null);
-            return new Inputs(elev, a.pos, a.lights, a.bri, a.sat, levels, a.auto, !string.IsNullOrWhiteSpace(h.Cover)) { Remote = remote, Light = a.light, LightAge = a.lightAge, LightUnit = a.lightUnit, FromHa = a.m.Select(v => v[..4]).ToArray(), Missing = missing };
+            return new Inputs(elev, a.pos, a.lights, a.bri, a.sat, levels, a.auto, !string.IsNullOrWhiteSpace(h.Cover)) { ElevReported = a.elev != null, Remote = remote, Light = a.light, LightAge = a.lightAge, LightUnit = a.lightUnit, FromHa = a.m.Select(v => v[..4]).ToArray(), Missing = missing };
         } catch { LastError = "Unexpected answer from Home Assistant"; Transient = false; return null; }
     }
 
