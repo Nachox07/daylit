@@ -501,7 +501,7 @@ struct ShortcutsPane: View {
     func apply(_ u: HotKeys.Combo, _ d: HotKeys.Combo, _ t: HotKeys.Combo) {
         stop()
         let hot = HotKeys.shared
-        let fixed = hot.fixed.map { f in (f.combo, f.id == 10 ? "Sleep screens" : f.id == 11 ? "USB switch" : "Monitor \(f.what)") }
+        let fixed = hot.fixed.map { f in (f.combo, f.id == 10 ? "Sleep screens" : f.id == 11 ? "USB Power" : "Monitor \(f.what)") }
         let all: [(HotKeys.Combo, String)] = [(u, "Brighter"), (d, "Dimmer"), (t, "Light / dark mode"), (HotKeys.inputCombo, "Switch input")] + fixed
         if let c = ShortcutRule.clash(all.map { ($0.0.key, $0.0.mods) }) {
             let fixedName = { (n: String) in c.second >= 3 ? n + " (\(all[c.second].0.text), fixed)" : n }

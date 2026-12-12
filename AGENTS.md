@@ -142,14 +142,14 @@ computer right now, or no token stored yet) and which config entry matched which
   `homeAssistant.url` or `tokenName` changed on another Mac (or by hand in the file) waits for the user to
   choose **Use** in the panel before the token goes there; a URL changed in the Settings window does not.
 - Hotkeys default to `Ctrl+Alt+PgUp/PgDn` on Windows and `⌃⌥⌘↑/↓` on macOS (+Shift for steps of 1);
-  gear menu → *Keyboard Shortcuts…* (the *Keyboard Shortcuts* pane of Settings; it also lists the fixed shortcuts: sleep, turn off, switch input, volume, the USB
-  switch; the list is `ShortcutList` in `Rules.swift` / `Rules.cs`, shared by the window and the menu labels). `⌃⌥⌘D` / `Ctrl+Alt+D` switch light and dark mode (same switch as the
+  gear menu → *Keyboard Shortcuts…* (the *Keyboard Shortcuts* pane of Settings; it also lists the fixed shortcuts: sleep, turn off, switch input, volume, USB
+  Power; the list is `ShortcutList` in `Rules.swift` / `Rules.cs`, shared by the window and the menu labels). `⌃⌥⌘D` / `Ctrl+Alt+D` switch light and dark mode (same switch as the
   gear menu item). On macOS the brightness keys also work once the user grants
   Accessibility permission; on Windows a keyboard's own brightness keys work with no setup.
 - When a newer release is out the panel says so (*Download*, *What's new*, *Not now*); gear menu →
   *Check for Updates…* (or Settings → General → *Check Now*) checks right away. Daylit never installs anything itself. Settings → General → *About*
   shows the installed version; `--version` prints it.
-- macOS only: an optional `usbSwitch` block (`{ "name": "Webcam & Mic", "devices": ["0fd9:0070", "046d:085c"] }`, or `hub` and `ports`) adds a gear-menu item, `⌃⌥⌘U` and `--usb status|off|on` that switch those USB devices off and on through `uhubctl` ([docs/setup.md → USB switch](docs/setup.md#usb-switch-macos)). Windows ignores the key. Settings → USB Switch sets it without editing JSON (tick devices, Save; it writes only `devices` and `name` in the file's own text, checks the selection with the switch's own plan, never switches a port); without `uhubctl` the item and `⌃⌥⌘U` are not offered. `--usb off|on` changes the user's real devices (their mic and webcam): run it only when the user asks; `--usb status` only reads.
+- macOS only: an optional `usbSwitch` block (`{ "name": "Webcam & Mic", "devices": ["0fd9:0070", "046d:085c"] }`, or `hub` and `ports`) adds a gear-menu item, `⌃⌥⌘U` and `--usb status|off|on` that switch those USB devices off and on through `uhubctl` ([docs/setup.md → USB Power](docs/setup.md#usb-power-macos)). The feature is called USB Power; the key `usbSwitch` and the flag `--usb` keep their names for compatibility. Windows ignores the key. Settings → USB Power sets it without editing JSON (tick devices, Save; it writes only `devices` and `name` in the file's own text, checks the selection with the switch's own plan, never switches a port; a selection that would turn off a network adapter such as Ethernet shows a warning and asks to confirm on Save, and `--usb off` prints the same warning to stderr); without `uhubctl` the item and `⌃⌥⌘U` are not offered. `--usb off|on` changes the user's real devices (their mic and webcam): run it only when the user asks; `--usb status` only reads.
 - macOS only: `--tv on|off|status` is TV mode for streaming to a 16:9 TV ([docs/setup.md → TV mode](docs/setup.md#tv-mode-for-streaming-macos)).
   It takes over the screens, so run it only when the user asks, never during their stream.
 - macOS only: Settings → *Layouts* saves and applies screen arrangements (main screen, positions, mirroring, each mode) by display ID, with the 15-second *Keep* / *Go Back*; Settings → *Screens* has *Mirror* and *Turn Off (Keep USB)* per screen ([docs/setup.md → Display layouts](docs/setup.md#display-layouts-and-turning-a-display-off-macos)). Mirror mirrors the screen into the main one, for Daylit only; it is not a power-off. These change the user's real screens: never drive them from a script or test, only ask the user to try them.
@@ -166,7 +166,7 @@ computer right now, or no token stored yet) and which config entry matched which
   capture yourself: it needs the user's Screen Recording permission.
 - On macOS, right-click or control-click on the menu-bar icon shows the gear menu's items (one list in
   `GearMenu.swift` feeds both); a left click opens the panel.
-- The gear menu's *Settings…* window (sidebar: Brightness, Automatic, Home Assistant, Appearance; Screens, Resolution, Layouts, Virtual Screens & TV Mode, USB Switch; General) lets the user change the source, location, levels, contrast (DDC
+- The gear menu's *Settings…* window (sidebar: Brightness, Automatic, Home Assistant, Appearance; Screens, Resolution, Layouts, Virtual Screens & TV Mode, USB Power; General) lets the user change the source, location, levels, contrast (DDC
   monitors), dim below minimum, software brightness and Home Assistant entities later without editing JSON; it keeps every other key in the file.
 - "Open at sign-in" / "Open at login" and *Pause on battery* are in Settings → General (they apply at once; so does
   *Automatically check for updates*); *Light or dark mode from daylight* is in the gear menu and in Settings → Appearance. The gear menu
