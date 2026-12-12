@@ -24,7 +24,8 @@ import DaylitCore
         didSet { if problem != LocalNetworkBlock.message { localNetworkBlocked = false } }   // Open Settings only under its own message
     }
     @Published var localNetworkBlocked = false   // the problem is macOS's Local Network permission: the panel offers Open Settings
-    @Published var accessibilityNeeded = false   // brightness keys wait for Accessibility permission: the panel offers Open Settings
+    @Published var accessibilityNeeded = false   // brightness keys wait for Accessibility permission: the panel explains and offers Allow Brightness Keys…
+    @Published var accessibilityHintDismissed = UserDefaults.standard.bool(forKey: "accessibilityHintDismissed")
     /// The Home Assistant address or token name changed underneath (iCloud, a hand edit): the panel asks before the
     /// token goes there (DaylitCore.TokenDestinationRule). nil: nothing to ask, or "Not now" for the hour.
     @Published var tokenQuestion: String?
@@ -121,7 +122,7 @@ import DaylitCore
     init() {
         corrections = Self.loadCorrections()
         reload()
-        if ProcessInfo.processInfo.environment["DAYLIT_NO_KEYS"] != "1" { Keys.shared.start(self) }   // tests: no Accessibility prompt
+        if ProcessInfo.processInfo.environment["DAYLIT_NO_KEYS"] != "1" { Keys.shared.start(self) }   // tests: no key tap
         HotKeys.shared.start({ [weak self] up, fine in self?.hotkey(up: up, fine: fine) }, theme: { [weak self] in self?.toggleDark() },
                             input: { [weak self] in self?.inputHotkey() },
                             fixed: { [weak self] id in if id == 9 { ScreenOff.shared.hotkey() } else if id == 10 { ScreenOff.shared.sleepHotkey() } else if id == 11 { UsbSwitchController.shared.request(on: nil) } else { self?.volumeHotkey(up: id == 7) } })
@@ -1371,4 +1372,12 @@ import DaylitCore
 /// A monitor's Home Assistant level helpers as one key (HACacheRule.levelsKey).
 private func levelsKey(_ h: MonitorHA?) -> String? {
     HACacheRule.levelsKey(day: h?.day, blindDown: h?.blindDown, night: h?.night, nightLights: h?.nightLights)
+}
+
+extension Daylit {
+    /// "Not now" on the panel's explanation; Settings → Keyboard Shortcuts keeps offering the button.
+    func dismissAccessibilityHint() {
+        accessibilityHintDismissed = true
+        UserDefaults.standard.set(true, forKey: "accessibilityHintDismissed")
+    }
 }

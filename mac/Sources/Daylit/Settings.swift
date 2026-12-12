@@ -311,7 +311,8 @@ struct SettingsView: View {
         case .shortcuts:
             ShortcutsPane(up: HotKeys.shared.up, down: HotKeys.shared.down, theme: HotKeys.shared.theme,
                           fixedRows: ShortcutList.rows(inputSwitching: m.inputSwitchingSetUp, volume: m.mons.contains { $0.volume != nil },
-                                                       usbName: UsbSwitchController.shared.enabled ? UsbSwitchController.shared.name : nil))
+                                                       usbName: UsbSwitchController.shared.enabled ? UsbSwitchController.shared.name : nil),
+                          accessibilityNeeded: m.accessibilityNeeded)
         case .general: generalPane
         }
     }

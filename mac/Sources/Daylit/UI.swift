@@ -61,13 +61,17 @@ struct Panel: View {
                     }
                     .controlSize(.small)
                 }
-            } else if m.accessibilityNeeded {   // lower priority than any real problem
-                Label(AccessibilityPrompt.message, systemImage: "keyboard")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button("Open Settings") {
-                    if let u = URL(string: AccessibilityPrompt.settingsURL) { NSWorkspace.shared.open(u) }
+            } else if AccessibilityPrompt.shouldExplain(trusted: !m.accessibilityNeeded, dismissed: m.accessibilityHintDismissed) {   // lower priority than any real problem
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(AccessibilityPrompt.message, systemImage: "keyboard").font(.caption.weight(.semibold))
+                    Text(AccessibilityPrompt.detail).font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Button(AccessibilityPrompt.buttonTitle) { Keys.shared.requestAccess() }
+                        Button("Not now") { m.dismissAccessibilityHint() }
+                    }
+                    .controlSize(.small)
                 }
-                .controlSize(.small)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(14)
@@ -452,9 +456,17 @@ struct ShortcutsPane: View {
     @State var monitor: Any? = nil
     /// The list of fixed shortcuts (ShortcutList.rows), made by the caller from the model's current state.
     let fixedRows: [ShortcutRow]
+    /// True while the Accessibility permission for the keyboard's brightness keys is missing.
+    var accessibilityNeeded = false
 
     var body: some View {
         Form {
+            if accessibilityNeeded {
+                Section {
+                    Text(AccessibilityPrompt.detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button(AccessibilityPrompt.buttonTitle) { Keys.shared.requestAccess() }
+                } header: { Text(AccessibilityPrompt.message) }
+            }
             Section {
                 LabeledContent("Brighter") { box(0, up) }
                 LabeledContent("Dimmer") { box(1, down) }

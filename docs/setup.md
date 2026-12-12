@@ -274,7 +274,7 @@ The Settings window's *Home Assistant* pane has the field and shows what the sen
 </p>
 
 - macOS: the keyboard's brightness keys change the monitor holding the focused window (they need
-  Accessibility permission; the built-in screen keeps working as usual). `⌃⌥⌘↑/↓` work without that
+  Accessibility permission, which Daylit explains in the panel and asks for only when you press *Allow Brightness Keys…*; the built-in screen keeps working as usual). `⌃⌥⌘↑/↓` work without that
   permission. Add `⇧` for steps of 1.
 - Windows: `Ctrl+Alt+PgUp/PgDn`, plus `Shift` for steps of 1. A keyboard with its own brightness keys (the standard
   HID *brightness up/down* keys, often on `Fn`) works too, also with `Shift`, with no setup; held down, they repeat at the system keyboard delay and speed (Settings → Accessibility → Keyboard), like the shortcuts. Windows may still show its own
@@ -1031,7 +1031,7 @@ capture; removing a screen closes the windows showing it.
 
 | Permission | Asked when | Needed for |
 |---|---|---|
-| Accessibility | first start | the keyboard's brightness keys |
+| Accessibility | when you press *Allow Brightness Keys…* (panel or Settings → Keyboard Shortcuts), never at launch | the keyboard's brightness keys only; `⌃⌥⌘↑/↓`, sliders and everything else work without it |
 | Local Network | first contact with Home Assistant | reaching Home Assistant on your network |
 | Automation (System Events) | first light/dark switch | light/dark mode |
 | Screen Recording | opening a screen in a window (Settings → Screens) | the live picture in the window; nothing else records |
