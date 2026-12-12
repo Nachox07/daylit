@@ -3,6 +3,53 @@
 Daylit runs with no setup: it finds your external monitors and gives you a slider and keys for each.
 This page covers everything else: automatic mode, Home Assistant, permissions and troubleshooting.
 
+## Uninstall
+
+1. In Daylit's Settings → General, turn off **Open at login** (macOS) or **Open at sign-in** (Windows).
+   If Daylit is gone, remove it from System Settings → General → **Login Items** (or **Login Items & Extensions**)
+   → **Open at Login** on macOS, if listed. On Windows, delete the `Daylit` value in Registry Editor under
+   `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`.
+2. If you plan to delete your config, you can have Daylit restore the previous color profile while it
+   is open. In Settings → Brightness → **More**, choose **Don't change** for the profile (both modes
+   if enabled) and click **Save**. This clears your saved choices. If you plan to keep your config,
+   use step 4. On Windows, Daylit hides the profile picker and skips profile restoration while the
+   monitor is in HDR. Use step 4 for those monitors too.
+3. If Daylit's USB switch has ports off on macOS, choose **Turn On** for that switch in the gear menu.
+   Wait until you confirm all its ports are on and the devices are back. Keep
+   `~/Library/Application Support/Daylit/usb-switch.json` until then. Choose **Quit Daylit** from
+   the gear menu (or **Quit** from the Windows tray menu).
+   Quitting restores screens Daylit turned off and the color tables it changed for software dimming.
+   On macOS it also removes Daylit's virtual screens.
+4. If you need to restore a profile by hand, do it after quitting. On macOS, select the
+   monitor in System Settings → **Displays** → **Color profile** and choose its original or
+   recommended profile. On Windows, turn off HDR temporarily for that monitor if it is on. Open
+   **Color Management** (`colorcpl`), select the monitor under **Devices**, and choose **Set as Default
+   Profile** for the original profile. To use the system default, clear **Use my settings for this device**.
+   Keep `%LOCALAPPDATA%\Daylit\color-undo.json` until you confirm the reset. It records the previous
+   profile and the associations Daylit added.
+   [Apple's display profile guide](https://support.apple.com/en-au/guide/mac-help/mchlf3ddc60d/mac) ·
+   [Windows Color Management steps](https://learn.microsoft.com/en-us/answers/questions/3177255/windows-icc-profile-unable-to-persist-when-connect)
+5. If you used Home Assistant, remove the stored credential after quitting. Settings → Home Assistant →
+   **Token…** shows its name and can replace it. To delete it, use **Keychain Access** → **login** on macOS.
+   Delete the generic password `daylit-home-assistant` (usually account `homeassistant`). On Windows, open
+   **Credential Manager** → **Windows Credentials** → **Generic Credentials** and remove `daylit-home-assistant`.
+   If you set `homeAssistant.tokenName`, use that name. You can delete the item with its password hidden.
+   [Microsoft's Credential Manager guide](https://support.microsoft.com/en-us/windows/security/credential-manager-in-windows)
+6. Keep your config, saved layouts and brightness corrections unless you want to erase them.
+   On macOS, the local config is `~/.config/daylit/config.json`. Keep any
+   `~/.config/daylit/config.local-backup.json` too. If you set `DAYLIT_CONFIG`, keep the file it
+   points to even if it is inside a Daylit folder. If you use iCloud, deleting
+   `~/Library/Mobile Documents/com~apple~CloudDocs/Daylit/config.json` removes the settings for
+   other Macs that sync it. Keep `layouts.json` and `corrections.json` in
+   `~/Library/Application Support/Daylit`. On Windows, keep `%APPDATA%\Daylit\config.json` and
+   `%LOCALAPPDATA%\Daylit\corrections.json`.
+7. On macOS, run `brew uninstall --cask daylit` if you installed Daylit with Homebrew. Leave out
+   `--zap` unless you want to delete your local config. For other Mac installs, remove `Daylit.app`
+   from its install location (usually `/Applications` or `~/Applications`). On Windows, delete
+   `Daylit.exe` and the files that came with it. Remove the folder itself only if it contains only
+   Daylit's app files. You can also remove `daylit.log` from `~/Library/Logs/Daylit` on macOS or
+   `%LOCALAPPDATA%\Daylit` on Windows.
+
 ## Settings window
 
 <p align="center">
@@ -918,6 +965,7 @@ Daylit does not have; building from source is the way to trust only what you hav
 Settings → *Resolution* has, for each external monitor: a slider over the sizes macOS offers for it
 (*Looks like 2560 × 1440*), a *Sharp text* switch (double-density modes, where macOS lists any), and
 the refresh rates that size offers. The slider applies when you let go.
+VoiceOver reads the monitor name and the selected size in points.
 
 - Every change starts as a trial: it is applied for Daylit only, so macOS puts the old mode back by itself
   if Daylit quits or crashes. The pane shows *Keep* and *Go Back*; with no answer in 15 seconds the screen
@@ -930,6 +978,9 @@ the refresh rates that size offers. The slider applies when you let go.
   one needs a virtual screen, which Daylit does not create for a real monitor. Rotation is not offered
   (macOS has no public API for it). The built-in screen is not listed.
 - Nothing is written to `config.json`; macOS remembers the mode itself.
+
+The trial moves keyboard and VoiceOver focus to *Go Back*. Return goes back; to keep, Tab to Keep and press Space.
+VoiceOver announces the trial and gives a warning near five seconds.
 
 ## Display layouts and turning a display off (macOS)
 
@@ -949,7 +1000,7 @@ stays right when cables move. It is kept on this Mac in `~/Library/Application S
   screen is main, no two screens overlap (rotated screens are measured as they sit) and every screen touches another. Otherwise the pane says why and **nothing changes**. The
   change itself is one CoreGraphics configuration; a refusal at any step cancels all of it.
 - Applying works like a resolution change: it is applied for Daylit only, the pane shows *Keep* and
-  *Go Back*, and with no answer in 15 seconds the screens go back to how they were. *Keep* closes the trial before saving, so it cannot revert mid-save; after applying, Daylit reads the screens back, and if macOS moved any, *Keep* saves what it did. If the screens change again during the countdown (a move in System Settings, a plug), *Keep* is refused and everything goes back. A screen whose original resolution is not listed is never unmirrored or put back at the wrong one: it stays turned off, or the rollback stays pending, and Daylit tries again. If a monitor is plugged or unplugged during the trial, the screens still connected are put back and the pane says the rest stays until Daylit quits. macOS also undoes it
+  *Go Back* with the same VoiceOver announcements. Return goes back; to keep, Tab to Keep and press Space. With no answer in 15 seconds the screens go back to how they were. *Keep* closes the trial before saving, so it cannot revert mid-save; after applying, Daylit reads the screens back, and if macOS moved any, *Keep* saves what it did. If the screens change again during the countdown (a move in System Settings, a plug), *Keep* is refused and everything goes back. A screen whose original resolution is not listed is never unmirrored or put back at the wrong one: it stays turned off, or the rollback stays pending, and Daylit tries again. If a monitor is plugged or unplugged during the trial, the screens still connected are put back and the pane says the rest stays until Daylit quits. macOS also undoes it
   if Daylit quits or crashes before you keep it. *Keep* saves it for good. Layouts and resolution changes
   wait for each other, and a layout is not applied while TV mode is on.
 - *Mirror* (per screen, in the same pane; it used to be called *Turn Off*) mirrors that screen into the main one. This is public

@@ -22,6 +22,7 @@ static class Program {
         using var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\Daylit.Show");
         if (!first) { AllowSetForegroundWindow(-1 /* ASFW_ANY */); show.Set(); return 0; }   // let the running copy take focus, so its panel closes on an outside click
         ShowSignal = show;
+        using var quit = new EventWaitHandle(false, EventResetMode.AutoReset, $@"Local\Daylit.Quit.{Environment.ProcessId}");
         WF.Application.EnableVisualStyles();   // tray menu
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
 #pragma warning disable WPF0001   // Fluent theme API is marked experimental
@@ -36,8 +37,12 @@ static class Program {
         TaskScheduler.UnobservedTaskException += (_, e) => { Log.Write("task: " + e.Exception); e.SetObserved(); };
         var v = typeof(Controller).Assembly.GetName().Version?.ToString(3);
         Log.Write($"start: Daylit {(v is null or "0.0.0" ? "dev" : v)}");
-        _ = new Controller(app);
-        app.Run();
+        var controller = new Controller(app);
+        // The installer uses the same cleanup as Quit in the tray menu.
+        var quitWait = ThreadPool.RegisterWaitForSingleObject(quit, (_, _) => app.Dispatcher.BeginInvoke(controller.Quit),
+            null, Timeout.Infinite, executeOnlyOnce: true);
+        try { app.Run(); }
+        finally { quitWait.Unregister(null); }
         return 0;
     }
 }
