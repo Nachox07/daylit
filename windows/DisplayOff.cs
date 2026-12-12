@@ -7,6 +7,7 @@
 // On macOS that is a private SkyLight call, on Windows a detach of the display; both are in the app files, never here.
 // The DDC power code (0xD6) is deliberately not used: its value 5 is the power button.
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace Daylit;
@@ -27,6 +28,24 @@ sealed record DisplayOffEntry(
     [property: JsonPropertyName("key")] string Key,
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("restore")] string Restore);
+
+/// A screen Daylit had turned off when it was ended by something other than the user choosing Quit (a restart or shutdown,
+/// a sign-out, an update or reinstall that stops it). Daylit still turns the screen back on at that exit, for safety, and
+/// writes this so the next start can turn it off again. `At` is when Daylit last held it off (seconds since 1970).
+/// The user's own Quit, and any Turn on, write nothing: that is the user saying "back on".
+sealed record DisplayOffRemembered(string Key, string Name, string Restore, double At) {
+    public DisplayOffEntry Entry => new(Key, Name, Restore);
+}
+
+/// What the start does about one remembered screen on the current enumeration.
+enum RememberStep {
+    /// Not seen active yet, or it is the last screen that shows a picture: look again after the next enumeration.
+    Wait,
+    /// Seen active and another screen shows a picture: turn it off now.
+    TurnOff,
+    /// Never going to apply (already held off, or a built-in screen): forget it.
+    Drop,
+}
 
 /// The screens Daylit holds off, in the order they were turned off.
 sealed class DisplayOffList {
@@ -103,16 +122,61 @@ static class DisplayOff {
         return part.Count == 1 ? part[0] : part.Count == 0 ? -1 : -2;
     }
 
+    /// How long a screen stays remembered after Daylit last held it off, so an old memory cannot surprise the user: 7 days.
+    public const double RememberFor = 7 * 24 * 3600;
+
+    /// What stays remembered: not past RememberFor, not dated in the future (a clock that moved), no repeated or empty key,
+    /// none named in `skip`, at most MaxEntries.
+    public static List<DisplayOffRemembered> StillRemembered(IEnumerable<DisplayOffRemembered> r, double now, IReadOnlyCollection<string>? skip = null) {
+        var seen = new HashSet<string>();
+        return r.Where(x => x.Key.Length > 0 && x.Restore.Length > 0 && double.IsFinite(x.At) && x.At <= now && now - x.At <= RememberFor
+                            && (skip == null || !skip.Contains(x.Key)) && seen.Add(x.Key)).Take(MaxEntries).ToList();
+    }
+
+    /// `active` are the screens that show a picture now, `off` those Daylit holds off. A screen is turned off only once it is seen
+    /// active, and never when that would leave no screen with a picture (Daylit never sleeps or darkens the last screen at start).
+    public static RememberStep RememberedStep(string target, bool builtIn, IReadOnlyCollection<string> active, IReadOnlyCollection<string> off) {
+        if (off.Contains(target)) return RememberStep.Drop;
+        if (!active.Contains(target)) return RememberStep.Wait;
+        return Action(target, builtIn, active, off) switch { TurnOffAction.TurnOff => RememberStep.TurnOff, TurnOffAction.SleepScreens => RememberStep.Wait, _ => RememberStep.Drop };
+    }
+
+    /// What an exit remembers: when it was not the user's Quit, every screen still held off, plus any earlier memory not applied
+    /// yet (its time kept, so the 7 days count from when Daylit last held the screen off). The user's own Quit remembers nothing.
+    public static List<DisplayOffRemembered> RememberAtQuit(bool userQuit, IEnumerable<DisplayOffEntry> held, IEnumerable<DisplayOffRemembered> pending, double now) =>
+        userQuit ? new() : StillRemembered(held.Select(e => new DisplayOffRemembered(e.Key, e.Name, e.Restore, now)).Concat(pending), now);
+
     // The state file.
     sealed class FileModel {
         [JsonPropertyName("off")] public List<DisplayOffEntry?>? Off { get; set; }
+        [JsonPropertyName("remembered")] public JsonElement? Remembered { get; set; }
     }
 
     /// The file for these entries. There is no boot or session stamp on purpose: after a restart or logout the system brings the
     /// screens back itself, and an entry is cleared only when that same monitor (by device path) is seen active, so a stale entry
     /// is harmless and one whose identity cannot be resolved is simply kept.
-    public static string Encode(DisplayOffList list) =>
-        JsonSerializer.Serialize(new FileModel { Off = list.Entries.Cast<DisplayOffEntry?>().ToList() }, new JsonSerializerOptions { WriteIndented = true });
+    public static string Encode(DisplayOffList list, IReadOnlyCollection<DisplayOffRemembered>? remembered = null) {
+        var o = new JsonObject { ["off"] = JsonSerializer.SerializeToNode(list.Entries) };
+        if (remembered is { Count: > 0 }) o["remembered"] = new JsonArray(remembered.Take(MaxEntries).Select(r => (JsonNode)new JsonObject { ["key"] = r.Key, ["name"] = r.Name, ["restore"] = r.Restore, ["at"] = r.At }).ToArray());
+        return o.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    /// The screens a quit that was not the user's remembered, read leniently: anything that is not a list of well-formed items
+    /// (one bad item included) means nothing is remembered, and never costs the `off` entries. Empty when the text cannot be read.
+    public static List<DisplayOffRemembered> DecodeRemembered(string text) {
+        try {
+            var f = JsonSerializer.Deserialize<FileModel>(text);
+            if (f?.Remembered is not { ValueKind: JsonValueKind.Array } a) return [];
+            var r = new List<DisplayOffRemembered>();
+            foreach (var x in a.EnumerateArray()) {
+                if (x.ValueKind != JsonValueKind.Object) return [];
+                if (!x.TryGetProperty("key", out var k) || k.ValueKind != JsonValueKind.String || !x.TryGetProperty("name", out var n) || n.ValueKind != JsonValueKind.String
+                    || !x.TryGetProperty("restore", out var re) || re.ValueKind != JsonValueKind.String || !x.TryGetProperty("at", out var at) || at.ValueKind != JsonValueKind.Number) return [];
+                r.Add(new DisplayOffRemembered(k.GetString()!, n.GetString()!, re.GetString()!, at.GetDouble()));
+            }
+            return r;
+        } catch (JsonException) { return []; }
+    }
 
     /// The screens recorded: null when the file cannot be read. A bad or repeated entry is dropped and the list is cut to `MaxEntries`.
     public static List<DisplayOffEntry>? Decode(string text) {

@@ -178,7 +178,7 @@ and when night starts, and shows each step with the numbers right now
   first (`sleepScreens.delay`, 0 to 60, Settings → General) so you can switch off a Bluetooth keyboard or mouse; choosing it
   again cancels. A wake within 2 seconds from a mouse move or touch puts them back to sleep once, and a keyboard or mouse that
   disconnected within a minute of their going to sleep wakes them when it connects again (`sleepScreens.wakeOnDevices`); the main screen can be (another screen becomes the main one first and gets it back
-  when the screen returns), and everything comes back when Daylit quits
+  when the screen returns), and everything comes back when Daylit quits (a screen it had off when something other than your own *Quit* ended it, such as an update or a restart, is turned off again at the next launch, for up to 7 days)
   ([details](docs/setup.md#turning-a-monitors-picture-off-and-keeping-its-usb-on)).
 - **Dim below the monitor's lowest level**, optional: a per-monitor `dimBelow` (Settings → Brightness → More, or `"dimBelow": 60` in the
   config) extends the one scale downwards. The slider and the automatic levels then run from a darkened picture

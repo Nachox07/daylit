@@ -68,4 +68,57 @@ final class DisplayOffLaunchTests: XCTestCase {
         let gone = ScreenState(id: 1, uuid: "A", name: "Main", main: true, active: false, asleep: false)
         XCTAssertTrue(DisplayOffFlow.mustRestoreAll([gone], off: 1))
     }
+
+    // MARK: remembering a screen across a quit that was not the user's
+
+    let now = 1_000_000.0
+    func mem(_ e: DisplayOff.Entry, ago: Double = 60) -> DisplayOff.Remembered { DisplayOff.Remembered(e, at: now - ago) }
+
+    func testARememberedScreenIsTurnedOffAgainAtLaunch() {
+        let p = DisplayOff.launchPlan([], held: [], active: ["A", "B"], remembered: [mem(b)], now: now)
+        XCTAssertEqual(p.again, [mem(b)])
+        XCTAssertTrue(p.recover.isEmpty && p.held.isEmpty)
+    }
+
+    func testAMemoryExpiresAfterSevenDays() {
+        XCTAssertEqual(DisplayOff.launchPlan([], held: [], active: [], remembered: [mem(b, ago: 7 * 86400)], now: now).again.count, 1)
+        XCTAssertTrue(DisplayOff.launchPlan([], held: [], active: [], remembered: [mem(b, ago: 7 * 86400 + 1)], now: now).again.isEmpty)
+    }
+
+    func testAMemoryDatedInTheFutureIsForgotten() {
+        XCTAssertTrue(DisplayOff.launchPlan([], held: [], active: [], remembered: [mem(b, ago: -10)], now: now).again.isEmpty)
+    }
+
+    func testAScreenWithNoIdentityIsNeverRemembered() {
+        XCTAssertTrue(DisplayOff.launchPlan([], held: [], active: [], remembered: [mem(noSerial)], now: now).again.isEmpty)
+    }
+
+    func testAScreenAlreadyHeldWhileAsleepIsNotAlsoRemembered() {
+        let p = DisplayOff.launchPlan([b], held: ["B"], active: ["A"], remembered: [mem(b), mem(c)], now: now)
+        XCTAssertEqual(p.held, [b]); XCTAssertEqual(p.again, [mem(c)])
+    }
+
+    func testTheIdentityMustMatchBeforeAScreenIsTurnedOff() {
+        XCTAssertEqual(DisplayOff.rememberedIdentity(mem(b), now: "4268-41586-810176066"), .same)
+        XCTAssertEqual(DisplayOff.rememberedIdentity(mem(b), now: "4268-41586-1"), .other)
+        XCTAssertEqual(DisplayOff.rememberedIdentity(mem(b), now: nil), .unreadable)
+        XCTAssertEqual(DisplayOff.rememberedIdentity(mem(noSerial), now: "x"), .other)
+    }
+
+    func testTheUsersQuitForgetsAndAnyOtherQuitRemembers() {
+        XCTAssertEqual(DisplayOff.rememberAtQuit(userQuit: true, held: [b], pending: [mem(c)], now: now), [])
+        XCTAssertEqual(DisplayOff.rememberAtQuit(userQuit: false, held: [b], pending: [], now: now), [DisplayOff.Remembered(b, at: now)])
+        XCTAssertEqual(DisplayOff.rememberAtQuit(userQuit: false, held: [], pending: [mem(c)], now: now), [mem(c)], "an unapplied memory keeps its time")
+    }
+
+    func testTheMemoryRoundTripsAndABadOneMeansNothingRemembered() throws {
+        let data = try XCTUnwrap(DisplayOff.encode(DisplayOff.List(), remembered: [mem(b)]))
+        let r = try XCTUnwrap(DisplayOff.decodeRecord(data))
+        XCTAssertTrue(r.entries.isEmpty); XCTAssertEqual(r.remembered, [mem(b)])
+        for bad in [#""x""#, "5", #"[{"key":"B"}]"#, #"[{"key":"B","name":"n","restore":"2","at":"soon"}]"#, "null"] {
+            let d = Data(#"{"off":[{"key":"B","name":"Dell","restore":"2"}],"remembered":\#(bad)}"#.utf8)
+            let rec = try XCTUnwrap(DisplayOff.decodeRecord(d), bad)
+            XCTAssertEqual(rec.entries.map(\.key), ["B"], bad); XCTAssertTrue(rec.remembered.isEmpty, bad)
+        }
+    }
 }

@@ -132,13 +132,17 @@ public enum DisplayOff {
         /// Keys of the screens a Daylit that quit while every display was asleep was holding off on purpose and could not restore.
         /// Absent in other files. Read leniently: anything that is not a list of text is ignored, and never costs the `off` entries.
         var heldWhileAsleep: [String]?
+        /// Screens a Daylit that was ended by something other than the user's Quit had turned off (see `Remembered`).
+        /// Absent in other files. Read leniently: one bad item means nothing is remembered, and never costs the `off` entries.
+        var remembered: [Remembered]?
 
-        init(off: [Entry], heldWhileAsleep: [String]?) { self.off = off; self.heldWhileAsleep = heldWhileAsleep }
-        enum CodingKeys: String, CodingKey { case off, heldWhileAsleep }
+        init(off: [Entry], heldWhileAsleep: [String]?, remembered: [Remembered]?) { self.off = off; self.heldWhileAsleep = heldWhileAsleep; self.remembered = remembered }
+        enum CodingKeys: String, CodingKey { case off, heldWhileAsleep, remembered }
         init(from d: Decoder) throws {
             let c = try d.container(keyedBy: CodingKeys.self)
             off = try c.decode([Entry].self, forKey: .off)
             heldWhileAsleep = (try? c.decodeIfPresent([String].self, forKey: .heldWhileAsleep)) ?? nil
+            remembered = (try? c.decodeIfPresent([Remembered].self, forKey: .remembered)) ?? nil
         }
     }
 
@@ -146,20 +150,21 @@ public enum DisplayOff {
     /// screens back itself, and an entry is cleared only when that same monitor (by UUID) is seen active, so a stale entry is
     /// harmless and one whose identity cannot be resolved is simply kept. `heldWhileAsleep` is written once, at quit, for the
     /// screens held off on purpose when the displays were asleep and the restore could not run (see `launchPlan`).
-    public static func encode(_ list: List, heldWhileAsleep: [String] = []) -> Data? {
+    public static func encode(_ list: List, heldWhileAsleep: [String] = [], remembered: [Remembered] = []) -> Data? {
         let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return try? e.encode(File(off: list.entries, heldWhileAsleep: heldWhileAsleep.isEmpty ? nil : heldWhileAsleep))
+        return try? e.encode(File(off: list.entries, heldWhileAsleep: heldWhileAsleep.isEmpty ? nil : heldWhileAsleep,
+                                  remembered: remembered.isEmpty ? nil : Array(remembered.prefix(maxEntries))))
     }
 
     /// The screens recorded; nil when the file cannot be read. A bad or repeated entry is dropped and the list is cut to `maxEntries`.
     public static func decode(_ data: Data) -> [Entry]? { decodeRecord(data)?.entries }
 
     /// The screens recorded and which of them the earlier Daylit held off on purpose while the displays slept; nil when unreadable.
-    public static func decodeRecord(_ data: Data) -> (entries: [Entry], heldWhileAsleep: Set<String>)? {
+    public static func decodeRecord(_ data: Data) -> (entries: [Entry], heldWhileAsleep: Set<String>, remembered: [Remembered])? {
         guard let f = try? JSONDecoder().decode(File.self, from: data) else { return nil }
         var seen = Set<String>()
         let entries = Array(f.off.filter { !$0.key.isEmpty && !$0.restore.isEmpty && seen.insert($0.key).inserted }.prefix(maxEntries))
-        return (entries, Set(f.heldWhileAsleep ?? []))
+        return (entries, Set(f.heldWhileAsleep ?? []), f.remembered ?? [])
     }
 
     // MARK: launch after a quit that could not restore
@@ -172,6 +177,77 @@ public enum DisplayOff {
         public var recover: [Entry]
         /// Already seen active: back; only its main-screen move may still need undoing, then forget it.
         public var back: [Entry]
+        /// Remembered screens (see `Remembered`) to turn off again once each is seen active and identified.
+        public var again: [Remembered] = []
+    }
+
+    /// A screen Daylit had turned off when it was ended by something other than the user choosing Quit (an update or reinstall
+    /// that stops it, a logout, a restart or shutdown). Daylit still turns the screen back on at that quit, for safety, and
+    /// writes this so the next launch can turn it off again. `at` is when Daylit last held it off (seconds since 1970).
+    /// The user's own Quit, and any Turn On, write nothing: that is the user saying "back on".
+    public struct Remembered: Codable, Equatable, Sendable {
+        public var key: String
+        public var name: String
+        public var restore: String
+        public var at: Double
+        public init(key: String, name: String, restore: String, at: Double) { self.key = key; self.name = name; self.restore = restore; self.at = at }
+        public init(_ e: Entry, at: Double) { self.init(key: e.key, name: e.name, restore: e.restore, at: at) }
+        public var entry: Entry { Entry(key: key, name: name, restore: restore) }
+    }
+
+    /// How long a screen stays remembered after Daylit last held it off, so an old memory (a monitor that was moved to another
+    /// desk, a habit that changed) cannot surprise the user: 7 days.
+    public static let rememberFor: Double = 7 * 24 * 3600
+
+    /// What stays remembered: not past `rememberFor`, not dated in the future (a clock that moved), no repeated or empty key,
+    /// none named in `skip`, at most `maxEntries`. The platform adds its own proof of identity on top (`canVerifyLater` on macOS).
+    public static func stillRemembered(_ r: [Remembered], now: Double, skip: Set<String> = []) -> [Remembered] {
+        var seen = Set<String>()
+        return Array(r.filter {
+            !$0.key.isEmpty && !$0.restore.isEmpty && $0.at.isFinite && $0.at <= now && now - $0.at <= rememberFor
+                && !skip.contains($0.key) && seen.insert($0.key).inserted
+        }.prefix(maxEntries))
+    }
+
+    /// What the launch does about one remembered screen on the current reading.
+    public enum RememberStep: Equatable, Sendable {
+        /// Not seen active yet, or it is the last screen that shows a picture: look again at the next display change.
+        case wait
+        /// Seen active and another screen shows a picture: turn it off now.
+        case turnOff
+        /// Never going to apply (already held off, or a built-in screen): forget it.
+        case drop
+    }
+
+    /// `active` are the screens that show a picture now, `off` those Daylit holds off. A screen is turned off only once it is seen
+    /// active, and never when that would leave no screen with a picture (Daylit never sleeps or darkens the last screen at launch).
+    public static func rememberedStep(target: String, builtIn: Bool, active: [String], off: [String]) -> RememberStep {
+        if off.contains(target) { return .drop }
+        guard active.contains(target) else { return .wait }
+        switch action(target: target, builtIn: builtIn, active: active, off: off) {
+        case .turnOff: return .turnOff
+        case .sleepScreens: return .wait
+        case .refused: return .drop
+        }
+    }
+
+    /// Whether the screen seen now is the monitor a memory names: its hardware identity (vendor-model-serial, read from the live
+    /// display) equals the one saved with the memory. Without a saved identity nothing is ever turned off; a screen whose identity
+    /// cannot be read yet is looked at again later, and a different one means the memory is about another monitor.
+    public enum RememberIdentity: Equatable, Sendable { case same, unreadable, other }
+    public static func rememberedIdentity(_ r: Remembered, now: String?) -> RememberIdentity {
+        guard let want = RestorePayload.parse(r.restore).identity else { return .other }
+        guard let now else { return .unreadable }
+        return now == want ? .same : .other
+    }
+
+    /// What a quit remembers: when it was not the user's Quit, every screen in `held` (the caller leaves out the ones it could not
+    /// identify later), plus any earlier memory not yet applied (its `at` kept, so the 7 days count from when Daylit last held the screen off).
+    /// The user's own Quit remembers nothing.
+    public static func rememberAtQuit(userQuit: Bool, held: [Entry], pending: [Remembered], now: Double) -> [Remembered] {
+        guard !userQuit else { return [] }
+        let fresh = held.map { Remembered($0, at: now) }
+        return stillRemembered(fresh + pending, now: now)
     }
 
     /// Whether Turn On could later prove this saved screen is the monitor it names: its record carries a hardware identity
@@ -184,13 +260,18 @@ public enum DisplayOff {
     /// is taken over as `held`. Every other screen (a crash, an old file, a quit with the displays awake, a screen that was still
     /// awaiting recovery, one without an identity) is `recover`ed as before. A held screen already `active` is `back`.
     /// The safety rules do not change: `DisplayOffFlow.mustRestoreAll` still brings everything back when no screen shows a picture.
-    public static func launchPlan(_ entries: [Entry], held: Set<String>, active: [String]) -> LaunchPlan {
+    ///
+    /// `remembered` (the file's list from a quit that was not the user's) becomes `again`: the ones still valid (`stillRemembered`,
+    /// `now` in seconds since 1970), verifiable, and not already taken over as `held`.
+    public static func launchPlan(_ entries: [Entry], held: Set<String>, active: [String],
+                                  remembered: [Remembered] = [], now: Double = Date().timeIntervalSince1970) -> LaunchPlan {
         var plan = LaunchPlan(held: [], recover: [], back: [])
         for e in entries {
             if held.contains(e.key), active.contains(e.key) { plan.back.append(e) }
             else if held.contains(e.key), canVerifyLater(e) { plan.held.append(e) }
             else { plan.recover.append(e) }
         }
+        plan.again = stillRemembered(remembered, now: now, skip: Set(plan.held.map(\.key))).filter { canVerifyLater($0.entry) }
         return plan
     }
 }

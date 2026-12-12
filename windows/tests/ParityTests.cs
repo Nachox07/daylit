@@ -275,6 +275,8 @@ public class ParityTests {
     static JsonNode? DisplayOffCases(string fn, JsonObject i) {
         List<string> Strings(JsonNode? n) => (n?.AsArray() ?? new JsonArray()).Select(Str).ToList();
         DisplayOffEntry Entry(JsonObject o) => new(Str(o["key"]), Str(o["name"]), Str(o["restore"]));
+        List<DisplayOffRemembered> Remembered(JsonNode? n) => (n?.AsArray() ?? new JsonArray()).OfType<JsonObject>().Select(o => new DisplayOffRemembered(Str(o["key"]), "n", "r", Num(o["at"]))).ToList();
+        JsonNode Keys(IEnumerable<DisplayOffRemembered> r) => new JsonArray(r.Select(x => (JsonNode)x.Key).ToArray());
         JsonNode Out(DisplayOffEntry e) => new JsonObject { ["key"] = e.Key, ["name"] = e.Name, ["restore"] = e.Restore };
         switch (fn) {
             case "problem":
@@ -288,6 +290,17 @@ public class ParityTests {
                         DisplayOffProblem.Unknown => "unknown", DisplayOffProblem.AlreadyOff => "alreadyOff", DisplayOffProblem.BuiltIn => "builtIn", _ => "onlyScreen" } };
             case "newMain":
                 return DisplayOff.NewMain((i["others"]?.AsArray() ?? new JsonArray()).OfType<JsonObject>().Select(o => new DisplayOffCandidate(Str(o["key"]), Int(o["width"]), Int(o["height"]))).ToList());
+            case "rememberedStep":
+                return DisplayOff.RememberedStep(Str(i["target"]), Bool(i["builtIn"]), Strings(i["active"]), Strings(i["off"])) switch {
+                    RememberStep.Wait => "wait", RememberStep.TurnOff => "turnOff", _ => "drop" };
+            case "stillRemembered":
+                return Keys(DisplayOff.StillRemembered(Remembered(i["remembered"]), Num(i["now"]), Strings(i["skip"])));
+            case "rememberAtQuit": {
+                var held = Strings(i["held"]).Select(k => new DisplayOffEntry(k, "n", "r"));
+                var r = DisplayOff.RememberAtQuit(Bool(i["userQuit"]), held, Remembered(i["pending"]), Num(i["now"]));
+                return new JsonArray(r.Select(x => (JsonNode)new JsonObject { ["key"] = x.Key, ["at"] = x.At }).ToArray());
+            }
+            case "decodeRemembered": return Keys(DisplayOff.DecodeRemembered(Str(i["text"])));
             case "mustRestoreNow": return DisplayOff.MustRestoreNow(Int(i["active"]), Int(i["off"]));
             case "list": {
                 var list = new DisplayOffList(); var returned = new List<string>();
