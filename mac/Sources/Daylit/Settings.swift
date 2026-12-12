@@ -312,7 +312,8 @@ struct SettingsView: View {
             ShortcutsPane(up: HotKeys.shared.up, down: HotKeys.shared.down, theme: HotKeys.shared.theme,
                           fixedRows: ShortcutList.rows(inputSwitching: m.inputSwitchingSetUp, volume: m.mons.contains { $0.volume != nil },
                                                        usbName: UsbSwitchController.shared.enabled ? UsbSwitchController.shared.name : nil),
-                          accessibilityNeeded: m.accessibilityNeeded)
+                          accessibilityNeeded: AccessibilityPrompt.shouldOffer(trusted: !m.accessibilityNeeded, hasControllableMonitor: m.hasControllableMonitor),
+                          accessibilityDetail: m.accessibilityDetail)
         case .general: generalPane
         }
     }

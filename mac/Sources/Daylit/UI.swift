@@ -61,10 +61,10 @@ struct Panel: View {
                     }
                     .controlSize(.small)
                 }
-            } else if AccessibilityPrompt.shouldExplain(trusted: !m.accessibilityNeeded, dismissed: m.accessibilityHintDismissed) {   // lower priority than any real problem
+            } else if AccessibilityPrompt.shouldExplain(trusted: !m.accessibilityNeeded, dismissed: m.accessibilityHintDismissed, hasControllableMonitor: m.hasControllableMonitor) {   // lower priority than any real problem
                 VStack(alignment: .leading, spacing: 4) {
                     Label(AccessibilityPrompt.message, systemImage: "keyboard").font(.caption.weight(.semibold))
-                    Text(AccessibilityPrompt.detail).font(.caption).foregroundStyle(.secondary)
+                    Text(m.accessibilityDetail).font(.caption).foregroundStyle(.secondary)
                     HStack {
                         Button(AccessibilityPrompt.buttonTitle) { Keys.shared.requestAccess() }
                         Button("Not now") { m.dismissAccessibilityHint() }
@@ -458,12 +458,14 @@ struct ShortcutsPane: View {
     let fixedRows: [ShortcutRow]
     /// True while the Accessibility permission for the keyboard's brightness keys is missing.
     var accessibilityNeeded = false
+    /// The explanation for it, made by the caller from the registered shortcuts.
+    var accessibilityDetail = ""
 
     var body: some View {
         Form {
             if accessibilityNeeded {
                 Section {
-                    Text(AccessibilityPrompt.detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(accessibilityDetail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Button(AccessibilityPrompt.buttonTitle) { Keys.shared.requestAccess() }
                 } header: { Text(AccessibilityPrompt.message) }
             }

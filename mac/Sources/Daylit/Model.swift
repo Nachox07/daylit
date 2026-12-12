@@ -1375,6 +1375,10 @@ private func levelsKey(_ h: MonitorHA?) -> String? {
 }
 
 extension Daylit {
+    /// A monitor Daylit controls is connected, so the keyboard's brightness keys have something to do.
+    var hasControllableMonitor: Bool { mons.contains { $0.control != .none } }
+    /// The brightness shortcut registered right now, for the permission explanation; nil when none is.
+    var accessibilityDetail: String { AccessibilityPrompt.detail(shortcuts: HotKeys.shared.ok ? HotKeys.shared.pairText : nil) }
     /// "Not now" on the panel's explanation; Settings → Keyboard Shortcuts keeps offering the button.
     func dismissAccessibilityHint() {
         accessibilityHintDismissed = true
