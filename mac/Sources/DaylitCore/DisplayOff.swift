@@ -127,20 +127,52 @@ public enum DisplayOff {
 
     // MARK: the state file
 
-    private struct File: Codable { var off: [Entry] }
+    private struct File: Codable {
+        var off: [Entry]
+        /// Set only by a Daylit that quit while every display was asleep, so it could not turn the held-off screens back on.
+        /// Absent in files written before it existed, and then false.
+        var quitWhileAsleep: Bool?
+    }
 
     /// The file for these entries. There is no boot or session stamp on purpose: after a restart or logout the system brings the
     /// screens back itself, and an entry is cleared only when that same monitor (by UUID) is seen active, so a stale entry is
-    /// harmless and one whose identity cannot be resolved is simply kept.
-    public static func encode(_ list: List) -> Data? {
+    /// harmless and one whose identity cannot be resolved is simply kept. `quitWhileAsleep` is written once, at quit, when the
+    /// displays were asleep and the restore could not run (see `launchPlan`).
+    public static func encode(_ list: List, quitWhileAsleep: Bool = false) -> Data? {
         let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return try? e.encode(File(off: list.entries))
+        return try? e.encode(File(off: list.entries, quitWhileAsleep: quitWhileAsleep ? true : nil))
     }
 
     /// The screens recorded; nil when the file cannot be read. A bad or repeated entry is dropped and the list is cut to `maxEntries`.
-    public static func decode(_ data: Data) -> [Entry]? {
+    public static func decode(_ data: Data) -> [Entry]? { decodeRecord(data)?.entries }
+
+    /// The screens recorded and whether the Daylit that wrote the file quit while the displays slept; nil when unreadable.
+    public static func decodeRecord(_ data: Data) -> (entries: [Entry], quitWhileAsleep: Bool)? {
         guard let f = try? JSONDecoder().decode(File.self, from: data) else { return nil }
         var seen = Set<String>()
-        return Array(f.off.filter { !$0.key.isEmpty && !$0.restore.isEmpty && seen.insert($0.key).inserted }.prefix(maxEntries))
+        let entries = Array(f.off.filter { !$0.key.isEmpty && !$0.restore.isEmpty && seen.insert($0.key).inserted }.prefix(maxEntries))
+        return (entries, f.quitWhileAsleep == true)
+    }
+
+    // MARK: launch after a quit that could not restore
+
+    /// What the next launch does with the screens an earlier Daylit left in the file.
+    public struct LaunchPlan: Equatable, Sendable {
+        /// Taken over as held off, as if turned off in this run: listed, shown with "Turn On", restored at the next quit.
+        public var held: [Entry]
+        /// Brought back now, and retried until each is seen active (a crash, or a quit whose restore failed with the displays awake).
+        public var recover: [Entry]
+        /// Already seen active: back, nothing to do but forget them.
+        public var back: [Entry]
+    }
+
+    /// A screen the user turned off stays off when Daylit was only restarted while the displays slept: the restore at quit could
+    /// not run (macOS refuses every change while all displays sleep), and bringing the screen back at the next launch would light
+    /// it up on wake. So with `quitWhileAsleep` the screens not yet active are `held`; without it (a crash, an old file, a quit
+    /// with the displays awake) every screen is `recover`ed as before. A screen already `active` is back whatever the reason.
+    /// The safety rules do not change: `DisplayOffFlow.mustRestoreAll` still brings everything back when no screen shows a picture.
+    public static func launchPlan(_ entries: [Entry], quitWhileAsleep: Bool, active: [String]) -> LaunchPlan {
+        guard quitWhileAsleep else { return LaunchPlan(held: [], recover: entries, back: []) }
+        return LaunchPlan(held: entries.filter { !active.contains($0.key) }, recover: [], back: entries.filter { active.contains($0.key) })
     }
 }

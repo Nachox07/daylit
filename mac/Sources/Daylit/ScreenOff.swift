@@ -121,11 +121,11 @@ enum DisplaySleep {
     @discardableResult private func persist() -> Bool { persist(list) }
 
     /// Writes this list (the flow hands over the list it means, never the property: see DisplayOffFlow.turnOff).
-    @discardableResult private func persist(_ l: DisplayOff.List) -> Bool {
+    @discardableResult private func persist(_ l: DisplayOff.List, quitWhileAsleep: Bool = false) -> Bool {
         do {
             if l.isEmpty { try? FileManager.default.removeItem(at: Self.url); return true }
             try FileManager.default.createDirectory(at: Self.url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            guard let data = DisplayOff.encode(l) else { return false }
+            guard let data = DisplayOff.encode(l, quitWhileAsleep: quitWhileAsleep) else { return false }
             try data.write(to: Self.url, options: .atomic)
             return true
         } catch { Log.write("display off: could not write display-off.json: \(error.localizedDescription)"); return false }
@@ -343,7 +343,14 @@ enum DisplaySleep {
         restoring = true; defer { restoring = false }
         Log.write("display off: bringing \(list.entries.count) screen(s) back (\(why))")
         for e in list.entries.reversed() { _ = turnOn(e.key) }   // last off, first on: a main screen handed on twice unwinds in turn
-        if !list.isEmpty { Log.write("display off: \(list.entries.map(\.name).joined(separator: ", ")) did not come back; the next launch tries again") }
+        guard !list.isEmpty else { return }
+        // Quitting while every display sleeps: macOS refused the restore, and the user's screens are still off on purpose. The file
+        // says so, and the next launch keeps them held off instead of lighting them on wake (DisplayOff.launchPlan).
+        if ScreenOff.restoringAtQuit, asleep(), persist(list, quitWhileAsleep: true) {
+            Log.write("display off: \(list.entries.map(\.name).joined(separator: ", ")) stays off: the displays are asleep, so the next launch keeps it held off")
+        } else {
+            Log.write("display off: \(list.entries.map(\.name).joined(separator: ", ")) did not come back; the next launch tries again")
+        }
     }
 
     // MARK: at launch, and while something is off
@@ -354,12 +361,27 @@ enum DisplaySleep {
         ownsLock = InstanceLock.take()
         guard ownsLock else { Log.write("display off: another Daylit holds the lock; this one neither turns screens off nor recovers"); return }
         guard let data = try? Data(contentsOf: Self.url), !data.isEmpty else { return }
-        guard let entries = DisplayOff.decode(data) else {
+        guard let record = DisplayOff.decodeRecord(data) else {
             Log.write("display off: display-off.json is unreadable, ignored")
             try? FileManager.default.removeItem(at: Self.url)
             return
         }
+        let entries = record.entries
         if entries.isEmpty { try? FileManager.default.removeItem(at: Self.url); return }
+        // The earlier Daylit quit while the displays slept, so it could not restore: those screens were held off on purpose and stay
+        // held off (listed, "Turn On", restored at the next quit). Identity is still proven before any later Turn On: they are not
+        // `ownTurnedOff`. Anything else (a crash, an old file, a quit with the displays awake) is brought back below.
+        let plan = DisplayOff.launchPlan(entries, quitWhileAsleep: record.quitWhileAsleep, active: seen().filter(\.active).map(\.uuid))
+        if record.quitWhileAsleep {
+            let now = ProcessInfo.processInfo.systemUptime
+            list = DisplayOff.List(plan.held)
+            for e in plan.held { since[e.key] = now }
+            for e in plan.back { Log.write("display off: \(e.name) was left off while the displays slept but is active again") }
+            persist()   // without the flag: from now on a crash brings the screens back as usual
+            watch()
+            if !plan.held.isEmpty { Log.write("display off: the earlier Daylit quit while the displays were asleep; keeping \(plan.held.count) screen(s) held off (\(plan.held.map(\.name).joined(separator: ", ")))") }
+            return
+        }
         // Every entry is in memory (and in the file) before the first one is restored, so a restore that succeeds can never
         // delete the record of one that has not been tried yet. The observer is on from the start.
         list = DisplayOff.List(entries)
