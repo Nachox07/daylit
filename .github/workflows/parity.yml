@@ -25,6 +25,23 @@ jobs:
           if [ -n "$tracked" ]; then echo "::error::committed files that .gitignore matches (git rm --cached them):"; echo "$tracked"; exit 1; fi
       - name: Guard tests
         run: python3 -I scripts/test_parity_guard.py
+      - name: Documentation and generated cases
+        run: |
+          python3 -I scripts/check-doc-contracts.py --self-test
+          python3 -I scripts/generate-numeric-cases.py --check
+      - name: Lint workflows and shell scripts
+        shell: bash
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          SHELLCHECK_VERSION: 0.11.0
+        run: |
+          lint_dir=$(mktemp -d)
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" |
+            tar -xz -C "$lint_dir" actionlint
+          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz" |
+            tar -xJ -C "$lint_dir" --strip-components=1 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
+          "$lint_dir/actionlint" -shellcheck "$lint_dir/shellcheck" -pyflakes=""
+          "$lint_dir/shellcheck" scripts/*.sh
       - name: Parity guard
         env:
           # Through the environment, never pasted into the script: the body is text anyone can write.

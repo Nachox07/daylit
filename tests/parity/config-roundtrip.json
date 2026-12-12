@@ -1,0 +1,90 @@
+{
+  "about": "Load a temporary config, save through the production writer, reload, and compare the file with the same text containing just the expected change. Each writer must also stabilize on a second save.",
+  "cases": [
+    {
+      "name": "a Settings label edit keeps other loaded values and unknown data",
+      "fn": "apply",
+      "in": {
+        "original": "{\n  // General Settings saves plain JSON.\n  \"source\": \"sun\", \"location\": { \"latitude\": 51.48, \"longitude\": -0.13, \"future\": {\"precision\": 3.125} },\n  \"monitors\": [\n    { \"match\": \"Desk\", \"label\": \"Old desk\", \"day\": 73, \"blindDown\": 41, \"night\": 21,\n      \"custom\": [\"line\\nbreak\", \"a//b /* c */\", \"\\u00e9\"], \"contrast\": 57.125 },\n    { \"match\": \"Unplugged\", \"day\": 33.25, \"unknown\": { \"revision\": 6 } },\n  ],\n  \"tuning\": { \"brightness\": { \"sunNight\": -4.25, \"future\": 16 }, \"theme\": { \"room\": false } },\n  \"future\": { \"items\": [8, {\"key\": \"a\\\"b\"}] },\n}",
+        "old": "\"Old desk\"",
+        "new": "\"Renamed desk\"",
+        "edit": {
+          "source": "sun",
+          "latitude": 51.48,
+          "longitude": -0.13,
+          "monitors": [
+            {
+              "name": "Example Desk",
+              "suggestedMatch": "Desk",
+              "label": "Renamed desk",
+              "day": 73,
+              "blindDown": 41,
+              "night": 21
+            }
+          ],
+          "tuning": {
+            "brightness.sunNight": -4.25
+          },
+          "themeRoom": false
+        }
+      },
+      "out": {
+        "preserved": true,
+        "effective": true,
+        "stable": true
+      }
+    },
+    {
+      "name": "a Settings save with the same values is stable",
+      "fn": "apply",
+      "in": {
+        "original": "{\n  // General Settings saves plain JSON.\n  \"source\": \"sun\", \"location\": { \"latitude\": 51.48, \"longitude\": -0.13, \"future\": {\"precision\": 3.125} },\n  \"monitors\": [\n    { \"match\": \"Desk\", \"label\": \"Old desk\", \"day\": 73, \"blindDown\": 41, \"night\": 21,\n      \"custom\": [\"line\\nbreak\", \"a//b /* c */\", \"\\u00e9\"], \"contrast\": 57.125 },\n    { \"match\": \"Unplugged\", \"day\": 33.25, \"unknown\": { \"revision\": 6 } },\n  ],\n  \"tuning\": { \"brightness\": { \"sunNight\": -4.25, \"future\": 16 }, \"theme\": { \"room\": false } },\n  \"future\": { \"items\": [8, {\"key\": \"a\\\"b\"}] },\n}",
+        "old": "\"Old desk\"",
+        "new": "\"Old desk\"",
+        "edit": {
+          "source": "sun",
+          "latitude": 51.48,
+          "longitude": -0.13,
+          "monitors": [
+            {
+              "name": "Example Desk",
+              "suggestedMatch": "Desk",
+              "label": "Old desk",
+              "day": 73,
+              "blindDown": 41,
+              "night": 21
+            }
+          ],
+          "tuning": {
+            "brightness.sunNight": -4.25
+          },
+          "themeRoom": false
+        }
+      },
+      "out": {
+        "preserved": true,
+        "effective": true,
+        "stable": true
+      }
+    },
+    {
+      "name": "changing one level keeps precise coordinates and the unplugged monitor",
+      "fn": "setLevels",
+      "in": {
+        "original": "{ \"source\":\"sun\",\n  \"location\": { \"latitude\":51.481234, \"longitude\":-0.123456 },\n  \"monitors\": [{\"match\":\"Desk\",\"day\":73.5,\"night\":21.25},{\"match\":\"Unplugged\",\"day\":39.25}],\n  \"tuning\": {\"timing\":{\"pollSeconds\":40.5}}, \"future\": {\"options\":[1, \"\\u03b1\", false]}\n}",
+        "old": "\"day\":73.5",
+        "new": "\"day\":77",
+        "display": "Example Desk",
+        "suggestedMatch": "Desk",
+        "levels": {
+          "day": 77
+        }
+      },
+      "out": {
+        "preserved": true,
+        "effective": true,
+        "stable": true
+      }
+    }
+  ]
+}

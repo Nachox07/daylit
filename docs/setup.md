@@ -182,7 +182,7 @@ the night one); *Exact values* takes any height.
 - Windows: `%APPDATA%\Daylit\config.json`
 
 Settings → General → **Open Config File** creates one if it is missing. Every key is optional;
-[`config.example.json`](../config.example.json) shows them all. After editing, use **Reload Config**
+[`config.example.json`](../config.example.json) shows a sample configuration. After editing, use **Reload Config**
 in the same place. On macOS Daylit also notices the change within a few seconds.
 
 | Key | Meaning |
@@ -214,6 +214,8 @@ Find the `match` text for your monitors with the built-in commands:
 `--check-config` lists problems to fix, notes (for example a configured monitor that is plugged
 into another computer right now) and which config entry matched which monitor. It redacts the
 Home Assistant URL.
+
+See the [command-line reference](../CONTRIBUTING.md#cli-and-debug-switches) for the full list of flags.
 
 ## Home Assistant
 
@@ -658,7 +660,7 @@ and on together*, tick the devices to switch, check the menu name (default: the 
 
 - Saving writes only `usbSwitch.devices` and `name`; a `hub` and `ports` you set by hand are kept. With nothing ticked the button
   (now *Remove USB Power*) removes `devices` and `name`, and the block when nothing else is in it (keys of your own and a hand-set `hub`/`ports` stay).
-  **Saving never switches a port.** Like every Settings write it refuses a file with comments.
+  **Saving never switches a port.** USB Power refuses a file with comments.
 - Whether a selection can be saved is decided by the switch's own planning and last check, run on the config Save would write (read-only:
   `uhubctl` without `-a`): the same targets (hand-set `hub` and `ports` included), the same refusal for a port that also carries a
   device that is not ticked, on either USB half or behind a hub on that port, and a refusal when `uhubctl` cannot list what it would

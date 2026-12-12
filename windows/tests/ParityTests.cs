@@ -29,6 +29,9 @@ public class ParityTests {
         ["sleep-screens.json"] = SleepScreensCases,
         ["push-status.json"] = PushStatusCases,
         ["action-feedback.json"] = ActionFeedbackCases,
+        ["config-keys.json"] = ConfigKeys,
+        ["config-roundtrip.json"] = ConfigRoundTrip,
+        ["numeric-inputs.json"] = NumericInputs,
     };
 
     /// Catch fixtures that are missing or have no runner.
@@ -397,21 +400,22 @@ public class ParityTests {
     }
 
     static JsonNode? ConfigEdit(string fn, JsonObject i) {
-        string? original = OptStr(i["original"]);
-        static JsonNode? Saved(Func<string> make) {
-            try { return JsonNode.Parse(make()); }
-            catch (Exception e) when (e is InvalidDataException or JsonException) { return new JsonObject { ["error"] = true }; }
-        }
+        if (fn == "hasComments") return ConfigPatch.HasComments(Str(i["text"]));
+        try { return JsonNode.Parse(ConfigEditText(fn, i, OptStr(i["original"]))); }
+        catch (Exception e) when (e is InvalidDataException or JsonException) { return new JsonObject { ["error"] = true }; }
+    }
+
+    static string ConfigEditText(string fn, JsonObject i, string? original) {
         switch (fn) {
             case "setLevels":
                 var levels = (i["levels"]?.AsObject() ?? new JsonObject()).ToDictionary(p => p.Key, p => Int(p.Value));
-                return Saved(() => ConfigPatch.SetLevels(levels, Str(i["display"]), Str(i["suggestedMatch"]), original));
+                return ConfigPatch.SetLevels(levels, Str(i["display"]), Str(i["suggestedMatch"]), original);
             case "setCheckUpdates":
-                return Saved(() => ConfigPatch.SetCheckUpdates(Bool(i["on"]), original));
+                return ConfigPatch.SetCheckUpdates(Bool(i["on"]), original);
             case "setTurnOffTarget":
-                return Saved(() => ConfigPatch.SetTurnOffTarget(OptStr(i["target"]), original));
+                return ConfigPatch.SetTurnOffTarget(OptStr(i["target"]), original);
             case "setSleepScreens":
-                return Saved(() => ConfigPatch.SetSleepScreens(Int(i["delay"]), Bool(i["wakeOnDevices"]), original));
+                return ConfigPatch.SetSleepScreens(Int(i["delay"]), Bool(i["wakeOnDevices"]), original);
             case "apply":
                 var e = i["edit"]!.AsObject();
                 var monitors = (e["monitors"]?.AsArray() ?? new JsonArray()).Select(x => x!.AsObject()).Select(m =>
@@ -421,10 +425,73 @@ public class ParityTests {
                         Warmth = OptInt(m["warmth"]), WarmthEditable = Bool(m["warmthEditable"]), WarmthNightOnly = Bool(m["warmthNightOnly"]), WarmthNightOnlyEditable = Bool(m["warmthNightOnlyEditable"]),
                     }).ToList();
                 var edit = new SettingsEdit(Str(e["source"]), OptNum(e["latitude"]), OptNum(e["longitude"]), monitors, OptStr(e["haURL"]) ?? "",
-                                            OptStr(e["autoSwitch"]) ?? "", OptStr(e["sun"]) ?? "", OptStr(e["cover"]) ?? "", OptStr(e["lights"]) ?? "");
-                return Saved(() => ConfigPatch.Apply(edit, original));
-            case "hasComments": return ConfigPatch.HasComments(Str(i["text"]));
+                                            OptStr(e["autoSwitch"]) ?? "", OptStr(e["sun"]) ?? "", OptStr(e["cover"]) ?? "", OptStr(e["lights"]) ?? "") {
+                    Tuning = e["tuning"]?.AsObject().ToDictionary(p => p.Key, p => Num(p.Value)),
+                    ThemeRoom = OptBool(e["themeRoom"]),
+                };
+                return ConfigPatch.Apply(edit, original);
             default: throw new UnknownFunction(fn);
+        }
+    }
+
+    static readonly JsonSerializerOptions ConfigSnapshot = new() {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase, IgnoreReadOnlyProperties = true,
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    static JsonNode? ConfigKeys(string fn, JsonObject i) {
+        if (fn != "configKeys") throw new UnknownFunction(fn);
+        var input = i["config"]!.AsObject();
+        var (cfg, error, _) = Config.Parse(input.ToJsonString());
+        Assert.Null(error);
+        var expected = (JsonObject)input.DeepClone();
+        foreach (var key in i["macOnly"]!.AsArray()) Assert.True(expected.Remove(Str(key)));
+        var decoded = JsonSerializer.SerializeToNode(cfg, ConfigSnapshot);
+        Assert.True(Same(expected, decoded), $"decoded config: {Show(decoded)}");
+        return new JsonObject {
+            ["source"] = JsonNamingPolicy.CamelCase.ConvertName(cfg.Effective.ToString()),
+            ["sleepDelay"] = cfg.SleepDelay, ["wakeOnDevices"] = cfg.WakeOnDevices,
+        };
+    }
+
+    static JsonNode? ConfigRoundTrip(string fn, JsonObject i) {
+        string original = Str(i["original"]), old = Str(i["old"]), replacement = Str(i["new"]);
+        Assert.Equal(2, original.Split(old, StringSplitOptions.None).Length);
+        string expected = original.Replace(old, replacement, StringComparison.Ordinal);
+        string path = Path.Combine(Path.GetTempPath(), $"daylit-config-{Guid.NewGuid()}.json");
+        Config Load(string text) {
+            File.WriteAllText(path, text);
+            var (cfg, error) = Config.Load(path);
+            Assert.Equal(text, File.ReadAllText(path));
+            Assert.Null(error);
+            return cfg;
+        }
+        static JsonNode? Object(string text) => JsonNode.Parse(text, documentOptions:
+            new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+        try {
+            Load(original);
+            string saved = ConfigEditText(fn, i, original);
+            var reloaded = Load(saved);
+            var wanted = Load(expected);
+            return new JsonObject {
+                ["preserved"] = JsonNode.DeepEquals(Object(expected), Object(saved)),
+                ["effective"] = reloaded.Effective == wanted.Effective &&
+                    Same(JsonSerializer.SerializeToNode(wanted, ConfigSnapshot), JsonSerializer.SerializeToNode(reloaded, ConfigSnapshot)),
+                ["stable"] = ConfigEditText(fn, i, saved) == saved,
+            };
+        } finally { File.Delete(path); }
+    }
+
+    static JsonNode? NumericInputs(string fn, JsonObject i) {
+        switch (fn) {
+            case "config": return Config.Parse(Str(i["text"])).problem == Config.Problem.None;
+            case "numeric-inputs/wholeInput": return InputRule.Whole(OptNum(i["v"]));
+            case "numeric-inputs/contrast": return ContrastRule.ToWrite(Num(i["v"]), true, null);
+            default:
+                var parts = fn.Split('/');
+                if (parts.Length != 2 || parts[0] == "numeric-inputs" || !Runners.TryGetValue(parts[0] + ".json", out var run))
+                    throw new UnknownFunction(fn);
+                return run(parts[1], i);
         }
     }
 

@@ -51,6 +51,7 @@ static class Cli {
           Daylit.exe --display sleep  put every screen to sleep (the PC stays awake; move the mouse to wake them)
           Daylit.exe --render-snapshots <dir>               UI snapshots for the visual tests
           Daylit.exe --compare-snapshots <baseline> <dir>   compare them; exit 1 on a change
+          Daylit.exe --help | -h | /?   show this help
         Pipe the output to wait for it, e.g.  Daylit.exe --list-monitors | Out-String
         """;
 

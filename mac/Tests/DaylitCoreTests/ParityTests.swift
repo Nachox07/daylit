@@ -14,6 +14,7 @@ final class ParityTests: XCTestCase {
         "write-commit.json": writeCommitCase, "inputs.json": inputs, "volume.json": volume, "display-off.json": displayOff, "color.json": color, "dim-below.json": dimBelow, "soft-dim.json": softDim, "warmth.json": warmth,
         "motion.json": motion, "push-status.json": pushStatus, "shortcuts.json": shortcuts, "sleep-screens.json": sleepScreens,
         "action-feedback.json": actionFeedback,
+        "config-keys.json": configKeys, "config-roundtrip.json": configRoundTrip, "numeric-inputs.json": numericInputs,
     ]
 
     /// Catch fixtures that are missing or have no runner.
@@ -305,15 +306,17 @@ final class ParityTests: XCTestCase {
     }
 
     static func configEdit(_ fn: String, _ i: [String: Any]) throws -> Any {
+        if fn == "hasComments" { return ConfigText.hasComments(Data(str(i["text"]).utf8)) }
         let original = optStr(i["original"]).map { Data($0.utf8) }
-        func saved(_ make: () throws -> Data) -> Any {
-            guard let d = try? make() else { return ["error": true] }
-            return (try? JSONSerialization.jsonObject(with: d)) ?? ["error": true]
-        }
+        guard let d = try? configEditData(fn, i, original) else { return ["error": true] }
+        return try JSONSerialization.jsonObject(with: d)
+    }
+
+    static func configEditData(_ fn: String, _ i: [String: Any], _ original: Data?) throws -> Data {
         switch fn {
         case "setLevels":
             let levels = (i["levels"] as? [String: Any] ?? [:]).mapValues { int($0) }
-            return saved { try ConfigPatch.setLevels(levels, display: str(i["display"]), suggestedMatch: str(i["suggestedMatch"]), in: original) }
+            return try ConfigPatch.setLevels(levels, display: str(i["display"]), suggestedMatch: str(i["suggestedMatch"]), in: original)
         case "apply":
             let e = i["edit"] as? [String: Any] ?? [:]
             let monitors = (e["monitors"] as? [[String: Any]] ?? []).map { j -> SettingsEdit.Monitor in
@@ -326,15 +329,92 @@ final class ParityTests: XCTestCase {
                 m.warmthEditable = bool(j["warmthEditable"]); m.warmth = optInt(j["warmth"]); m.warmthNightOnly = bool(j["warmthNightOnly"]); m.warmthNightOnlyEditable = bool(j["warmthNightOnlyEditable"])
                 return m
             }
-            let edit = SettingsEdit(source: str(e["source"]), latitude: optNum(e["latitude"]), longitude: optNum(e["longitude"]), monitors: monitors,
+            var edit = SettingsEdit(source: str(e["source"]), latitude: optNum(e["latitude"]), longitude: optNum(e["longitude"]), monitors: monitors,
                                     haURL: optStr(e["haURL"]) ?? "", autoSwitch: optStr(e["autoSwitch"]) ?? "", sun: optStr(e["sun"]) ?? "",
                                     cover: optStr(e["cover"]) ?? "", lights: optStr(e["lights"]) ?? "")
-            return saved { try ConfigPatch.apply(edit, to: original) }
-        case "setCheckUpdates": return saved { try ConfigPatch.setCheckUpdates(bool(i["on"]), in: original) }
-        case "setTurnOffTarget": return saved { try ConfigPatch.setTurnOffTarget(optStr(i["target"]), in: original) }
-        case "setSleepScreens": return saved { try ConfigPatch.setSleepScreens(delay: int(i["delay"]), wakeOnDevices: bool(i["wakeOnDevices"]), in: original) }
-        case "hasComments": return ConfigText.hasComments(Data(str(i["text"]).utf8))
+            edit.tuning = (e["tuning"] as? [String: Any] ?? [:]).mapValues { num($0) }
+            edit.themeRoom = optBool(e["themeRoom"])
+            return try ConfigPatch.apply(edit, to: original)
+        case "setCheckUpdates": return try ConfigPatch.setCheckUpdates(bool(i["on"]), in: original)
+        case "setTurnOffTarget": return try ConfigPatch.setTurnOffTarget(optStr(i["target"]), in: original)
+        case "setSleepScreens": return try ConfigPatch.setSleepScreens(delay: int(i["delay"]), wakeOnDevices: bool(i["wakeOnDevices"]), in: original)
         default: throw UnknownFunction(fn: fn)
+        }
+    }
+
+    /// Project the stored values that JSONDecoder actually populated, without duplicating CodingKeys.
+    static func configValues(_ value: Any) -> Any {
+        if let n = value as? WholeNumber { return n.value.map { $0 as Any } ?? NSNull() }
+        let m = Mirror(reflecting: value)
+        switch m.displayStyle {
+        case .optional: return m.children.first.map { configValues($0.value) } ?? NSNull()
+        case .collection: return m.children.map { configValues($0.value) }
+        case .struct:
+            var fields: [String: Any] = [:]
+            for (key, child) in m.children {
+                let v = configValues(child)
+                if let key, !(v is NSNull) { fields[key] = v }
+            }
+            return fields
+        default: return value
+        }
+    }
+
+    static func configKeys(_ fn: String, _ i: [String: Any]) throws -> Any {
+        guard fn == "configKeys" else { throw UnknownFunction(fn: fn) }
+        let input = try XCTUnwrap(i["config"])
+        let (parsed, error) = Config.parse(try JSONSerialization.data(withJSONObject: input))
+        let c = try XCTUnwrap(parsed, error ?? "config probe did not decode")
+        XCTAssertNil(error)
+        XCTAssertTrue(same(input, configValues(c)), "decoded config: \(show(configValues(c)))")
+        let (source, sourceError) = c.resolvedSource()
+        XCTAssertNil(sourceError)
+        return ["source": String(describing: source), "sleepDelay": c.sleepDelay, "wakeOnDevices": c.wakeOnDevices]
+    }
+
+    static func configRoundTrip(_ fn: String, _ i: [String: Any]) throws -> Any {
+        let original = str(i["original"]), old = str(i["old"]), new = str(i["new"])
+        XCTAssertEqual(original.components(separatedBy: old).count, 2, "edit must match exactly once")
+        let expected = Data(original.replacingOccurrences(of: old, with: new).utf8)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("daylit-config-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        func load(_ data: Data) throws -> Config {
+            try data.write(to: url, options: .atomic)
+            let (cfg, err) = Config.load(from: url)
+            XCTAssertEqual(try Data(contentsOf: url), data, "loading must preserve the file bytes")
+            XCTAssertNil(err)
+            XCTAssertNil(cfg.resolvedSource().1)
+            return cfg
+        }
+        func object(_ data: Data) throws -> NSDictionary {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: ConfigText.relaxed(data)) as? NSDictionary)
+        }
+        let before = Data(original.utf8)
+        _ = try load(before)
+        let saved = try configEditData(fn, i, before)
+        let reloaded = try load(saved), wanted = try load(expected)
+        return [
+            "preserved": try object(saved) == object(expected),
+            "effective": same(configValues(wanted), configValues(reloaded)) && wanted.resolvedSource().0 == reloaded.resolvedSource().0,
+            "stable": try configEditData(fn, i, saved) == saved,
+        ]
+    }
+
+    static func numericInputs(_ fn: String, _ i: [String: Any]) throws -> Any {
+        switch fn {
+        case "config": return (try config("parse", i) as? [String: String])?["problem"] == "none"
+        case "numeric-inputs/wholeInput":
+            // WholeNumber deliberately decodes from a raw numeric token.
+            let number = try JSONSerialization.data(withJSONObject: i["v"] ?? NSNull(), options: .fragmentsAllowed)
+            return (try? JSONDecoder().decode(WholeNumber.self, from: number))?.value.map { $0 as Any } ?? NSNull()
+        case "numeric-inputs/contrast":
+            return ContrastRule.toWrite(configured: num(i["v"]), ddc: true, written: nil).map { $0 as Any } ?? NSNull()
+        default:
+            let parts = fn.split(separator: "/").map(String.init)
+            guard parts.count == 2, parts[0] != "numeric-inputs", let run = runners[parts[0] + ".json"] else {
+                throw UnknownFunction(fn: fn)
+            }
+            return try run(parts[1], i)
         }
     }
 
@@ -594,6 +674,7 @@ final class ParityTests: XCTestCase {
     }
 
     static func show(_ v: Any) -> String {
+        guard JSONSerialization.isValidJSONObject([v]) else { return "\(v)" }
         if let d = try? JSONSerialization.data(withJSONObject: v, options: [.fragmentsAllowed, .sortedKeys]), let s = String(data: d, encoding: .utf8) { return s }
         return "\(v)"
     }
