@@ -36,6 +36,7 @@ import DaylitCore
     private var timer: Timer?
     private var observer: NSObjectProtocol?
     private var rollingBack = false
+    private var applying = false
     private var names: [String: String] = [:]   // UUID → name, kept because a mirrored display is no NSScreen
     /// Snapshots: made-up displays, and nothing is ever applied.
     let preview: Bool
@@ -51,12 +52,12 @@ import DaylitCore
     }
 
     /// Nothing else may change the screens while a layout waits for its answer or its rollback.
-    var busy: Bool { trial.needsTimer }
+    var busy: Bool { applying || rollingBack || trial.needsTimer }
     /// A layout trial or rollback is open, or a screen is turned off: resolution changes and TV mode wait.
-    var holdsScreens: Bool { trial.needsTimer || !turnedOff.isEmpty || !ScreenOff.shared.list.isEmpty }
+    var holdsScreens: Bool { busy || !turnedOff.isEmpty || !ScreenOff.shared.list.isEmpty }
     /// Applying, saving and turning off need a quiet desktop: no trial (layout or resolution), no TV mode
     /// (also while it starts).
-    var canAct: Bool { !trial.needsTimer && !ScreenModes.shared.trials.needsTimer && !TVMode.shared.busy && (preview || ScreenOff.shared.list.isEmpty) }
+    var canAct: Bool { !busy && (preview || (!ScreenModes.shared.busy && !TVMode.shared.busy && ScreenOff.shared.list.isEmpty)) }
 
     // MARK: the saved list
 
@@ -98,7 +99,7 @@ import DaylitCore
     /// Every online display (mirrored ones too), read fresh. Nil when one cannot be keyed (no UUID or no mode):
     /// then nothing is saved or applied, because the layout could not be undone exactly. Sizes come from
     /// CGDisplayBounds, so a rotated screen is recorded as rotated.
-    private func read(name: String = "") -> Snapshot? {
+    private func read(name: String = "", allowEmpty: Bool = false) -> Snapshot? {
         for s in NSScreen.screens {
             if let n = s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID, let u = Self.uuid(n) { names[u] = s.localizedName }
         }
@@ -119,7 +120,7 @@ import DaylitCore
             live.append(LiveDisplay(uuid: u, modes: ScreenModes.modes(id).map(\.info), rotated: rotated))
             ids[u] = id
         }
-        guard !out.isEmpty else { return nil }
+        guard allowEmpty || !out.isEmpty else { return nil }
         return Snapshot(layout: DisplayLayout(name: name, displays: out), live: live, ids: ids)
     }
 
@@ -127,6 +128,37 @@ import DaylitCore
         guard let u = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() else { return nil }
         let s = CFUUIDCreateString(nil, u) as String
         return s.isEmpty ? nil : s
+    }
+
+    func layoutBeforeTV() -> DisplayLayout? { read(allowEmpty: true)?.layout }
+
+    /// Break the TV mirror first. Some modes are only listed once the screens are separate again.
+    func restorePlacementBeforeTV(_ back: DisplayLayout) {
+        let ids = Dictionary(onlineDisplays().compactMap { id in Self.uuid(id).map { ($0, id) } }, uniquingKeysWith: { first, _ in first })
+        let steps = back.displays.compactMap { d -> LayoutStep? in
+            guard ids[d.uuid] != nil else { return nil }
+            let mirror = d.mirrorOf.flatMap { ids[$0] == nil ? nil : $0 }
+            return LayoutStep(uuid: d.uuid, setMode: nil, place: true, mirrorOf: mirror, x: d.x, y: d.y)
+        }
+        guard steps.isEmpty || Self.commit(steps, ids: ids, permanently: false) else {
+            Log.write("tv: macOS refused to put the screens back; restoring its saved layout")
+            CGRestorePermanentDisplayConfiguration()
+            return
+        }
+    }
+
+    func restoreLayoutAfterTV(_ back: DisplayLayout) {
+        guard !back.displays.isEmpty else { return }
+        guard let current = read() else { Log.write("tv: could not read the display layout after TV mode"); return }
+        if DisplayLayouts.isSame(back, as: current.layout) { return }
+        let steps = TV.restoreLayout(back, present: current.live, current: current.layout)
+        guard steps.isEmpty || Self.commit(steps, ids: current.ids, permanently: false) else {
+            Log.write("tv: macOS refused to restore the previous display modes and layout")
+            return
+        }
+        if read().map({ DisplayLayouts.isSame(back, as: $0.layout) }) != true {
+            Log.write("tv: could not verify the full display layout after TV mode")
+        }
     }
 
     /// Reads the displays again (the pane opens, the screens change) and retries any rollback. Also forgets
@@ -185,6 +217,7 @@ import DaylitCore
     func apply(_ name: String) {
         guard let layout = layouts.first(where: { $0.name == name }) else { return }
         guard canAct, turnedOff.isEmpty else { message = LayoutProblem.busy.text; return }
+        applying = true; defer { applying = false }
         guard let snap = read() else { message = "Daylit could not read every screen (one has no ID), so nothing changed."; return }
         if DisplayLayouts.isSame(layout, as: snap.layout) { message = "\"\(name)\" is already how the screens are."; return }
         let steps: [LayoutStep]
@@ -220,6 +253,8 @@ import DaylitCore
     /// is saved: if the screens changed during the countdown (a move in System Settings, a plug), Keep is
     /// refused and everything goes back. If the save fails it goes back too.
     func keep() {
+        guard !applying, preview || !TVMode.shared.busy else { return }
+        applying = true; defer { applying = false }
         now = ProcessInfo.processInfo.systemUptime
         guard let t = trial.keep(now: now) else { tick(); return }
         if !preview {
@@ -241,6 +276,7 @@ import DaylitCore
     }
 
     func goBack() {
+        guard !applying, preview || !TVMode.shared.busy else { return }
         trial.revert()
         rollBack()
         updateTimer()
@@ -314,7 +350,7 @@ import DaylitCore
     /// If a monitor was plugged or unplugged meanwhile, what can still be put back is put back (the screens
     /// still there, exact modes and places); the rest stays as it is until Daylit quits.
     private func rollBack() {
-        guard !rollingBack, let back = trial.pending else { return }
+        guard !rollingBack, preview || !TVMode.shared.busy, let back = trial.pending else { return }
         rollingBack = true; defer { rollingBack = false }
         if preview { trial.restored(); return }
         guard let snap = read() else { return }

@@ -23,11 +23,12 @@ import VirtualDisplay
     /// going away) only records why; the start checks after each step and undoes itself.
     private var starting = false
     private var cancelStart: String?
+    private var startedBy: String?
+    private var ending = false
     /// Monitors were dimmed and automatic brightness stopped: ending must give them back.
     private var active = false
     /// Each screen's place before TV mode, so ending puts back exactly that layout.
-    private struct Place { let origin: CGPoint; let mirrorOf: CGDirectDisplayID }
-    private var before: [CGDirectDisplayID: Place] = [:]
+    private var before: DisplayLayout?
     /// The streaming host's log, read only while TV mode is on (TV.client), and the no-client countdown.
     private var hostLog: DispatchSourceFileSystemObject?
     private var hostLogRead: FileHandle?
@@ -45,7 +46,7 @@ import VirtualDisplay
 
     var isOn: Bool { screen != nil }
     /// Starting, or on: the screens belong to TV mode, so layouts and turning screens off wait.
-    var busy: Bool { starting || active || screen != nil }
+    var busy: Bool { starting || active || ending }
     /// Starting or on: the screen arrangement is TV mode's, so the extra virtual screens are not added or removed meanwhile.
     var isBusy: Bool { starting || active }
     var displayID: CGDirectDisplayID? { screen?.displayID }
@@ -53,27 +54,45 @@ import VirtualDisplay
     /// Listens for requests from the command line. A distributed-notification observer costs nothing while idle.
     func listen() {
         DistributedNotificationCenter.default().addObserver(forName: Notification.Name(TV.requestName), object: nil, queue: .main) { n in
-            guard let r = n.userInfo.flatMap(TV.Request.init) else { return }
-            Task { @MainActor in await TVMode.shared.handle(r) }
+            guard let info = n.userInfo else { return }
+            if let r = TV.Request(info) {
+                Task { @MainActor in await TVMode.shared.handle(r) }
+            } else if let c = TV.Cancellation(info) {
+                Task { @MainActor in TVMode.shared.cancel(c) }
+            }
         }
     }
 
     func handle(_ r: TV.Request) async {
         if let a = answered[r.id] { send(a); return }
-        if starting { if r.command == .off { stop("asked") }; return }   // the caller asks again and gets the answer
+        if ending { return }   // the caller asks again after the screens are back
+        if starting { if r.command == .off { stop("asked") }; return }
         let a: TV.Answer
         switch r.command {
         case .status: a = TV.Answer(id: r.id, ok: true, message: isOn ? "on" : "off")
         case .off: stop("asked"); a = TV.Answer(id: r.id, ok: true, message: "off")
         case .on:
             starting = true; cancelStart = nil
-            let problem = await on(watch: r.watch)
+            let problem = await on(watch: r.watch, requestID: r.id)
             starting = false
             a = TV.Answer(id: r.id, ok: problem == nil, message: problem ?? "on")
         }
-        if answered.count > 32 { answered.removeAll() }
-        answered[r.id] = a
+        remember(a)
         send(a)
+    }
+
+    private func cancel(_ c: TV.Cancellation) {
+        let why = "the start request timed out"
+        let ownsSession = c.matches(startedBy: startedBy)
+        if ownsSession { stop(why) }
+        // A delayed copy of the original request must not start TV mode after cleanup.
+        if ownsSession || answered[c.startID] == nil { remember(TV.Answer(id: c.startID, ok: false, message: why)) }
+        send(TV.Answer(id: c.id, ok: true, message: "done"))
+    }
+
+    private func remember(_ a: TV.Answer) {
+        if answered.count > 32 { answered.removeAll() }
+        answered[a.id] = a
     }
 
     private func send(_ a: TV.Answer) {
@@ -83,7 +102,7 @@ import VirtualDisplay
     /// The gear menu's *Turn On TV Mode*: no watched program, so it ends only from the menu, `--tv off` or the
     /// screen going away. A failure is shown, since nobody is reading a command's exit code.
     func turnOnFromMenu() {
-        guard !starting, !isOn else { return }
+        guard !busy else { return }
         starting = true; cancelStart = nil
         Task { @MainActor in
             let problem = await on(watch: nil)
@@ -98,6 +117,7 @@ import VirtualDisplay
 
     /// Ends TV mode: asked, the menu, the watched program exiting, the screen going away.
     func stop(_ why: String) {
+        guard !ending else { return }
         if starting { cancelStart = cancelStart ?? why; return }
         guard active else {
             if resumable { stopFollowing(); Log.write("tv: no longer waiting for a resume (\(why))") }
@@ -110,7 +130,7 @@ import VirtualDisplay
     /// No client for the grace period: put everything back, but keep the exit watch and the log so a
     /// resume of the same session brings TV mode back.
     private func endForNoClient() {
-        guard !starting, active else { return }
+        guard !starting, !ending, active else { return }
         let keep = watchedPid
         undo(keepFollowing: true)
         resumable = keep != nil && hostLog != nil
@@ -119,11 +139,11 @@ import VirtualDisplay
     }
 
     private func resume() {
-        guard resumable, !starting, !active, let pid = watchedPid else { return }
+        guard resumable, !busy, let pid = watchedPid else { return }
         resumable = false
+        starting = true; cancelStart = nil
         Log.write("tv: the session is resuming; turning TV mode back on")
         Task { @MainActor in
-            starting = true; cancelStart = nil
             let problem = await on(watch: pid)
             starting = false
             if let problem { Log.write("tv: could not turn back on: \(problem)") }
@@ -138,27 +158,28 @@ import VirtualDisplay
     }
 
     /// Nil when TV mode is on; otherwise why not, with everything undone.
-    private func on(watch pid: Int32?) async -> String? {
+    private func on(watch pid: Int32?, requestID: String? = nil) async -> String? {
         if isOn { if let pid { _ = setWatch(pid) }; return nil }   // already on: also follow the newest caller
-        resumable = false   // started again (asked or resuming): the log is followed for disconnects from here
         guard DLVirtualScreen.available() else { return "this macOS has no virtual screen support" }
-        // A layout trial, or a screen Daylit turned off, is waiting on the same screens: TV mode would mirror them.
-        if ScreenLayouts.shared.holdsScreens { return "a display layout is waiting for Keep, or a screen is turned off (Settings → Screens)" }
+        if let why = TV.displayChangeProblem(resolutionBusy: ScreenModes.shared.busy,
+                                             layoutHoldsScreens: ScreenLayouts.shared.holdsScreens) { return why }
+        guard let model else { return "Daylit is still starting" }
+        guard let before = ScreenLayouts.shared.layoutBeforeTV() else { return "could not read the current display modes and layout" }
         if let pid, !setWatch(pid) { return "the program that asked (pid \(pid)) has already exited" }
-        let (chosen, problems) = TV.settings(model?.config.tv)
+        resumable = false   // the log is followed for disconnects from here
+        startedBy = requestID
+        let (chosen, problems) = TV.settings(model.config.tv)
         settings = chosen
         for p in problems { Log.write("tv: \(p); using its default") }
         active = true
-        before = Dictionary(uniqueKeysWithValues: activeDisplays().map { ($0, Place(origin: CGDisplayBounds($0).origin, mirrorOf: CGDisplayMirrorsDisplay($0))) })
+        self.before = before
         // Dim first: once mirrored, the monitors are no longer screens of their own.
-        await model?.tvStart(level: settings.dim)
+        if let why = await model.tvStart(level: settings.dim, cancellation: { self.cancelStart }) { return fail(why) }
         if let c = cancelStart { return fail(c) }
         let want = settings.mode
         // A 55" 16:9 panel; only used for the size macOS reports. Serial 1 is TV mode's, the extra screens use 100+.
-        guard let s = makeVirtualScreen(name: TV.screenName, spec: want, serial: 1, millimeters: CGSize(width: 1210, height: 680))
-        else { return fail("macOS did not create the virtual screen") }
-        screen = s
-        let vid = s.displayID
+        screen = makeVirtualScreen(name: TV.screenName, spec: want, serial: 1, millimeters: CGSize(width: 1210, height: 680))
+        guard let vid = screen?.displayID else { return fail("macOS did not create the virtual screen") }
         let up = await waitFor(seconds: 3) { activeDisplays().contains(vid) }
         if let c = cancelStart { return fail(c) }
         guard up else {
@@ -181,31 +202,17 @@ import VirtualDisplay
     }
 
     private func undo(keepFollowing: Bool = false) {
+        ending = true; defer { ending = false }
+        startedBy = nil
         if !keepFollowing { stopFollowing() }
         grace?.cancel(); grace = nil
-        if screen != nil { putBack() }
-        screen = nil   // releasing it removes the virtual screen
+        let layout = screen == nil ? nil : before
+        if let layout { ScreenLayouts.shared.restorePlacementBeforeTV(layout) }
+        screen = nil   // release it before asking macOS for the physical screens' modes
+        if let layout { ScreenLayouts.shared.restoreLayoutAfterTV(layout) }
         active = false
-        before = [:]
+        before = nil
         model?.tvEnd()
-    }
-
-    /// The layout from before TV mode: each screen's mirroring and place. Also app-only, so a Daylit that
-    /// quits later changes nothing further. If macOS refuses, the saved layout is the fallback.
-    private func putBack() {
-        var cfg: CGDisplayConfigRef?
-        guard CGBeginDisplayConfiguration(&cfg) == .success, let cfg else { CGRestorePermanentDisplayConfiguration(); return }
-        var ok = true
-        for (id, p) in before where ok {
-            ok = CGConfigureDisplayMirrorOfDisplay(cfg, id, p.mirrorOf) == .success
-                && (p.mirrorOf != kCGNullDirectDisplay || CGConfigureDisplayOrigin(cfg, id, Int32(p.origin.x), Int32(p.origin.y)) == .success)
-        }
-        guard ok, CGCompleteDisplayConfiguration(cfg, .forAppOnly) == .success else {
-            if !ok { CGCancelDisplayConfiguration(cfg) }
-            Log.write("tv: could not put the screens back one by one; restoring the saved layout")
-            CGRestorePermanentDisplayConfiguration()
-            return
-        }
     }
 
     /// Display changes: a virtual screen that is gone (macOS removed it) means TV mode is over.
@@ -461,7 +468,10 @@ enum TVClient {
         guard let a = ask(req, deadline: cmd == .on ? end.addingTimeInterval(-2) : end) else {
             fail("Daylit did not answer within \(Int(TV.deadline)) s")
             // Don't leave a half-made TV mode behind a failed prep command.
-            if cmd == .on { _ = ask(TV.Request(id: UUID().uuidString, command: .off, watch: nil), deadline: end) }
+            if cmd == .on {
+                let cancel = TV.Cancellation(id: UUID().uuidString, startID: req.id)
+                _ = ask(post: TV.requestName, info: cancel.userInfo, id: cancel.id, deadline: end)
+            }
             return 1
         }
         if a.ok { print(a.message); return 0 }

@@ -16,8 +16,12 @@ import DaylitCore
     @Published var tvOn = false
     /// The levels from before TV mode dimmed the monitors, by monitor key, until a tick has put them back.
     /// Saved, so a Daylit that quit or crashed during TV mode still puts them back when it starts again.
-    var tvSaved: [String: Int] = UserDefaults.standard.dictionary(forKey: "tvSaved") as? [String: Int] ?? [:] {
-        didSet { if tvSaved.isEmpty { UserDefaults.standard.removeObject(forKey: "tvSaved") } else { UserDefaults.standard.set(tvSaved, forKey: "tvSaved") } }
+    private var tvRecovery = TV.BrightnessRecovery(levels: UserDefaults.standard.dictionary(forKey: "tvSaved") as? [String: Int] ?? [:]) {
+        didSet {
+            guard tvRecovery != oldValue else { return }
+            if tvRecovery.levels.isEmpty { UserDefaults.standard.removeObject(forKey: "tvSaved") }
+            else { UserDefaults.standard.set(tvRecovery.levels, forKey: "tvSaved") }
+        }
     }
     @Published var lightStatus: String?  // the daylight sensor's state, for the Settings window
     @Published var problem: String? {   // config / connection problem, shown as a caption
@@ -462,6 +466,8 @@ import DaylitCore
         }
         syncPush()   // pause, Automatic (also from Home Assistant) and monitors can change between checks
         if paused { recorder.dropAll() }   // a change pending before the pause did not hold through it
+        if !tvOn, mons.contains(where: { tvRecovery.levels[$0.uuid] != nil }),
+           tickDue(elapsed: Date().timeIntervalSince(lastTick), interval: 30) { refresh(); return }
         if paused || mons.isEmpty { return }   // nothing to do until power or a monitor comes back
         let here = idleSeconds() < config.tuned.idleSeconds
         if here && !wasHere {
@@ -484,7 +490,7 @@ import DaylitCore
 
     /// A level set by hand (slider or keys). With sync on, the other monitors follow with their offsets.
     func userSet(_ i: Int, _ v: Double) {
-        guard mons.indices.contains(i) else { return }
+        guard !tvOn, mons.indices.contains(i) else { return }
         setLevel(i, v)
         guard sync, mons.count > 1 else { return }
         adoptSync()
@@ -937,20 +943,9 @@ import DaylitCore
         }
         lastTick = Date()
         if tvOn { detail = "TV mode"; recorder.dropAll(); if live != nil { live = nil }; return }
-        if !tvSaved.isEmpty && !mons.isEmpty {
-            // Back from TV mode: the level from before, also with no source (no tick would do it). As after a
-            // wake, the level they come back at is not a change made by hand.
-            let saved = tvSaved
-            tvSaved = [:]
-            for m in mons {
-                if let i = mons.firstIndex(where: { $0.uuid == m.uuid }) { mons[i].lastSet = nil }
-                guard let v = saved[m.uuid] else { continue }
-                guard await write(m, v), let i = mons.firstIndex(where: { $0.uuid == m.uuid }) else { Log.write("tv: could not put \(m.label) back at \(v)%"); continue }
-                mons[i].level = Double(v)
-                Log.write("tv: \(m.label) back at \(v)%")
-            }
-        }
         let gen = generation
+        await restoreTVBrightness()
+        guard gen == generation else { return }
         // The built-in screen's level can change under us (keys, auto-brightness): keep its slider current.
         if let b = builtIn, !draggingBuiltIn, let v = Native.get(b.id) { builtIn?.level = Double(v) }
         let snapshot = mons
@@ -959,16 +954,7 @@ import DaylitCore
         // Current brightness: detects values set by hand (keys, the monitor's own buttons).
         let beforeRead: [Int?] = snapshot.map { Int($0.level) }   // a level set by hand during the read is newer than it
         var cur: [Int?] = []
-        for m in snapshot {
-            switch m.control {
-            case .native: cur.append(Native.get(m.id).map { scaleOf(m, hardware: $0) })   // NSScreen-backed API: main thread
-            case .ddc:
-                let hw = await withCheckedContinuation { c in ddcQ.async { c.resume(returning: DDC.get(m.uuid)) } }
-                cur.append(hw.map { scaleOf(m, hardware: $0) })
-            case .software: cur.append(SoftDim.scale(factor: m.softFactor, depth: SoftDim.maxDepth))   // the factor in force is the level
-            case .none: cur.append(nil)
-            }
-        }
+        for m in snapshot { cur.append(await readBrightness(m)) }
         guard gen == generation else { return }   // displays changed meanwhile; a new tick follows
         for i in mons.indices {
             if mons[i].control == .ddc {
@@ -995,6 +981,7 @@ import DaylitCore
                 cur[i] = levelToDecideOn(read: v, atRead: beforeRead[i], model: Int(mons[i].level), held: held)
                 if !held { mons[i].level = Double(cur[i]!) }
             }
+            if tvRecovery.levels[mons[i].uuid] != nil { cur[i] = nil }
         }
 
         // What the model held right after the read: a level that differs after the Home Assistant wait was set by hand.
@@ -1170,18 +1157,36 @@ import DaylitCore
         if holds != before, let d = try? JSONEncoder().encode(holds) { UserDefaults.standard.set(d, forKey: "holds") }
     }
 
-    /// TV mode starts: automatic work stops and every monitor goes to `level` (config tv.dim, default 0) before it
-    /// is mirrored (nobody watches it during a stream). The hotkeys still work.
-    func tvStart(level: Int) async {
+    /// Save a known level before each write. Even a failed write may have changed the picture.
+    func tvStart(level: Int, cancellation: () -> String?) async -> String? {
         tvOn = true
         detail = "TV mode"
         generation += 1   // a tick waiting on Home Assistant must not write over the dimming
-        if tvSaved.isEmpty { tvSaved = Dictionary(mons.map { ($0.uuid, Int($0.level)) }, uniquingKeysWith: { a, _ in a }) }
-        for m in mons {
-            guard await write(m, level) else { Log.write("tv: could not dim \(m.label)"); continue }   // a failed write is not a success: the level stays as read
-            Log.write("tv: dimmed \(m.label) from \(Int(m.level))% to \(level)%")
-            if let i = mons.firstIndex(where: { $0.uuid == m.uuid }) { mons[i].level = Double(level) }
+        let gen = generation
+        let connected = externalScreens()
+        guard connected.count == mons.count, connected.allSatisfy({ s in mons.contains { $0.uuid == s.uuid && $0.id == s.id } }) else {
+            return "the display list is still updating"
         }
+        for (i, m) in mons.enumerated() {
+            if let why = cancellation() { return why }
+            guard !ddcBusy.contains(m.id) else { return "a brightness change is in progress on \(m.label)" }
+            let saved = tvRecovery.levels[m.uuid]
+            let reading = saved == nil ? await readBrightness(m) : nil
+            if let why = cancellation() { return why }
+            guard gen == generation else { return "the displays or settings changed while TV mode was starting" }
+            guard let before = saved ?? TV.brightnessBeforeDimming(reading: reading, state: m.readState, applied: m.applied) else {
+                return "could not read or confirm the brightness of \(m.label)"
+            }
+            if saved == nil, before == level { continue }
+            tvRecovery.save(m.uuid, level: before)
+            let ok = await write(m, level)
+            if let why = cancellation() { return why }
+            guard gen == generation else { return "the displays or settings changed while TV mode was starting" }
+            guard ok else { return "could not dim \(m.label)" }
+            mons[i].level = Double(level)
+            Log.write("tv: dimmed \(m.label) to \(level)%")
+        }
+        return nil
     }
 
     /// TV mode ended: the next tick puts each monitor back at its level from before, then automatic work resumes.
@@ -1189,7 +1194,34 @@ import DaylitCore
         tvOn = false
         detail = ""
         screensChanged()   // the monitors are screens of their own again
-        refresh()
+    }
+
+    private func restoreTVBrightness() async {
+        guard !tvRecovery.levels.isEmpty, !mons.isEmpty else { return }
+        let gen = generation
+        for (i, m) in mons.enumerated() {
+            guard let level = tvRecovery.levels[m.uuid], !ddcBusy.contains(m.id), !dragging.contains(m.id),
+                  externalScreens().contains(where: { $0.uuid == m.uuid && $0.id == m.id }) else { continue }
+            let ok = await write(m, level)
+            guard gen == generation else { return }
+            tvRecovery.didRestore(m.uuid, succeeded: ok)
+            guard ok else { Log.write("tv: could not put \(m.label) back at \(level)%"); continue }
+            mons[i].lastSet = nil   // the restored level is not a change made by hand
+            mons[i].level = Double(level)
+            if m.control == .ddc { mons[i].applied = level }
+            Log.write("tv: \(m.label) back at \(level)%")
+        }
+    }
+
+    private func readBrightness(_ m: Mon) async -> Int? {
+        switch m.control {
+        case .native: return Native.get(m.id).map { scaleOf(m, hardware: $0) }
+        case .ddc:
+            let hw = await withCheckedContinuation { c in ddcQ.async { c.resume(returning: DDC.get(m.uuid)) } }
+            return hw.map { scaleOf(m, hardware: $0) }
+        case .software: return SoftDim.scale(factor: m.softFactor, depth: SoftDim.maxDepth)
+        case .none: return nil
+        }
     }
 
     /// A hardware reading as a position on the monitor's scale, with the picture factor in force now.

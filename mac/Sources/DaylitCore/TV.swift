@@ -109,6 +109,36 @@ public enum TV {
     /// `--tv on` must answer within this: a prep command that hangs delays the stream.
     public static let deadline: TimeInterval = 10
 
+    public struct BrightnessRecovery: Equatable, Sendable {
+        public private(set) var levels: [String: Int]
+        public init(levels: [String: Int] = [:]) { self.levels = levels }
+
+        /// A new session may find a monitor that still needs its level from the last one.
+        public mutating func save(_ monitor: String, level: Int) {
+            if levels[monitor] == nil { levels[monitor] = level }
+        }
+
+        public mutating func didRestore(_ monitor: String, succeeded: Bool) {
+            if succeeded { levels[monitor] = nil }
+        }
+    }
+
+    public static func brightnessBeforeDimming(reading: Int?, state: ReadState, applied: Int?) -> Int? {
+        reading ?? (state == .writeOnly ? applied : nil)
+    }
+
+    public static func displayChangeProblem(resolutionBusy: Bool, layoutHoldsScreens: Bool) -> String? {
+        if resolutionBusy { return "a resolution change is waiting to be kept or undone (Settings → Resolution)" }
+        if layoutHoldsScreens { return "a display layout is waiting for Keep, or a screen is turned off (Settings → Screens)" }
+        return nil
+    }
+
+    public static func restoreLayout(_ back: DisplayLayout, present: [LiveDisplay], current: DisplayLayout) -> [LayoutStep] {
+        if DisplayLayouts.isSame(back, as: current) { return [] }
+        if case .success(let steps) = DisplayLayouts.plan(back, present: present, current: nil) { return steps }
+        return DisplayLayouts.partialRollback(back, present: present, current: current).steps
+    }
+
     /// What macOS reports after the change matches what was asked for. A rate of 0 means "not
     /// reported" (virtual screens often do that), so it is accepted; otherwise within 1 Hz.
     public static func modeIsRight(width: Int, height: Int, pixelWidth: Int, pixelHeight: Int, refresh: Double, want: Mode) -> Bool {
@@ -222,6 +252,22 @@ public enum TV {
             self.id = id; command = c
             watch = (info["watch"] as? String).flatMap(Int32.init).flatMap { $0 > 1 ? $0 : nil }
         }
+    }
+
+    /// Cleanup for a timed-out start. An ordinary off has no request to match.
+    public struct Cancellation: Equatable, Sendable {
+        public let id: String, startID: String
+        public init(id: String, startID: String) { self.id = id; self.startID = startID }
+        public var userInfo: [String: String] { ["id": id, "command": "cancel", "start": startID] }
+
+        public init?(_ info: [AnyHashable: Any]) {
+            guard info["command"] as? String == "cancel",
+                  let id = info["id"] as? String, TV.isSafeRequestID(id),
+                  let startID = info["start"] as? String, TV.isSafeRequestID(startID), id != startID else { return nil }
+            self.init(id: id, startID: startID)
+        }
+
+        public func matches(startedBy: String?) -> Bool { startID == startedBy }
     }
 
     public struct Answer: Equatable, Sendable {

@@ -194,8 +194,9 @@ and when night starts, and shows each step with the numbers right now
   leaves the ports as they are when it quits. Settings → USB Switch lists the devices behind each hub to tick instead of editing the file; the item and
   shortcut are not offered without `uhubctl` ([details](docs/setup.md#usb-switch-macos)). Windows ignores the key.
 - **TV mode (macOS)** for streaming the Mac to a 16:9 TV: `Daylit --tv on` adds a 16:9 virtual screen,
-  makes it the main screen, mirrors and dims the monitors and pauses automatic brightness; `--tv off`
-  (or the program that asked quitting, or 90 s with no streaming client) puts everything back ([details](docs/setup.md#tv-mode-for-streaming-macos)).
+  dims the monitors, then makes the virtual screen main and mirrors the other screens onto it. Automatic brightness pauses.
+  When TV mode ends, Daylit restores the previous layout, display modes and brightness. It retries pending
+  brightness writes when monitors reconnect or wake ([details](docs/setup.md#tv-mode-for-streaming-macos)).
 - **Extra virtual screens and picture in picture (macOS)**: Settings → Screens (gear menu → *Screens…*) and Settings → Virtual Screens & TV Mode, or `Daylit --screen add 1920x1080 [--hidpi]`,
   `--screen list`, `--screen remove <number>`. They use the same virtual screen code as TV mode, vanish when Daylit quits and
   cost nothing while none exists. A screen can be shown in a floating, resizable window (ScreenCaptureKit); macOS

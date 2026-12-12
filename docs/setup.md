@@ -919,11 +919,14 @@ Two prep commands in the streaming host turn it on before a stream and off after
 - `on` starts Daylit if it is not running, then adds a virtual screen named "Daylit TV" (1920x1080,
   HiDPI, 60 Hz unless the `tv` block below says otherwise), makes it the main screen and mirrors every
   other screen onto it, so every window shows on the TV. The monitors go to brightness 0 first (or the
-  `dim` level), and automatic brightness pauses (the panel
-  says *TV mode*). It answers within 10 seconds; on any failure it undoes everything and exits 1, so
-  the host does not start a broken stream.
-- `off` puts the screens back as they were and each monitor at its level from before; automatic
-  brightness then carries on as usual.
+  `dim` level), and automatic brightness pauses (the panel says *TV mode*). Daylit stops startup
+  before mirroring if it cannot confirm a monitor's original brightness or dim it. The command answers
+  within 10 seconds. On timeout it asks Daylit to undo the session started by that request.
+- `off` restores the layout and each screen's resolution, HiDPI setting and refresh rate. Daylit keeps
+  each saved brightness level until the monitor accepts the restore write, including after a reconnect,
+  wake or restart. Automatic brightness resumes for each monitor once its level is restored.
+- Finish any resolution or layout trial, including its rollback, before turning on TV mode. Resolution
+  and layout trials wait until TV mode has finished restoring the screens.
 - TV mode also ends by itself when the program that ran `on` exits (the streaming host, found by
   skipping the shells above the command), when the virtual screen goes away, or from the gear menu
   (*Turn Off TV Mode*). The same menu item says *Turn On TV Mode* while it is off: that starts TV mode
@@ -940,8 +943,7 @@ Two prep commands in the streaming host turn it on before a stream and off after
   macOS without it, `on` fails with "this macOS has no virtual screen support" and changes nothing.
 - Sunshine needs version 2026.1202 or later: older versions lose the pointer on a virtual screen
   whose display id changes on each connect.
-- Nothing runs while TV mode is off. Any program running as you can turn it on or off, the same way
-  it could run the command.
+- Any program running as you can turn TV mode on or off, the same way it could run the command.
 
 ### Changing the screen, the dimming and the grace time
 
