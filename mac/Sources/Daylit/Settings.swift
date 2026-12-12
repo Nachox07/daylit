@@ -174,6 +174,11 @@ struct MonitorDraft: Identifiable {
     var warmthOff = false          // a shared entry, or a name that overlaps another monitor's: no warmth box (set it in config.json)
     var colorPreset: Int? = nil, colorPresetDark: Int? = nil   // kept as loaded: color presets are set on Windows only
 
+    /// The Evening warmth slider's position: the text as a number (empty or not a number is 0 = Off), kept to 0–100.
+    var warmthPercent: Double {
+        guard let v = Double(warmth.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")), v.isFinite else { return 0 }
+        return min(100, max(0, v))
+    }
     /// What the user can type here, as text (not the installed profile names, which arrive after the window opens).
     var signature: String {
         [id, label, "\(day)", "\(blindDown)", "\(night)", contrast, nightLights, dimBelow, "\(softwareDim)", warmth, "\(warmthNightOnly)",
@@ -418,16 +423,16 @@ struct SettingsView: View {
                             if d.warmthOff {
                                 Text("Evening warmth is set in config.json for this monitor: it shares an entry with, or has a name that overlaps, another monitor's.").font(.caption).foregroundStyle(.secondary)
                             } else {
-                            LabeledContent {
-                                HStack(spacing: 6) {
-                                    TextField("Evening warmth", text: $d.warmth, prompt: Text("Off"))
-                                        .labelsHidden().multilineTextAlignment(.trailing).frame(width: 64)
-                                        .help(Self.warmthHelp)
-                                    Text("%").foregroundStyle(.secondary).frame(width: 16, alignment: .leading)
-                                }
-                            } label: { Row("Evening warmth", "moon.stars") }
+                            HStack {
+                                Row("Evening warmth", "moon.stars").frame(width: 140, alignment: .leading)
+                                Slider(value: Binding(get: { d.warmthPercent },
+                                                      set: { let n = Int($0.rounded()); $d.warmth.wrappedValue = n == 0 ? "" : String(n) }), in: 0...100, step: 1)
+                                    .accessibilityLabel("Evening warmth").help(Self.warmthHelp)
+                                Text(d.warmthPercent == 0 ? "Off" : "\(Int(d.warmthPercent.rounded()))%")
+                                    .monospacedDigit().frame(width: 40, alignment: .trailing).foregroundStyle(.secondary)
+                            }
                             Text(Self.warmthHelp).font(.caption).foregroundStyle(.secondary)
-                            if !d.warmth.trimmingCharacters(in: .whitespaces).isEmpty {
+                            if d.warmthPercent > 0 {
                                 Toggle(isOn: $d.warmthNightOnly) { Row("Only after sunset", "sunset") }
                             }
                             }
@@ -895,7 +900,7 @@ struct SettingsView: View {
     }
     static let nightLightsHelp = "After sunset with the room lights on. Empty keeps Night plus the room-lights boost."
 
-    static let warmthHelp = "0 to 100: how much warmer (less blue) the picture gets in the evening, following the sun. Empty is off. Off in HDR. Use this or the system's Night Shift for this monitor, not both."
+    static let warmthHelp = "How much warmer (less blue) the picture gets in the evening, following the sun. Far left is off. Off in HDR. Use this or the system's Night Shift for this monitor, not both."
     static let dimBelowHelp = "How far the picture may go darker than the monitor's own lowest level, 0 to 90. 60 lets it fall to 40% of that light. Empty is off."
 
     static let softwareDimHelp = "This monitor has no brightness control Daylit can use. Dim the picture itself instead: 100 is the full picture, 0 keeps 10% of its light. Off while the display is in HDR."

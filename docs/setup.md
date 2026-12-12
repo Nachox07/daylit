@@ -661,8 +661,8 @@ hardware range: here there is no hardware range, and the whole scale is the pict
 
 ## Evening warmth
 
-Blue light in the evening keeps some people awake. `"warmth": 60` in a monitor's entry (or the *Evening warmth* box under
-*More* in Settings → Brightness, with an *Only after sunset* switch once a strength is typed; empty is off) makes the picture
+Blue light in the evening keeps some people awake. `"warmth": 60` in a monitor's entry (or the *Evening warmth* slider under
+*More* in Settings → Brightness, far left is Off, with an *Only after sunset* switch once it is above 0) makes the picture
 warmer after sunset and back to normal through dawn. Without the key nothing changes and Daylit never touches that monitor's
 colour table.
 
