@@ -98,7 +98,12 @@ public class ParityTests {
             case "blindPosition": return Rules.BlindPosition(Num(i["reported"]), OptNum(i["last"]));
             case "clampLevel": return Rules.ClampLevel(Num(i["v"]));
             case "automaticNow": return Rules.AutomaticNow(Bool(i["hasSwitch"]), OptBool(i["fromHA"]), OptBool(i["lastFromHA"]), Bool(i["local"]));
-            case "automaticFallback": return Rules.AutomaticFallback(Bool(i["hasSwitch"]), OptBool(i["lastFromHA"]), Bool(i["local"]));
+            case "automaticFallback": return Rules.AutomaticFallback(Bool(i["hasSwitch"]), OptBool(i["lastFromHA"]), Bool(i["local"]), OptBool(i["pending"]));
+            case "autoVerdict": {
+                var pn = i["pending"] as JsonObject;
+                var v = Rules.AutoVerdictFor(OptBool(i["fromHA"]), pn == null ? null : new AutoPending(Bool(pn["value"]), Bool(pn["delivered"])));
+                return new JsonObject { ["auto"] = v.Auto, ["pending"] = v.Pending is { } vp ? new JsonObject { ["value"] = vp.Value, ["delivered"] = vp.Delivered } : null, ["push"] = v.Push };
+            }
             case "storedAutomatic": return Rules.StoredAutomatic(OptBool(i["value"]), OptStr(i["entity"]), OptStr(i["configured"]));
             case "roomLights": return Rules.RoomLights(Bool(i["reported"]), Bool(i["fromHA"]), OptBool(i["last"]), Bool(i["hasNightLights"]));
             case "offsetWeight": return Rules.OffsetWeight(Num(i["sun"]), Num(i["setAt"]), OptNum(i["age"]));
@@ -207,8 +212,9 @@ public class ParityTests {
     static JsonNode? WriteCommitCases(string fn, JsonObject i) {
         if (fn != "writeCommit") throw new UnknownFunction(fn);
         if (Rules.WriteCommit(HoldIn(i["state"]), OptInt(i["level"]), HoldIn(i["before"]), Bool(i["ok"]), Bool(i["clearedMeanwhile"]),
-                              Bool(i["controlChanged"]), OptInt(i["levelAtStart"]), OptInt(i["levelNow"]), Bool(i["held"])) is not { } c) return null;
-        return new JsonObject { ["state"] = HoldOut(c.State), ["level"] = c.Level };
+                              Bool(i["controlChanged"]), OptInt(i["levelAtStart"]), OptInt(i["levelNow"]), Bool(i["held"]),
+                              fromRemote: OptInt(i["remote"]) != null, sameHelper: OptBool(i["sameHelper"]) ?? true) is not { } c) return null;
+        return new JsonObject { ["state"] = HoldOut(c.State), ["level"] = c.Level, ["carryRemote"] = c.CarryRemote };
     }
 
     static JsonNode? Inputs(string fn, JsonObject i) {

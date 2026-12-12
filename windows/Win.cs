@@ -111,6 +111,22 @@ static class Settings {
         Set("LastHaAuto", value);
         using var k = Registry.CurrentUser.CreateSubKey(Key); k.SetValue("LastHaAutoEntity", entity, RegistryValueKind.String);
     }
+    /// The user's Automatic choice that Home Assistant has not shown yet, kept across restarts with the autoSwitch it was made for.
+    public static AutoPending? PendingAuto(string? entity) {
+        using var k = Registry.CurrentUser.OpenSubKey(Key);
+        bool? v = k?.GetValue("PendingAuto") is int i ? i == 1 : null;
+        return Rules.StoredAutomatic(v, k?.GetValue("PendingAutoEntity") as string, entity) is bool b
+            ? new AutoPending(b, k?.GetValue("PendingAutoDelivered") is int d && d == 1) : null;
+    }
+    public static void SetPendingAuto(AutoPending? p, string? entity) {
+        if (p is { } v && !string.IsNullOrEmpty(entity)) {
+            Set("PendingAuto", v.Value); Set("PendingAutoDelivered", v.Delivered);
+            using var k = Registry.CurrentUser.CreateSubKey(Key); k.SetValue("PendingAutoEntity", entity, RegistryValueKind.String);
+        } else {
+            using var k = Registry.CurrentUser.CreateSubKey(Key);
+            foreach (var n in new[] { "PendingAuto", "PendingAutoDelivered", "PendingAutoEntity" }) k.DeleteValue(n, false);
+        }
+    }
     /// Light/dark mode from daylight and room lights.
     public static bool AutoLook { get => Get("AutoLook", true); set => Set("AutoLook", value); }
     /// Pause on battery, once changed in the panel; null = use the config's pauseOnBattery (default on).
