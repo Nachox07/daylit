@@ -885,7 +885,7 @@ public enum ShortcutList {
             ShortcutRow(shortcut: .volumeUp, title: "Volume up", detail: volumeDetail, available: volume, note: volume ? nil : volumeNote),
             ShortcutRow(shortcut: .volumeDown, title: "Volume down", detail: volumeDetail, available: volume, note: volume ? nil : volumeNote),
         ]
-        if let usbName { r.append(ShortcutRow(shortcut: .usb, title: "Turn \(usbName) off or on", detail: "The USB switch", available: true, note: nil)) }
+        if let usbName { r.append(ShortcutRow(shortcut: .usb, title: "Turn \(usbName) off or on", detail: "USB Power", available: true, note: nil)) }
         return r
     }
 

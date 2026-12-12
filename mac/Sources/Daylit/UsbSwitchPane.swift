@@ -1,10 +1,18 @@
-// Settings → USB Switch (macOS only): tick the devices the gear menu item and ⌃⌥⌘U switch off and on together, instead of editing
-// config.json by hand. The list comes from the read-only inventory (`uhubctl` without -a, plus ioreg), read off the main thread; which
-// ticked rows cannot be saved is decided in DaylitCore/UsbSetup.swift by the same check the write makes. Saving writes only the
-// `usbSwitch` block's devices and name (SettingsView.saveUsb) and never switches a port.
+// Settings → USB Power (macOS only; the config key stays `usbSwitch`): tick the devices the gear menu item and ⌃⌥⌘U switch off and on
+// together, instead of editing config.json by hand. The list comes from the read-only inventory (`uhubctl` without -a, plus ioreg),
+// read off the main thread; which ticked rows cannot be saved is decided in DaylitCore/UsbSetup.swift by the same check the write makes,
+// and a selection that would take a network adapter down gets a warning and a confirm before it is saved. The Save button is in the
+// window's fixed footer (SettingsView): this pane tells it what to show (`UsbFooter`) and is told when it is pressed.
+// Saving writes only the `usbSwitch` block's devices and name (SettingsView.saveUsb) and never switches a port.
 import SwiftUI
 import AppKit
 import DaylitCore
+
+/// What the window's footer shows for this pane: the button's words and whether it can be pressed.
+struct UsbFooter: Equatable {
+    var title: String
+    var enabled: Bool
+}
 
 struct UsbSwitchPane: View {
     /// The block as the file has it now.
@@ -13,12 +21,25 @@ struct UsbSwitchPane: View {
     let monitors: [String]
     /// Writes the devices and the name; true when the file was written.
     let save: ([String], String) async -> Bool
+    /// The footer's button: this pane sets what it says, the window bumps the counter when it is pressed.
+    @Binding var footer: UsbFooter?
+    let saveTick: Int
     /// Snapshots pass a made-up inventory and install state; otherwise uhubctl and ioreg are asked.
     var fixedInventory: UsbInventory? = nil
     var fixedInstalled: Bool? = nil
     var fixedVerdict: UsbSaveVerdict? = nil
 
     private enum Phase { case loading, ready(UsbInventory), failed(String) }
+    private enum Confirm: Equatable {
+        case network(String)
+        case remove(UsbSetup.RemovalPrompt)
+        var title: String {
+            switch self {
+            case .network: "Turn off a network adapter?"
+            case .remove(let p): p.title
+            }
+        }
+    }
     @State private var phase: Phase = .loading
     @State private var installed = true
     @State private var ticked: Set<String> = []
@@ -30,8 +51,10 @@ struct UsbSwitchPane: View {
     @State private var copied = false
     @State private var verdict: UsbSaveVerdict? = nil   // nil while it is being worked out
     @State private var saving = false
+    @State private var confirm: Confirm? = nil
+    @State private var handledTick = 0
 
-    static let intro = "Turn USB devices on a monitor's hub off and back on together, for example a webcam and a microphone. Ethernet and anything else on the hub stay on. Devices stay off when Daylit quits."
+    static let intro = "Turn USB devices on a monitor's hub off and back on together, for example a webcam and a microphone. Turning off a USB port disconnects everything it powers: Daylit checks for other devices before it switches, and refuses a port that also carries a device you did not select. Devices stay off when Daylit quits."
     static let brew = "brew install uhubctl"
 
     var body: some View {
@@ -43,7 +66,9 @@ struct UsbSwitchPane: View {
                     Section { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Reading the USB devices…").foregroundStyle(.secondary) } }
                 case .failed(let why):
                     Section {
-                        Label(why, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Label("No compatible USB hub found. Connect your monitor's USB cable and try again. Some hubs can only switch all their ports together.",
+                              systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        DisclosureGroup("Technical details") { Text(why).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
                         Button("Try Again") { reload() }
                     }
                 case .ready(let inv): ready(inv)
@@ -53,7 +78,26 @@ struct UsbSwitchPane: View {
         .onChange(of: ticked) { _, _ in verdict = nil }   // never save on the answer to a different selection
         .task(id: checkKey) { await recheck() }
         .onChange(of: config) { _, c in adopt(c) }   // the window reads the file after this pane appears; a save writes what the draft already says
-        .onAppear { installed = fixedInstalled ?? UsbSwitchController.shared.installed; adopt(config); reload() }
+        .onChange(of: footerState) { _, f in footer = f }
+        .onChange(of: saveTick) { _, t in if t != handledTick { handledTick = t; startSave() } }
+        .onAppear { handledTick = saveTick; installed = fixedInstalled ?? UsbSwitchController.shared.installed; adopt(config); reload(); footer = footerState }
+        .onDisappear { footer = nil }
+        .alert(confirm?.title ?? "", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), presenting: confirm) { c in
+            switch c {
+            case .network:
+                Button("Save Anyway") { confirm = nil; if let m = currentModel() { commit(m) } }
+                Button("Cancel", role: .cancel) { confirm = nil }
+            case .remove:
+                Button("Turn On and Remove") { confirm = nil; turnOnThenRemove() }
+                Button("Remove Anyway", role: .destructive) { confirm = nil; if let m = currentModel() { commit(m) } }
+                Button("Cancel", role: .cancel) { confirm = nil }
+            }
+        } message: { c in
+            switch c {
+            case .network(let w): Text(w + " Saving does not turn anything off; it only makes this selection the one the menu and shortcut switch.")
+            case .remove(let p): Text(p.message)
+            }
+        }
     }
 
     /// Changes whenever the answer to "can this be saved" may: the selection, the hand-set ports, a fresh inventory.
@@ -67,7 +111,8 @@ struct UsbSwitchPane: View {
 
     var missingSection: some View {
         Section {
-            Text("Daylit uses the uhubctl command to switch USB ports. Install it with Homebrew:")
+            Text("USB Power needs a free tool called uhubctl and a hub that can switch each port's power on its own.")
+            Text("Open Terminal, paste this command and press Return. Then click Check Again.").foregroundStyle(.secondary)
             HStack {
                 Text(verbatim: Self.brew).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                 Spacer()
@@ -75,7 +120,13 @@ struct UsbSwitchPane: View {
                     NSPasteboard.general.clearContents(); NSPasteboard.general.setString(Self.brew, forType: .string); copied = true
                 }
             }
-            HStack { Button("Check Again") { UsbSwitchController.shared.recheckInstalled(); installed = fixedInstalled ?? UsbSwitchController.shared.installed; reload() }; Spacer() }
+            Text("Homebrew is the installer that command uses. If Terminal says \"command not found: brew\", install Homebrew first.").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("Open Terminal") { NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")) }
+                Button("Get Homebrew") { if let u = URL(string: "https://brew.sh") { NSWorkspace.shared.open(u) } }
+                Spacer()
+                Button("Check Again") { UsbSwitchController.shared.recheckInstalled(); installed = fixedInstalled ?? UsbSwitchController.shared.installed; reload() }
+            }
         }
     }
 
@@ -87,6 +138,8 @@ struct UsbSwitchPane: View {
         UsbSetup.model(inv, configured: (config?.devices ?? []) + ticked.sorted(), monitors: monitors)
     }
 
+    func currentModel() -> UsbSetupModel? { if case .ready(let inv) = phase { return model(inv) } else { return nil } }
+
     /// What Save would write, as the config the verdict is asked of.
     func candidate(_ m: UsbSetupModel) -> UsbSwitchConfig {
         UsbSetup.candidate(config, devices: UsbSetup.devicesToSave(m, ticked: ticked, existing: config?.devices ?? []), name: effectiveName(m))
@@ -97,6 +150,10 @@ struct UsbSwitchPane: View {
         let dupes = UsbSetup.duplicates(model)
         if model.rows.isEmpty {
             Section { Label("No USB devices were found behind a hub whose ports can be switched.", systemImage: "cable.connector.slash").foregroundStyle(.secondary) }
+        } else {
+            Section {
+                Text("Select the devices to turn off and on together. Saving does not turn anything off.").font(.callout).foregroundStyle(.secondary)
+            } header: { Text("Devices to turn off and on together") }
         }
         ForEach(model.groups) { g in
             Section {
@@ -105,34 +162,61 @@ struct UsbSwitchPane: View {
         }
         if !dupes.isEmpty {
             Section {
-                Label("Two connected devices have the same ID (\(dupes.joined(separator: ", "))). Daylit tells devices apart by vendor:product only, so ticking one ticks both.",
+                Label("Two connected devices look the same to Daylit (\(dupes.joined(separator: ", "))). It tells devices apart by vendor and product only, so selecting one selects both.",
                       systemImage: "info.circle").foregroundStyle(.secondary)
             }
         }
         if config?.hub != nil || config?.ports != nil {
             Section {
-                Label("config.json also has a hand-set hub and ports for the USB switch. Daylit uses those instead of the devices ticked here, and Save checks those ports.", systemImage: "info.circle")
+                Label("config.json also has a hand-set hub and ports for USB Power. Daylit uses those instead of the devices selected here, and Save checks those ports.", systemImage: "info.circle")
                     .foregroundStyle(.secondary)
             }
         }
         Section {
             let shown = nameEdited ? name : defaultName(model)
-            LabeledContent { TextField("Name", text: Binding(get: { shown }, set: { setName($0) }), prompt: Text(UsbSwitch.defaultName))
-                .labelsHidden().multilineTextAlignment(.trailing).frame(width: 260) } label: { Row("Name", "textformat") }
+            LabeledContent { TextField("Menu name", text: Binding(get: { shown }, set: { setName($0) }), prompt: Text(UsbSwitch.defaultName))
+                .labelsHidden().multilineTextAlignment(.trailing).frame(width: 260) } label: { Row("Menu name", "textformat") }
             Text(UsbSetup.menuHint(name: effectiveName(model), shortcut: HotKeys.shared.fixed.first { $0.id == 11 }?.combo.text ?? "⌃⌥⌘U"))
                 .font(.caption).foregroundStyle(.secondary)
-            if ticked.isEmpty, config?.devices?.isEmpty == false {
-                Text("Nothing is ticked: Remove USB Switch takes the devices out of config.json.").font(.caption).foregroundStyle(.secondary)
-            } else if let why = verdict?.reason, !ticked.isEmpty {
-                Label(why, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
-            } else if verdict == nil, !ticked.isEmpty {
-                Text("Checking what would be switched…").font(.caption).foregroundStyle(.secondary)
-            }
+            status(model, inv)
             HStack {
                 Button("Refresh") { reload() }
                 Spacer()
-                Button(ticked.isEmpty ? "Remove USB Switch" : "Save USB Switch") { commit(model) }
-                    .disabled(saving || !changed(model) || (!ticked.isEmpty && verdict?.reason != nil) || (!ticked.isEmpty && verdict == nil))
+            }
+        }
+        technical(model)
+    }
+
+    /// Under the name: what Save will do, or why it cannot, in plain words.
+    @ViewBuilder func status(_ model: UsbSetupModel, _ inv: UsbInventory) -> some View {
+        if ticked.isEmpty, config?.devices?.isEmpty == false {
+            Text("Nothing is selected: Remove USB Power takes the devices out of config.json.").font(.caption).foregroundStyle(.secondary)
+        } else if !ticked.isEmpty {
+            if let v = verdict, let say = UsbSetup.explain(v, rows: model.rows, ticked: ticked, seen: inv.seen) {
+                Label(say.summary, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.orange)
+            } else if verdict == nil {
+                Text("Checking what would be switched…").font(.caption).foregroundStyle(.secondary)
+            }
+            if let w = UsbSetup.networkWarning(rows: model.rows, ticked: ticked, verdict: verdict) {
+                Label(w, systemImage: "network.slash").font(.callout).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    /// The vendor:product IDs, the hub and the raw refusal, for whoever needs them; the config key behind the list.
+    @ViewBuilder func technical(_ model: UsbSetupModel) -> some View {
+        Section {
+            DisclosureGroup("Technical details") {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(model.rows.filter { !$0.isHub }) { r in
+                        Text(verbatim: "\(r.connected ? r.name : "Not connected")  \(r.deviceID)" + (r.connected ? "  hub \(r.hub) port \(r.port)" : ""))
+                            .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    }
+                    if let why = verdict?.reason, verdict?.foreign != nil {
+                        Text(verbatim: why).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                    Text("Saved in config.json as usbSwitch.devices (the key keeps its old name so existing files keep working).").font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -141,10 +225,12 @@ struct UsbSwitchPane: View {
         Toggle(isOn: Binding(get: { ticked.contains(r.deviceID) }, set: { on in if on { ticked.insert(r.deviceID) } else { ticked.remove(r.deviceID) } })) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(r.connected ? r.name : "Not connected")
-                Text(verbatim: r.deviceID).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                if let blocked { Text("Shares a port with \(blocked)").font(.caption).foregroundStyle(.orange) }
+                if !r.connected { Text(verbatim: r.deviceID).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
+                if r.network { Text("Network adapter").font(.caption).foregroundStyle(.secondary) }
+                if let blocked { Text("Shares a power port with \(blocked)").font(.caption).foregroundStyle(.orange) }
             }
         }
+        .toggleStyle(.checkbox)
     }
 
     // MARK: state
@@ -155,12 +241,47 @@ struct UsbSwitchPane: View {
 
     func changed(_ m: UsbSetupModel) -> Bool { ticked != loadedTicked || (!ticked.isEmpty && nameEdited && name != loadedName) }
 
+    /// What the footer's button says and whether it can be pressed now.
+    var footerState: UsbFooter? {
+        guard installed, case .ready(let inv) = phase else { return nil }
+        let m = model(inv)
+        return UsbFooter(title: ticked.isEmpty ? "Remove USB Power" : "Save",
+                         enabled: !saving && changed(m) && (ticked.isEmpty || (verdict != nil && verdict?.reason == nil)))
+    }
+
     /// Starts from what the file says.
     func adopt(_ c: UsbSwitchConfig?) {
         ticked = Set(UsbSwitch.deviceIDs(c ?? UsbSwitchConfig()))
         name = c?.name ?? ""; nameEdited = !name.isEmpty
         loadedTicked = ticked
         loadedName = c?.name ?? ""
+    }
+
+    /// The footer's button: a removal asks first when the ports may be off; a selection that takes a network adapter down asks first.
+    func startSave() {
+        guard let m = currentModel(), footerState?.enabled == true else { return }
+        if ticked.isEmpty {
+            guard let c = config, fixedInventory == nil else { commit(m); return }
+            saving = true
+            Task { @MainActor in
+                let state = await Task.detached(priority: .userInitiated) { UsbSwitchRun.status(c).state }.value
+                saving = false
+                if let p = UsbSetup.removalPrompt(name: UsbSwitch.displayName(c), state: state) { confirm = .remove(p) } else { commit(m) }
+            }
+        } else if let w = UsbSetup.networkWarning(rows: m.rows, ticked: ticked, verdict: verdict) {
+            confirm = .network(w)
+        } else {
+            commit(m)
+        }
+    }
+
+    /// Turns the devices back on (the switch is still configured), and removes it once that worked.
+    func turnOnThenRemove() {
+        saving = true
+        UsbSwitchController.shared.request(on: true) { ok in
+            saving = false
+            if ok, let m = currentModel() { commit(m) }
+        }
     }
 
     func commit(_ m: UsbSetupModel) {

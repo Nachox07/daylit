@@ -272,6 +272,12 @@ final class UsbSwitchTests: XCTestCase {
         XCTAssertEqual(UsbSwitch.menuTitle(name: "Webcam & Mic", state: .on), "Turn Off Webcam & Mic")
         XCTAssertEqual(UsbSwitch.menuTitle(name: "Webcam & Mic", state: .off), "Turn On Webcam & Mic")
         XCTAssertEqual(UsbSwitch.menuTitle(name: "Webcam & Mic", state: .mixed), "Turn On Webcam & Mic")
+        XCTAssertEqual(UsbSwitch.menuTitle(name: "Webcam & Mic", state: nil), "Checking Webcam & Mic…", "unknown is not labelled Turn Off")
+        XCTAssertEqual(UsbSwitch.menuTitle(name: "Webcam & Mic", state: nil, readFailed: true), "Webcam & Mic: USB power unavailable")
+        XCTAssertEqual(UsbSwitch.menuAction(state: nil, readFailed: false), .lookAgain)
+        XCTAssertEqual(UsbSwitch.menuAction(state: nil, readFailed: true), .openSettings)
+        XCTAssertEqual(UsbSwitch.menuAction(state: .mixed, readFailed: false), .turnOn)
+        XCTAssertEqual(UsbSwitch.menuAction(state: .on, readFailed: false), .turnOff)
         XCTAssertEqual(UsbSwitch.displayName(UsbSwitchConfig(name: "  ")), "USB devices")
     }
 

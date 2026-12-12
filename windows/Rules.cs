@@ -805,7 +805,7 @@ static class ShortcutList {
             new(FixedShortcut.VolumeUp, "Volume up", VolumeDetail, volume, volume ? null : VolumeNote),
             new(FixedShortcut.VolumeDown, "Volume down", VolumeDetail, volume, volume ? null : VolumeNote),
         };
-        if (usbName != null) r.Add(new(FixedShortcut.Usb, $"Turn {usbName} off or on", "The USB switch", true, null));
+        if (usbName != null) r.Add(new(FixedShortcut.Usb, $"Turn {usbName} off or on", "USB Power", true, null));
         return r;
     }
 

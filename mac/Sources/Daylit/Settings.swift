@@ -58,7 +58,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .brightness: "Brightness"; case .automatic: "Automatic"; case .homeAssistant: "Home Assistant"; case .appearance: "Appearance"
-        case .screens: "Screens"; case .resolution: "Resolution"; case .layouts: "Layouts"; case .virtual: "Virtual Screens & TV Mode"; case .usb: "USB Switch"
+        case .screens: "Screens"; case .resolution: "Resolution"; case .layouts: "Layouts"; case .virtual: "Virtual Screens & TV Mode"; case .usb: "USB Power"
         case .shortcuts: "Keyboard Shortcuts"; case .general: "General"
         }
     }
@@ -201,7 +201,9 @@ struct SettingsView: View {
     @State private var tvLoaded: [String: String] = [:]   // the file's text, so an untouched box keeps the file's value
     @State private var tvHiDPI = true
     @State private var tvHiDPILoaded: Bool? = nil
-    @State private var usbConfig: UsbSwitchConfig? = nil   // the file's usbSwitch block; Settings → USB Switch saves it by itself
+    @State private var usbConfig: UsbSwitchConfig? = nil   // the file's usbSwitch block; Settings → USB Power saves it by itself
+    @State private var usbFooter: UsbFooter? = nil   // what the USB Power pane wants its footer button to say
+    @State private var usbSaveTick = 0   // bumped when that button is pressed
     @State private var checkUpdatesOn = true   // what the file said; General applies a change at once (Daylit.setCheckUpdates)
     @State private var sleepDelay = SleepScreensRule.defaultDelay   // Sleep Screens, what the file said; General applies a change at once
     @State private var sleepWake = true
@@ -307,7 +309,7 @@ struct SettingsView: View {
         case .resolution: ResolutionPane(c: screens ?? .shared)
         case .layouts: LayoutsPane(c: layoutScreens ?? .shared)
         case .virtual: virtualPane
-        case .usb: UsbSwitchPane(config: usbConfig, monitors: m.mons.map(\.name), save: saveUsb, fixedInventory: usbFixed?.inventory, fixedInstalled: usbFixed?.installed, fixedVerdict: usbFixed?.verdict)
+        case .usb: UsbSwitchPane(config: usbConfig, monitors: m.mons.map(\.name), save: saveUsb, footer: $usbFooter, saveTick: usbSaveTick, fixedInventory: usbFixed?.inventory, fixedInstalled: usbFixed?.installed, fixedVerdict: usbFixed?.verdict)
         case .shortcuts:
             ShortcutsPane(up: HotKeys.shared.up, down: HotKeys.shared.down, theme: HotKeys.shared.theme,
                           fixedRows: ShortcutList.rows(inputSwitching: m.inputSwitchingSetUp, volume: m.mons.contains { $0.volume != nil },
@@ -323,8 +325,9 @@ struct SettingsView: View {
             Spacer()
             if current.appliesAtOnce {
                 // Nothing on this page waits for Save. Edits typed on another page still do, so Close never drops them silently.
-                Text(current == .usb ? (dirty ? "This page has its own Save button. Other pages have unsaved changes." : "This page has its own Save button.") : dirty ? "This page applies right away. Other pages have unsaved changes." : "Changes apply right away.").font(.callout).foregroundStyle(.secondary)
+                Text(current == .usb ? (dirty ? "Changes here wait for Save. Other pages have unsaved changes." : "Changes here wait for Save.") : dirty ? "This page applies right away. Other pages have unsaved changes." : "Changes apply right away.").font(.callout).foregroundStyle(.secondary)
                 Button("Close", action: close).keyboardShortcut(.cancelAction)
+                if current == .usb, let u = usbFooter { Button(u.title) { usbSaveTick += 1 }.disabled(!u.enabled) }
                 if dirty { Button("Save", action: save) }   // no default action: Return answers a Keep / Go Back question on the screen pages
             } else {
                 Button("Cancel", action: close).keyboardShortcut(.cancelAction)
@@ -603,7 +606,7 @@ struct SettingsView: View {
         }
     }
 
-    /// Settings → USB Switch's Save: writes only `usbSwitch.devices` and `name` (the block is removed when nothing is ticked), as
+    /// Settings → USB Power's Save: writes only `usbSwitch.devices` and `name` (the block is removed when nothing is ticked), as
     /// setCheckUpdates does for its key, but off the main thread (the file may be in iCloud Drive). Never switches a port. The file is read
     /// again right before the write and the save is refused when it changed since the window read it, so an edit from another Mac is not
     /// overwritten. True when the file was written.

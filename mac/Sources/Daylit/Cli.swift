@@ -15,7 +15,7 @@ import VirtualDisplay
           Daylit --tv on|off|status   TV mode for streaming: a 16:9 main screen, monitors mirrored and dimmed
           Daylit --screen add <width>x<height> [--hidpi] [--refresh <Hz>] [--force] | list | remove <number>   extra virtual screens (--force: even with no monitor plugged in)
           Daylit --display list | off <screen> | on <screen>   turn a screen's picture off with its USB kept on, and back (changes the real screens)
-          Daylit --usb status | off | on   switch the USB devices named in config.json → usbSwitch off and on together (needs uhubctl; changes the real devices)
+          Daylit --usb status | off | on   USB Power: switch the USB devices named in config.json → usbSwitch off and on together (needs uhubctl; changes the real devices; warns when a network adapter would go off)
           Daylit --render-snapshots <dir>               UI snapshots for the visual tests
           Daylit --compare-snapshots <baseline> <dir>   compare them; exit 1 on a change
           Daylit --render-chart-frames <dir> [dark]     frames of the brightness chart animation (docs)

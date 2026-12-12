@@ -1,4 +1,4 @@
-// USB switch (macOS only): runs `uhubctl` and `ioreg`, keeps the remembered device-to-port mapping, and feeds the gear menu, the
+// USB Power (macOS only, config key `usbSwitch`): runs `uhubctl` and `ioreg`, keeps the remembered device-to-port mapping, and feeds the gear menu, the
 // shortcut and `Daylit --usb`. The decisions (parsing, which port, which state) are in DaylitCore/UsbSwitch.swift.
 // Daylit leaves the ports as they are when it quits: the user may want the devices off. Only the user's next switch changes them.
 import AppKit
@@ -10,6 +10,8 @@ enum UsbSwitchRun {
         let ok: Bool
         let message: String
         let state: UsbState?
+        /// Set when a turn-off takes a network adapter down (UsbSwitch.networkWarning). Not a failure.
+        var warning: String? = nil
     }
 
     static let paths = ["/opt/homebrew/bin/uhubctl", "/usr/local/bin/uhubctl"]
@@ -63,10 +65,14 @@ enum UsbSwitchRun {
         guard let i = exec("/usr/sbin/ioreg", ["-p", "IOUSB", "-l", "-a"], deadline: 10), i.status == 0, let seen = UsbSwitch.parseIORegistry(i.out) else {
             return .failure(.init("Daylit could not read the USB devices from ioreg, so it cannot tell what else is on the ports; nothing was switched"))
         }
-        return .success(Inventory(hubs: hubs, seen: seen))
+        // The IOService view has the interfaces and drivers that tell a network adapter. Best effort: without it the product name still counts.
+        var places = Set<String>()
+        if let n = exec("/usr/sbin/ioreg", ["-r", "-c", "IOUSBHostDevice", "-l", "-a"], deadline: 10), n.status == 0, let l = UsbSwitch.parseNetworkLocations(n.out) { places = l }
+        else { Log.write("usb switch: could not read the network adapters from ioreg; going by product names") }
+        return .success(Inventory(hubs: hubs, seen: UsbSwitch.markNetwork(seen, locations: places)))
     }
 
-    /// Read-only, for Settings → USB Switch's list: the hubs and devices right now. Runs processes: call it off the main thread.
+    /// Read-only, for Settings → USB Power's list: the hubs and devices right now. Runs processes: call it off the main thread.
     static func setupInventory() -> Result<UsbInventory, UsbSwitch.UsbProblem> {
         guard let path = uhubctl else { return .failure(.init(missing)) }
         switch inventory(path) {
@@ -81,12 +87,21 @@ enum UsbSwitchRun {
         switch plan(c) {
         case .failure(let f): return UsbSaveVerdict(reason: f.text)
         case .success(let p):
+            var adapters: [UsbNetworkAdapter] = []
             for t in p.targets {
-                if let d = checkWriteDetail(p, t, p.inv) { return UsbSaveVerdict(reason: d.message, foreign: d.foreign) }
+                switch dryRun(p, t) {
+                case .failure(let f): return UsbSaveVerdict(reason: f.text)
+                case .success(let dry):
+                    if let d = UsbSwitch.checkWriteDetail(t, dryRun: dry, devices: p.devices, seen: p.inv.seen, all: p.inv.hubs) { return UsbSaveVerdict(reason: d.message, foreign: d.foreign, networkAdapters: UsbSwitch.networkAdapters(in: dry, seen: p.inv.seen)) }
+                    for a in UsbSwitch.networkAdapters(in: dry, seen: p.inv.seen) where !adapters.contains(a) { adapters.append(a) }
+                }
             }
-            return .ok
+            return UsbSaveVerdict(networkAdapters: adapters)
         }
     }
+
+    /// The network adapters a turn-off of this config would take down, from the same dry runs the write uses. Read-only.
+    static func networkAdapters(_ c: UsbSwitchConfig) -> [UsbNetworkAdapter] { canSave(c).networkAdapters }
 
     private struct Plan {
         let path: String
@@ -115,13 +130,18 @@ enum UsbSwitchRun {
     /// uhubctl's own answer to the command without `-a`: every hub and port it would act on, both USB halves. Refuses when that
     /// includes anything that is not a configured device. (uhubctl shows a device only on a powered port, so on an off port this
     /// can only check what IORegistry still lists.)
-    private static func checkWrite(_ p: Plan, _ t: UsbTarget, _ inv: Inventory) -> String? { checkWriteDetail(p, t, inv)?.message }
-
-    private static func checkWriteDetail(_ p: Plan, _ t: UsbTarget, _ inv: Inventory) -> (message: String, foreign: UsbForeign?)? {
-        guard let r = exec(p.path, ["-l", t.hub, "-p", t.ports.map(String.init).joined(separator: ",")], deadline: 10), r.status == 0 else {
-            return ("uhubctl could not list what it would switch on hub \(t.hub); nothing was switched", nil)
+    private static func checkWrite(_ p: Plan, _ t: UsbTarget, _ inv: Inventory) -> String? {
+        switch dryRun(p, t) {
+        case .failure(let f): return f.text
+        case .success(let dry): return UsbSwitch.checkWriteDetail(t, dryRun: dry, devices: p.devices, seen: inv.seen, all: inv.hubs)?.message
         }
-        return UsbSwitch.checkWriteDetail(t, dryRun: UsbSwitch.parseStatus(String(decoding: r.out, as: UTF8.self)), devices: p.devices, seen: inv.seen, all: inv.hubs)
+    }
+
+    private static func dryRun(_ p: Plan, _ t: UsbTarget) -> Result<[UsbHub], UsbSwitch.UsbProblem> {
+        guard let r = exec(p.path, ["-l", t.hub, "-p", t.ports.map(String.init).joined(separator: ",")], deadline: 10), r.status == 0 else {
+            return .failure(.init("uhubctl could not list what it would switch on hub \(t.hub); nothing was switched"))
+        }
+        return .success(UsbSwitch.parseStatus(String(decoding: r.out, as: UTF8.self)))
     }
 
     static func describe(_ t: [UsbTarget]) -> String {
@@ -161,13 +181,14 @@ enum UsbSwitchRun {
 
     /// Switches the devices on or off (nil: the opposite of what they are now; mixed counts as off, so it goes on), then reads
     /// every hub back. `current` gives the config as it is right now: a change since the request cancels it before any write.
-    static func set(_ c: UsbSwitchConfig, on want: Bool?, current: () -> UsbSwitchConfig?) -> Outcome {
+    /// `warn` is told, before any port is touched, when a turn-off takes a network adapter down (the command line prints it).
+    static func set(_ c: UsbSwitchConfig, on want: Bool?, current: () -> UsbSwitchConfig?, warn: (String) -> Void = { _ in }) -> Outcome {
         let name = UsbSwitch.displayName(c)
-        return withLock(wait: 60) { setLocked(c, name: name, on: want, current: current) }
+        return withLock(wait: 60) { setLocked(c, name: name, on: want, current: current, warn: warn) }
             ?? { Log.write("usb switch: \(name): another USB switch action is still running"); return Outcome(ok: false, message: "another USB switch action is still running", state: nil) }()
     }
 
-    private static func setLocked(_ c: UsbSwitchConfig, name: String, on want: Bool?, current: () -> UsbSwitchConfig?) -> Outcome {
+    private static func setLocked(_ c: UsbSwitchConfig, name: String, on want: Bool?, current: () -> UsbSwitchConfig?, warn: (String) -> Void) -> Outcome {
         func fail(_ why: String, _ state: UsbState? = nil) -> Outcome { Log.write("usb switch: \(name): \(why)"); return Outcome(ok: false, message: why, state: state) }
         let p: Plan
         switch plan(c) { case .success(let x): p = x; case .failure(let f): return fail(f.text) }
@@ -186,7 +207,15 @@ enum UsbSwitchRun {
                 Log.write("usb switch: \(name): could not save usb-switch.json: \(error.localizedDescription)")
             }
         }
+        // A turn-off that takes a network adapter down goes ahead (the user confirmed it when saving), but says so first.
+        var warning: String?
+        if !on {
+            var found: [UsbNetworkAdapter] = []
+            for t in p.targets { if case .success(let dry) = dryRun(p, t) { for a in UsbSwitch.networkAdapters(in: dry, seen: p.inv.seen) where !found.contains(a) { found.append(a) } } }
+            if let w = UsbSwitch.networkWarning(found) { warning = w; Log.write("usb switch: \(name): \(w)"); warn(w) }
+        }
         var failure: String?
+        var done: [UsbTarget] = []
         for t in p.targets {
             // Right before each write: the config, the layout and the foreign-device check again.
             if current() != c { failure = "the usbSwitch config changed; cancelled"; break }
@@ -196,6 +225,11 @@ enum UsbSwitchRun {
             Log.write("usb switch: \(name): turning \(on ? "on" : "off") (uhubctl \(args.joined(separator: " ")))")
             guard let r = exec(p.path, args, deadline: 30) else { failure = "uhubctl did not finish turning \(on ? "on" : "off") \(describe([t]))"; break }
             guard r.status == 0 else { failure = "uhubctl failed (exit \(r.status)) for \(describe([t]))" + (r.err.isEmpty ? "" : ": \(r.err)"); break }
+            done.append(t)
+        }
+        // Part-way: say which ports did switch, so the way back is clear (Turn On restores them all).
+        if let f = failure, !done.isEmpty, done.count < p.targets.count {
+            failure = f + ". Already switched \(on ? "on" : "off"): \(describe(done))" + (on ? "" : ". Turn On restores everything")
         }
         // Every hub is read back, also after a failure, so the menu shows what is true.
         var after: UsbState?
@@ -205,7 +239,7 @@ enum UsbSwitchRun {
         guard after == goal else { return fail("asked for \(word(goal)) but the ports are \(word(after))", after) }
         // Devices take about 8 s to come back after "on"; the ports are powered at once.
         Log.write("usb switch: \(name) is \(word(after)) (\(describe(p.targets)))")
-        return Outcome(ok: true, message: "\(name) is \(word(after))", state: after)
+        return Outcome(ok: true, message: "\(name) is \(word(after))", state: after, warning: warning)
     }
 }
 
@@ -214,6 +248,8 @@ enum UsbSwitchRun {
     static let shared = UsbSwitchController()
     @Published private(set) var state: UsbState?
     @Published private(set) var busy = false
+    /// The last read of the state failed (nothing is known), as opposed to not having read yet.
+    @Published private(set) var readFailed = false
     private(set) var config: UsbSwitchConfig?
     private var lastRefresh = Date.distantPast
     private var stateAt = Date.distantPast
@@ -237,14 +273,18 @@ enum UsbSwitchRun {
     var name: String { config.map(UsbSwitch.displayName) ?? UsbSwitch.defaultName }
     /// The state shown was read a moment ago and nothing has changed it since: only then may a menu item say what the shortcut will do.
     var stateIsFresh: Bool { state != nil && !busy && Date().timeIntervalSince(stateAt) < 15 }
-    var menuTitle: String { UsbSwitch.menuTitle(name: name, state: state) }
+    var menuTitle: String { UsbSwitch.menuTitle(name: name, state: state, readFailed: readFailed) }
+    var menuAction: UsbSwitch.MenuAction { UsbSwitch.menuAction(state: state, readFailed: readFailed) }
+
+    /// Look at the state again now, whatever the 10 s limit says (the neutral menu item asks for this).
+    func lookAgain() { lastRefresh = .distantPast; refresh() }
 
     /// A new config: an invalid block is logged and the item is not offered.
     func configure(_ c: UsbSwitchConfig?) {
         var next = c
         if let c, let why = UsbSwitch.validate(c) { Log.write("usb switch: ignored: \(why)"); next = nil }
         guard next != config else { return }
-        config = next; state = nil; lastRefresh = .distantPast
+        config = next; state = nil; readFailed = false; lastRefresh = .distantPast
         recheckInstalled()
         refresh()
     }
@@ -252,7 +292,7 @@ enum UsbSwitchRun {
     /// Looks for uhubctl again (the menu is built, or the user installed it and clicked Check Again) and registers or drops ⌃⌥⌘U.
     func recheckInstalled() {
         let now = UsbSwitchRun.uhubctl != nil
-        if now != installed { installed = now; state = nil; lastRefresh = .distantPast }
+        if now != installed { installed = now; state = nil; readFailed = false; lastRefresh = .distantPast }
         HotKeys.shared.want(11, enabled)
         if enabled { refresh() }
     }
@@ -261,12 +301,20 @@ enum UsbSwitchRun {
     func refresh() {
         guard enabled, let c = config, !busy, Date().timeIntervalSince(lastRefresh) > 10 else { return }
         lastRefresh = Date()
-        q.async { let o = UsbSwitchRun.status(c); Task { @MainActor in if self.config == c, !self.busy { self.state = o.state; self.stateAt = Date() } } }
+        q.async { let o = UsbSwitchRun.status(c); Task { @MainActor in if self.config == c, !self.busy { self.state = o.state; self.readFailed = o.state == nil; self.stateAt = Date() } } }
     }
 
-    /// `on` nil: the opposite of the real state (the shortcut).
-    func request(on: Bool?) {
-        guard enabled, let c = config, !busy else { NSSound.beep(); return }
+    /// A turn-off that takes a network adapter down says so once per adapter set (the user already confirmed it when saving).
+    private static func firstTimeFor(_ warning: String) -> Bool {
+        let key = "usbNetworkNoticed:" + warning
+        if UserDefaults.standard.bool(forKey: key) { return false }
+        UserDefaults.standard.set(true, forKey: key)
+        return true
+    }
+
+    /// `on` nil: the opposite of the real state (the shortcut). `done` is told whether the switch went through (Remove asks).
+    func request(on: Bool?, done: ((Bool) -> Void)? = nil) {
+        guard enabled, let c = config, !busy else { NSSound.beep(); done?(false); return }
         busy = true
         q.async {
             let o = UsbSwitchRun.set(c, on: on, current: { DispatchQueue.main.sync { MainActor.assumeIsolated { UsbSwitchController.shared.config } } })
@@ -275,6 +323,10 @@ enum UsbSwitchRun {
                 if self.config == c, let s = o.state { self.state = s; self.stateAt = Date() }
                 self.lastRefresh = Date()
                 if !o.ok { ScreenOff.report(o.message) }
+                else if let w = o.warning, Self.firstTimeFor(w) {
+                    let a = NSAlert(); a.messageText = "\(o.message)"; a.informativeText = w; a.runModal()
+                }
+                done?(o.ok)
             }
         }
     }
@@ -296,7 +348,7 @@ enum UsbSwitchClient {
         let o: UsbSwitchRun.Outcome
         switch action {
         case .status: o = UsbSwitchRun.status(c)
-        case .off: o = UsbSwitchRun.set(c, on: false, current: { Config.load().0.usbSwitch })
+        case .off: o = UsbSwitchRun.set(c, on: false, current: { Config.load().0.usbSwitch }, warn: { FileHandle.standardError.write(Data(("warning: " + $0 + "\n").utf8)) })
         case .on: o = UsbSwitchRun.set(c, on: true, current: { Config.load().0.usbSwitch })
         }
         if o.ok { print(o.message); return 0 }

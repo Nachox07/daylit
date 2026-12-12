@@ -97,7 +97,8 @@ import DaylitCore
             ("settings-virtual", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .virtual))),
             ("settings-shortcuts", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .shortcuts))),
             ("settings-general", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .general))),
-            ("settings-usb", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), usbFixed: (usbInventory, true, UsbSaveVerdict(reason: "not switching: port 2 of hub 1-1.3 also carries 1111:2222, which is not in usbSwitch.devices", foreign: UsbForeign(hub: "1-1.3", port: 2, id: "1111:2222"))), height: 820, locator: Locator(), initialPane: .usb))),
+            ("settings-usb", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), usbFixed: (usbInventory, true, UsbSaveVerdict(reason: "not switching: port 2 of hub 1-1.3 also carries 1111:2222, which is not in usbSwitch.devices", foreign: UsbForeign(hub: "1-1.3", port: 2, id: "1111:2222", name: "Desk Lamp"))), height: 820, locator: Locator(), initialPane: .usb))),
+            ("settings-usb-network", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), usbFixed: (usbInventory, true, UsbSaveVerdict(networkAdapters: [UsbNetworkAdapter(name: "Ethernet Adapter", id: "0b95:1790", hub: "1-2.3", port: 4)])), height: 820, locator: Locator(), initialPane: .usb))),
             ("settings-usb-missing", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), usbFixed: (usbInventory, false, .ok), locator: Locator(), initialPane: .usb))),
         ] + chartScenes()
     }
@@ -181,7 +182,7 @@ import DaylitCore
     }
 
     /// A made-up config for the settings window scene.
-    /// Made-up USB devices for the USB Switch pane: a monitor's hub with a webcam and a lamp sharing a port, a microphone, and an
+    /// Made-up USB devices for the USB Power pane: a monitor's hub with a webcam and a lamp sharing a port, a microphone, and an
     /// Ethernet adapter on the hub's other half.
     static let usbInventory = UsbInventory(
         hubs: [UsbHub(location: "1-1.3", ports: [UsbPort(number: 2, powered: true, device: "1a40:0101", deviceIsHub: true),
@@ -192,7 +193,7 @@ import DaylitCore
                UsbSeen(id: "046d:085c", location: "1-1.3.2.4", isHub: false, name: "Webcam"),
                UsbSeen(id: "1111:2222", location: "1-1.3.2.3", isHub: false, name: "Desk Lamp"),
                UsbSeen(id: "0fd9:0070", location: "1-1.3.3", isHub: false, name: "Microphone"),
-               UsbSeen(id: "0b95:1790", location: "1-2.3.4", isHub: false, name: "Ethernet Adapter")])
+               UsbSeen(id: "0b95:1790", location: "1-2.3.4", isHub: false, name: "Ethernet Adapter", network: true)])
 
     static func settingsFile() -> URL {
         let u = FileManager.default.temporaryDirectory.appendingPathComponent("daylit-snapshot-settings.json")

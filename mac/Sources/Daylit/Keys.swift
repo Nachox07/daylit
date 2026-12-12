@@ -128,7 +128,7 @@ final class Keys {
         Fixed(id: 8, combo: Combo(key: UInt32(kVK_LeftArrow), mods: mods, char: FixedShortcut.volumeDown.key), what: "volume down"),
         Fixed(id: 9, combo: Combo(key: UInt32(kVK_ANSI_O), mods: mods, char: FixedShortcut.turnOff.key), what: "turn a screen off or on"),
         Fixed(id: 10, combo: Combo(key: UInt32(kVK_ANSI_S), mods: mods, char: FixedShortcut.sleep.key), what: "put the screens to sleep"),
-        Fixed(id: 11, combo: Combo(key: UInt32(kVK_ANSI_U), mods: mods, char: FixedShortcut.usb.key), what: "turn the USB switch off or on"),
+        Fixed(id: 11, combo: Combo(key: UInt32(kVK_ANSI_U), mods: mods, char: FixedShortcut.usb.key), what: "turn USB Power off or on"),
     ]
     var fixedAction: ((UInt32) -> Void)?
 

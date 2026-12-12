@@ -1,4 +1,4 @@
-// USB switch setup (macOS only): the decisions behind Settings → USB Switch, with no process, file or AppKit. It turns what uhubctl and
+// USB Power setup (macOS only): the decisions behind Settings → USB Power, with no process, file or AppKit. It turns what uhubctl and
 // IORegistry show into groups of device rows (one group per hub whose ports can be switched), says which ticked rows cannot be saved
 // because their port also carries something that is not ticked, proposes the menu name, and edits the `usbSwitch` block of config.json.
 //
@@ -18,7 +18,11 @@ public struct UsbInventory: Sendable {
 public struct UsbSaveVerdict: Equatable, Sendable {
     public var reason: String?
     public var foreign: UsbForeign?
-    public init(reason: String? = nil, foreign: UsbForeign? = nil) { self.reason = reason; self.foreign = foreign }
+    /// Network adapters that go down with this selection (found by the write's own dry run). A warning, never a refusal.
+    public var networkAdapters: [UsbNetworkAdapter]
+    public init(reason: String? = nil, foreign: UsbForeign? = nil, networkAdapters: [UsbNetworkAdapter] = []) {
+        self.reason = reason; self.foreign = foreign; self.networkAdapters = networkAdapters
+    }
     public static let ok = UsbSaveVerdict()
 }
 
@@ -31,6 +35,7 @@ public struct UsbRow: Equatable, Identifiable, Sendable {
     public var port: Int
     public var isHub: Bool
     public var connected: Bool
+    public var network: Bool = false
 }
 
 public struct UsbGroup: Equatable, Identifiable, Sendable {
@@ -57,7 +62,7 @@ public enum UsbSetup {
             guard let (hub, port) = UsbSwitch.port(above: s.location, in: inv.hubs), hub.ports.contains(where: { $0.number == port }) else { continue }
             present.insert(s.id)
             byHub[hub.location, default: []].append(UsbRow(id: s.location, deviceID: s.id, name: s.name ?? s.id, hub: hub.location, port: port,
-                                                          isHub: s.isHub, connected: true))
+                                                          isHub: s.isHub, connected: true, network: s.network))
         }
         var groups: [UsbGroup] = byHub.keys.sorted { $0.compare($1, options: .numeric) == .orderedAscending }.map { hub in
             let rows = byHub[hub]!.sorted { ($0.port, $0.id) < ($1.port, $1.id) }
@@ -92,6 +97,39 @@ public enum UsbSetup {
     public static func sharedWith(_ row: UsbRow, ticked: Set<String>, verdict: UsbSaveVerdict, seen: [UsbSeen]) -> String? {
         guard row.connected, ticked.contains(row.deviceID), let f = verdict.foreign, f.hub == row.hub, f.port == row.port else { return nil }
         return seen.first { $0.id == f.id }?.name ?? f.id
+    }
+
+    /// The refusal in words a person can act on, and the technical text for a disclosure. A shared port names both devices; any other
+    /// reason is already plain and has no detail.
+    public static func explain(_ verdict: UsbSaveVerdict, rows: [UsbRow], ticked: Set<String>, seen: [UsbSeen]) -> (summary: String, detail: String?)? {
+        guard let why = verdict.reason else { return nil }
+        guard let f = verdict.foreign else { return (why, nil) }
+        let other = f.name ?? seen.first { $0.id == f.id }?.name ?? f.id
+        let mine = rows.filter { $0.connected && $0.hub == f.hub && $0.port == f.port && ticked.contains($0.deviceID) }.map(\.name)
+        let who = mine.isEmpty ? "A selected device" : mine.count == 1 ? mine[0] : mine.dropLast().joined(separator: ", ") + " and " + mine[mine.count - 1]
+        let mover = mine.count == 1 ? mine[0] : "the selected devices"
+        return ("\(who) and \(other) share a power port. Move \(mover) to another port, or select \(other) too to switch them together.", why)
+    }
+
+    /// The warning to show before Save: the adapters the dry run found plus any selected row that is itself a network adapter.
+    public static func networkWarning(rows: [UsbRow], ticked: Set<String>, verdict: UsbSaveVerdict?) -> String? {
+        var all = verdict?.networkAdapters ?? []
+        for r in rows where r.connected && r.network && !r.isHub && ticked.contains(r.deviceID) && !all.contains(where: { $0.id == r.deviceID }) {
+            all.append(UsbNetworkAdapter(name: r.name, id: r.deviceID, hub: r.hub, port: r.port))
+        }
+        return UsbSwitch.networkWarning(all)
+    }
+
+    /// What to ask before the switch is taken out of config.json while its ports may be off: removing it drops the menu item,
+    /// the shortcut and the config `--usb on` needs, so the devices would stay without power. nil when they are on.
+    public struct RemovalPrompt: Equatable, Sendable { public var title: String; public var message: String }
+    public static func removalPrompt(name: String, state: UsbState?) -> RemovalPrompt? {
+        switch state {
+        case .on: return nil
+        case .off: return RemovalPrompt(title: "\(name) is off", message: "Turn it back on before removing this switch? Without the switch, Daylit can no longer turn these devices on.")
+        case .mixed: return RemovalPrompt(title: "\(name) is partly off", message: "Turn it back on before removing this switch? Without the switch, Daylit can no longer turn these devices on.")
+        case nil: return RemovalPrompt(title: "Daylit could not check \(name)", message: "Its ports may be off. Turn it on before removing this switch, or remove it anyway.")
+        }
     }
 
     /// The config as it would be saved: what the file has now (hand-set `hub` and `ports` stay) with these devices. The verdict is asked of this.
