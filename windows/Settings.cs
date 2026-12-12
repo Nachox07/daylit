@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using WI = System.Windows.Input;
@@ -37,6 +38,7 @@ sealed class SettingsWindow : Window {
     int sleepDelayShown = SleepScreensRule.DefaultDelay;   // what the file said, and what the box shows after a refused entry
     readonly TextBlock pushStatus = Hint("");   // read-only: homeAssistant.push is a config-file option and is never rewritten
     readonly CheckBox checkUpdatesBox = new() { Content = "Automatically check for updates", Margin = new Thickness(0, 2, 0, 2) };
+    bool syncingToggles;
     readonly Button test = new() { Content = "Test connection" };
     readonly TextBlock tokenState = Hint("");
     string tokenName = "daylit-home-assistant";
@@ -210,23 +212,24 @@ sealed class SettingsWindow : Window {
         Closed += (_, _) => app.LiveChanged -= ShowLive;
         Closed += (_, _) => app.EndShortcutEdit();   // a shortcut box may still have held the hotkeys released
         var look = new CheckBox { Content = "Light or dark mode from daylight", IsChecked = Settings.AutoLook, Margin = new Thickness(0, 2, 0, 2) };
-        look.Click += (_, _) => app.SetLook(look.IsChecked == true);
+        OnToggle(look, app.SetLook);
         var pause = new CheckBox { Content = "Pause on battery", IsChecked = app.PauseOnBattery, Margin = new Thickness(0, 2, 0, 2),
                                    Visibility = Win.HasBattery ? Visibility.Visible : Visibility.Collapsed };
-        pause.Click += (_, _) => app.SetPause(pause.IsChecked == true);
+        OnToggle(pause, app.SetPause);
         var login = new CheckBox { Content = "Open at sign-in", IsChecked = Win.StartsWithWindows, Margin = new Thickness(0, 2, 0, 2) };
-        login.Click += (_, _) => Win.StartsWithWindows = login.IsChecked == true;
+        OnToggle(login, on => Win.StartsWithWindows = on);
         lookBox = look;
         var openFile = new Button { Content = "Open config file" };
         openFile.Click += (_, _) => app.OpenConfig();
-        roomBox.Click += (_, _) => RefreshTuningRows();
+        OnToggle(roomBox, _ => RefreshTuningRows());
         var appearancePane = Pane(Card(null, look, roomBox,
                 Hint("Windows has no automatic light/dark mode of its own; this follows the sun, and with Home Assistant your blind and lights.")),
             Card("Today's sun", themeCurve, Hint("Drag a line: light mode once the sun is above the orange one, dark below the purple one. Times are for today.")),
             Card(null, new Expander { Header = "Exact values", Content = TuningRows(TuningField.Appearance) }));
         // General: everything here applies the moment it is changed (nothing waits for Save).
-        checkUpdatesBox.Click += (_, _) => ApplyCheckUpdates(checkUpdatesBox.IsChecked == true);
-        sleepWakeBox.Click += (_, _) => ApplySleepScreens();
+        OnToggle(checkUpdatesBox, ApplyCheckUpdates);
+        OnToggle(sleepWakeBox, _ => ApplySleepScreens());
+        AutomationProperties.SetName(sleepDelayBox, "Wait before sleeping, in seconds (0 to 60)");
         sleepDelayBox.LostFocus += (_, _) => ApplySleepScreens();
         sleepDelayBox.KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Enter) ApplySleepScreens(); };
         var checkNow = new Button { Content = "Check now", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };
@@ -277,9 +280,13 @@ sealed class SettingsWindow : Window {
         Grid.SetColumn(buttons, 1);
         footer.Children.Add(status); footer.Children.Add(buttons);
 
-        var right = new DockPanel();
-        DockPanel.SetDock(footer, Dock.Bottom); DockPanel.SetDock(paneTitle, Dock.Top);
-        right.Children.Add(footer); right.Children.Add(paneTitle); right.Children.Add(paneHost);
+        // Add the form before the footer so Tab follows the visible order.
+        var right = new Grid();
+        right.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        right.RowDefinitions.Add(new RowDefinition());
+        right.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(paneHost, 1); Grid.SetRow(footer, 2);
+        right.Children.Add(paneTitle); right.Children.Add(paneHost); right.Children.Add(footer);
         var sidebar = new Border { Child = nav, Padding = new Thickness(8, 16, 8, 8), Width = 220 };
         var root = new Grid();
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -297,6 +304,20 @@ sealed class SettingsWindow : Window {
     Button saveButton = null!, cancelButton = null!;
     const string ImmediateNote = "Changes apply right away.";
     string loadedSignature = "";
+
+    // Narrator can change the checked state without raising Click.
+    void OnToggle(CheckBox box, Action<bool> apply) {
+        box.Checked += (_, _) => { if (!syncingToggles) apply(true); };
+        box.Unchecked += (_, _) => { if (!syncingToggles) apply(false); };
+    }
+
+    // Loading or restoring a value must not write it back.
+    void SyncToggles(Action update) {
+        bool wasSyncing = syncingToggles;
+        syncingToggles = true;
+        try { update(); }
+        finally { syncingToggles = wasSyncing; }
+    }
 
     /// Everything typed in the window, as one text: it differs from what Load left when there is something to save.
     string DraftSignature() => string.Join("|", new[] { SourceTag, lat.Text, lon.Text, haUrl.Text, cover.Text, lights.Text, autoSwitch.Text, sun.Text, daylightSensor.Text,
@@ -329,12 +350,13 @@ sealed class SettingsWindow : Window {
 
     /// "Automatically check for updates" applies at once, writing only that key; the window's copy of the file follows, so the next Save does not mistake it for someone else's edit.
     void ApplyCheckUpdates(bool on) {
+        void Revert() => SyncToggles(() => checkUpdatesBox.IsChecked = !on);
         try {
             string? now = File.Exists(path) ? File.ReadAllText(path) : null;
-            if (now != opened) { checkUpdatesBox.IsChecked = !on; Say("config.json changed while this window was open. Reload config shows the new file.", true); return; }
+            if (now != opened) { Revert(); Say("config.json changed while this window was open. Reload config shows the new file.", true); return; }
             // Comments cannot be kept by a rewrite: refuse, as Save would warn, and say how to do it by hand.
             if (now != null && ConfigPatch.HasComments(now)) {
-                checkUpdatesBox.IsChecked = !on;
+                Revert();
                 Say("config.json has comments, which this change would remove. Set \"checkUpdates\" with Open config file instead, or remove the comments.", true);
                 return;
             }
@@ -349,7 +371,7 @@ sealed class SettingsWindow : Window {
             app.Reload(askToken: false);   // a change to this switch must not open the token dialog
             UpdateFooter();
         } catch (Exception e) {
-            checkUpdatesBox.IsChecked = !on;
+            Revert();
             Say(e is InvalidDataException ? e.Message : "config.json could not be read or saved: " + e.Message, true);
         }
     }
@@ -385,7 +407,11 @@ sealed class SettingsWindow : Window {
             Revert(cur);
             Say(e is InvalidDataException ? e.Message : "config.json could not be read or saved: " + e.Message, true);
         }
-        void Revert(Config c) { sleepDelayBox.Text = c.SleepDelay.ToString(); sleepWakeBox.IsChecked = c.WakeOnDevices; sleepDelayShown = c.SleepDelay; }
+        void Revert(Config c) {
+            sleepDelayShown = c.SleepDelay;
+            sleepDelayBox.Text = c.SleepDelay.ToString();
+            SyncToggles(() => sleepWakeBox.IsChecked = c.WakeOnDevices);
+        }
     }
 
     readonly ListBox nav = new() { BorderThickness = new Thickness(0), Background = Brushes.Transparent };
@@ -449,7 +475,8 @@ sealed class SettingsWindow : Window {
             box.PreviewKeyDown += (_, e) => {
                 var k = e.Key == WI.Key.System ? e.SystemKey : e.Key;
                 var km = WI.Keyboard.Modifiers;
-                if (km == WI.ModifierKeys.None && k is WI.Key.Tab or WI.Key.Escape or WI.Key.Enter) return;   // keep window navigation
+                if (k == WI.Key.Tab && km is WI.ModifierKeys.None or WI.ModifierKeys.Shift) return;
+                if (km == WI.ModifierKeys.None && k is WI.Key.Escape or WI.Key.Enter) return;
                 e.Handled = true;
                 if (k is WI.Key.LeftCtrl or WI.Key.RightCtrl or WI.Key.LeftAlt or WI.Key.RightAlt or WI.Key.LeftShift or WI.Key.RightShift or WI.Key.LWin or WI.Key.RWin) return;
                 int mods = (km.HasFlag(WI.ModifierKeys.Control) ? Shortcut.Ctrl : 0) | (km.HasFlag(WI.ModifierKeys.Alt) ? Shortcut.Alt : 0) | (km.HasFlag(WI.ModifierKeys.Windows) ? Shortcut.Win : 0);
@@ -591,7 +618,7 @@ sealed class SettingsWindow : Window {
         var reset = new Button { Content = "Reset to defaults", HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
         reset.Click += (_, _) => {
             foreach (var f in list) tuneRows[f.Id].box.Text = "";
-            if (list.Any(f => f.Group == "theme")) { roomBox.IsChecked = true; RefreshTuningRows(); }
+            if (list.Any(f => f.Group == "theme")) roomBox.IsChecked = true;
         };
         stack.Children.Add(Hint("Empty boxes use the default, shown in grey. Saved in config.json under \"tuning\"."));
         stack.Children.Add(reset);
@@ -752,12 +779,15 @@ sealed class SettingsWindow : Window {
         var h = c.HomeAssistant;
         ShowTokenState(c.TokenName);
         haUrl.Text = h?.Url ?? ""; cover.Text = h?.Cover ?? ""; lights.Text = h?.Lights ?? ""; autoSwitch.Text = h?.AutoSwitch ?? ""; sun.Text = h?.Sun ?? ""; daylightSensor.Text = h?.Light ?? "";
-        checkUpdatesBox.IsChecked = c.CheckUpdates ?? true;
-        sleepDelayShown = c.SleepDelay; sleepDelayBox.Text = c.SleepDelay.ToString(); sleepWakeBox.IsChecked = c.WakeOnDevices;
+        sleepDelayShown = c.SleepDelay; sleepDelayBox.Text = c.SleepDelay.ToString();
+        SyncToggles(() => {
+            checkUpdatesBox.IsChecked = c.CheckUpdates ?? true;
+            sleepWakeBox.IsChecked = c.WakeOnDevices;
+            roomBox.IsChecked = c.Tuning?.Theme?.Room ?? true;
+        });
         var set = TuningField.SetValues(c.Tuning);
         loadedTune = set;
         foreach (var (id, r) in tuneRows) r.box.Text = set.TryGetValue(id, out var v) ? Fmt(v) : "";
-        roomBox.IsChecked = c.Tuning?.Theme?.Room ?? true;
 
         monitors.Children.Clear(); rows.Clear(); colors.Clear();
         var external = app.Mons.Where(m => !m.D.Internal).ToList();
