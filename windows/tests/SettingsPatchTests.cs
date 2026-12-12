@@ -33,7 +33,7 @@ public class SettingsPatchTests {
     }
 
     [Fact]
-    public void AMoreSpecificEntryAddedMeanwhileIsAskedAboutAndTheValuesGoToIt() {
+    public void AMoreSpecificEntryAddedMeanwhileIsAskedAboutAndTheValuesStayWhereTheyWereMade() {
         const string baseline = """{"source":"off","monitors":[{"match":"Dell","day":70}]}""";
         const string changed = """{"source":"off","monitors":[{"match":"Dell","day":70},{"match":"U2720Q","day":50}]}""";
         var loaded = Edit(Mon("Dell U2720Q", "Dell")); var now = Edit(Mon("Dell U2720Q", "Dell", 80));
@@ -44,7 +44,7 @@ public class SettingsPatchTests {
             Assert.Single(theirs.conflicts);
             Assert.Equal([70, 50], theirs.saved["monitors"]!.AsArray().Select(x => (int)x!["day"]!).ToArray());
             var mine = Save(f2, loaded, now, baseline, keepMine: true);
-            Assert.Equal([70, 80], mine.saved["monitors"]!.AsArray().Select(x => (int)x!["day"]!).ToArray());
+            Assert.Equal([80, 50], mine.saved["monitors"]!.AsArray().Select(x => (int)x!["day"]!).ToArray());
         } finally { File.Delete(f1); File.Delete(f2); }
     }
 
@@ -65,5 +65,82 @@ public class SettingsPatchTests {
         var m = MonitorMatch.NewEntryMatches(names, []);
         for (int j = 0; j < names.Length; j++)
             Assert.Equal(j, MonitorMatch.Best(names[j], m.Select(x => (string?)x)));
+    }
+
+    // The review's scenarios: explicit operations, nothing synthesized.
+
+    static (List<string> conflicts, JsonObject saved) Run(string baseline, SettingsEdit loaded, SettingsEdit edit, bool keepMine = false, bool usbDirty = false, string? current = null) {
+        var now = current ?? baseline;
+        var changes = ConfigPatch.Changes(loaded, edit, baseline);
+        var conflicts = ConfigPatch.Conflicts(changes, baseline, now, usbDirty);
+        return (conflicts.Select(c => c.Text).ToList(), JsonNode.Parse(ConfigPatch.ApplyChanges(ConfigPatch.Resolve(changes, conflicts, keepMine), now))!.AsObject());
+    }
+    static JsonObject Entry(JsonObject r, int i = 0) => r["monitors"]!.AsArray()[i]!.AsObject();
+
+    [Fact]
+    public void ClearingOptionalMonitorValuesRemovesThem() {
+        var file = """{"monitors":[{"match":"Dell","day":70,"contrast":60,"warmth":40,"warmthNightOnly":true,"softwareDim":true}]}""";
+        var m = Mon("Dell U2720Q", "Dell") with { ContrastEditable = true, Contrast = null, WarmthEditable = true, Warmth = null, SoftwareDimEditable = true, SoftwareDim = false };
+        var e = Entry(Run(file, Edit(Mon("Dell U2720Q", "Dell")), Edit(m)).saved);
+        Assert.Null(e["contrast"]); Assert.Null(e["warmth"]); Assert.Null(e["warmthNightOnly"]); Assert.Null(e["softwareDim"]);
+        Assert.Equal(70, (int)e["day"]!);
+    }
+
+    [Fact]
+    public void ColorProfileRemovalReachesTheFile() {
+        var file = """{"monitors":[{"match":"Dell","colorProfile":"sRGB"}]}""";
+        var loadedMon = Mon("Dell U2720Q", "Dell") with { ColorProfile = "sRGB" };
+        var m = loadedMon with { ColorEditable = true, ColorProfile = null };
+        Assert.Null(Entry(Run(file, Edit(loadedMon), Edit(m)).saved)["colorProfile"]);
+    }
+
+    [Fact]
+    public void AUsbSelectionChangedInTheFileUnderUsbEditsIsAConflict() {
+        var r = Run("""{"usbSwitch":{"devices":["046d:085c"]}}""", Edit(), Edit(), usbDirty: true, current: """{"usbSwitch":{"devices":["0fd9:0070"]}}""");
+        Assert.Single(r.conflicts);
+    }
+
+    [Fact]
+    public void ClearingEverythingTheWindowShowsKeepsTheHiddenHomeAssistantKeys() {
+        var file = """{"source":"homeAssistant","homeAssistant":{"url":"http://ha.local:8123","tokenName":"mine","push":false},"tuning":{"brightness":{"sunDay":20},"future":1}}""";
+        var l = new SettingsEdit("homeAssistant", null, null, [], HaUrl: "http://ha.local:8123", Tuning: new Dictionary<string, double> { ["brightness.sunDay"] = 20 });
+        var r = Run(file, l, Edit()).saved;
+        var ha = r["homeAssistant"]!.AsObject();
+        Assert.Equal("mine", (string)ha["tokenName"]!); Assert.False((bool)ha["push"]!); Assert.False(ha.ContainsKey("url"));
+        Assert.Equal(1, (int)r["tuning"]!["future"]!);
+    }
+
+    [Fact]
+    public void AMonitorConnectedLaterAndNotTouchedIsNotRewritten() {
+        var r = Run("""{"monitors":[{"match":"Dell","day":62.75}]}""", Edit(Mon("Dell U2720Q", "Dell", 63)), Edit(Mon("Dell U2720Q", "Dell", 63)), current: """{"monitors":[{"match":"Dell","day":62.75}],"custom":1}""").saved;
+        Assert.Equal(62.75, (double)Entry(r)["day"]!); Assert.False(Entry(r).ContainsKey("night"));
+    }
+
+    [Fact]
+    public void AFileThatLoadedIncompleteIsSavedOnceTheEditsCompleteIt() {
+        var r = Run("""{"source":"sun"}""", new SettingsEdit("sun", null, null, []), new SettingsEdit("sun", 40.42, -3.7, [])).saved;
+        Assert.Equal(40.42, (double)r["location"]!["latitude"]!);
+    }
+
+    [Fact]
+    public void TwoEditedMonitorsWhoseEntriesWereReplacedByOneAreBothAskedAboutAndNeitherIsLost() {
+        var l = Edit(Mon("Dell U2720Q", "U2720Q"), Mon("Dell U2720QX", "U2720QX"));
+        var now = Edit(Mon("Dell U2720Q", "U2720Q", 81), Mon("Dell U2720QX", "U2720QX", 82));
+        var r = Run("""{"monitors":[{"match":"U2720Q"},{"match":"U2720QX"}]}""", l, now, keepMine: true, current: """{"monitors":[{"match":"Dell","day":60}]}""");
+        Assert.Equal(2, r.conflicts.Count);
+        Assert.Equal([60, 81, 82], r.saved["monitors"]!.AsArray().Select(x => (int)x!["day"]!).Order().ToArray());
+    }
+
+    [Fact]
+    public void AValueWrittenInAnotherCaseIsStillAConflictAndIsReplacedNotDuplicated() {
+        // The loader reads "Day" as "day", so a "Day" the file got meanwhile is the newer effective value.
+        var baseline = """{"monitors":[{"match":"Dell"}]}""";
+        var current = """{"monitors":[{"match":"Dell","Day":55}]}""";
+        var r = Run(baseline, Edit(Mon("Dell U2720Q", "Dell")), Edit(Mon("Dell U2720Q", "Dell", 80)), current: current);
+        Assert.Single(r.conflicts);
+        Assert.Equal(55, (int)Entry(r.saved)["Day"]!);
+        var mine = Run(baseline, Edit(Mon("Dell U2720Q", "Dell")), Edit(Mon("Dell U2720Q", "Dell", 80)), keepMine: true, current: current);
+        Assert.Equal(80, (int)Entry(mine.saved)["day"]!);
+        Assert.False(Entry(mine.saved).ContainsKey("Day"));
     }
 }

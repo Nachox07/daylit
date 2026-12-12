@@ -195,7 +195,7 @@ struct MonitorDraft: Identifiable {
 
 /// Why Settings is asking whether to keep the typed edits.
 enum FileConflict: Equatable {
-    case changedOnDisk, reloadAsked
+    case reloadAsked
     /// Save found values the file changed that the user changed too (or a monitor whose entry changed): every one of them, asked once.
     case fields([ConfigConflict])
 }
@@ -409,8 +409,7 @@ struct SettingsView: View {
             case .fields(let list):
                 conflictBanner(list)
             default:
-                bannerRow(c == .changedOnDisk ? "config.json changed on disk. Your edits are still here; Reload discards them." : "Reloading config.json discards your unsaved edits.",
-                          first: ("Reload", discardAndReload), second: ("Keep My Edits", keepMyEdits))
+                bannerRow("Reloading config.json discards your unsaved edits.", first: ("Reload", discardAndReload), second: ("Keep Editing", { fileConflict = nil }))
             }
         } else if let text = SettingsRule.problemBanner(loadProblem) {
             bannerRow(text + ". Saving is off until it loads cleanly.", first: ("Open File", { m.openConfig() }), second: ("Reload", reloadConfig))
@@ -1040,7 +1039,7 @@ struct SettingsView: View {
     func takeBaseline() {
         loadedSignature = draftSignature
         loadedMonitors = Dictionary(monitors.map { ($0.entry, $0.signature) }, uniquingKeysWith: { a, _ in a })
-        loadedEdit = edit(report: false)
+        loadedEdit = edit(report: false, strict: false)
     }
 
     /// Puts a config's values in the form.
@@ -1125,6 +1124,10 @@ struct SettingsView: View {
             } else {
                 merged.append(f)
                 loadedMonitors[f.entry] = f.signature
+                // A monitor connected later: its card starts as the file has it, so only what is changed on it makes an operation.
+                let before = error
+                if var le = loadedEdit, let me = monitorEdit(f) { le.monitors.append(me); loadedEdit = le }
+                error = before
                 if f.moreHasValue { moreOpen.insert(f.id) }
             }
         }
@@ -1150,27 +1153,11 @@ struct SettingsView: View {
         note = "Reloaded config.json."
     }
 
-    /// The file under the window changed (the iCloud switch moved it to another copy): with unsaved edits they stay and the window asks.
+    /// The iCloud switch moved the file under the window. With unsaved edits they stay; Save compares each edited value with the copy
+    /// the window loaded and asks about any the file now has differently.
     func fileMoved() {
-        switch SettingsRule.diskAction(fileChanged: true, dirty: dirty, replacesDraft: true) {
-        case .ask: fileConflict = .changedOnDisk
-        default: load()
-        }
-    }
-
-    /// Keeps the typed edits and accepts the file as it is now as what they were made on (the iCloud switch moved the file, or Reload was
-    /// asked): Save writes only the values that were edited, so nothing the file changed and the user did not touch is overwritten.
-    func keepMyEdits() {
-        fileConflict = nil; answered = nil
-        opened = ConfigLocation.open(at: path)
-        let (c, loadError) = Config.load(from: path)
-        loadProblem = opened.blockedReason ?? loadError
-        // The USB selection stays as edited, against the selection the file has now, so its old-port check and removal prompt look at what is saved.
-        let kept = usb
-        usbConfig = c.usbSwitch
-        usb = UsbDraft(config: c.usbSwitch)
-        if kept.changed { usb.ticked = kept.ticked; usb.name = kept.name; usb.nameEdited = kept.nameEdited }
-        note = "Your edits are kept. Save writes only what you changed."
+        if dirty { note = "Your edits are kept. Save checks them against the file in its new place."; return }
+        load()
     }
 
     // MARK: saving
@@ -1227,9 +1214,20 @@ struct SettingsView: View {
         return (ConfigPatch.resolve(p.changes, p.conflicts, keepMine: a.keepMine), !a.keepMine && p.conflicts.contains { $0.usb })
     }
 
+    /// The USB page compares its selection with the block in the file as it is now; the selection stays as edited.
+    func rebaseUsb() {
+        let c = Config.load(from: path).0
+        let kept = usb
+        usbConfig = c.usbSwitch
+        usb = UsbDraft(config: c.usbSwitch)
+        if kept.changed { usb.ticked = kept.ticked; usb.name = kept.name; usb.nameEdited = kept.nameEdited }
+    }
+
     /// The user's answer to the conflicts shown: it covers those, and the Save goes on (asking again if the file has changed meanwhile).
     func answer(_ list: [ConfigConflict], keepMine: Bool) {
         answered = (list, keepMine); fileConflict = nil
+        // Save Mine over a USB selection that changed in the file: the old-port check and the removal prompt look at what the file has now.
+        if keepMine, list.contains(where: \.usb) { rebaseUsb() }
         saveAll(closing: saveClosing)
     }
 
@@ -1303,18 +1301,22 @@ struct SettingsView: View {
     }
 
     /// The form as an edit, or nil when something typed is not valid (`report`: say what in the footer).
-    func edit(report: Bool = true) -> SettingsEdit? {
+    func edit(report: Bool = true, strict: Bool = true) -> SettingsEdit? {
         let before = error
-        let e = buildEdit()
+        let e = buildEdit(strict: strict)
         if !report { error = before }
         return e
     }
 
-    func buildEdit() -> SettingsEdit? {
+    /// `strict`: say what is not valid and give up. Not strict (the form as it loaded, to compare against): the three checks that a file
+    /// still being completed fails (a source with no location or address yet) are left out.
+    func buildEdit(strict: Bool = true) -> SettingsEdit? {
         let blank = lat.trimmingCharacters(in: .whitespaces).isEmpty && lon.trimmingCharacters(in: .whitespaces).isEmpty
-        if !blank && coords == nil { error = "Latitude is −90 to 90 and longitude −180 to 180, like 51.48 and 0.00."; return nil }
-        if source == "sun" && coords == nil { error = "The sun needs a location: type it or use Locate Me."; return nil }
-        if source == "homeAssistant" && haURL.trimmingCharacters(in: .whitespaces).isEmpty { error = "Home Assistant needs its URL."; return nil }
+        if strict {
+            if !blank && coords == nil { error = "Latitude is −90 to 90 and longitude −180 to 180, like 51.48 and 0.00."; return nil }
+            if source == "sun" && coords == nil { error = "The sun needs a location: type it or use Locate Me."; return nil }
+            if source == "homeAssistant" && haURL.trimmingCharacters(in: .whitespaces).isEmpty { error = "Home Assistant needs its URL."; return nil }
+        }
         var values: [String: Double] = [:]
         for f in Tuning.allFields {
             let text = (tune[f.id] ?? "").trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
@@ -1325,34 +1327,7 @@ struct SettingsView: View {
         guard let tv = tvEdit() else { return nil }
         var mons: [SettingsEdit.Monitor] = []
         for d in monitors {
-            var me = SettingsEdit.Monitor(name: d.name, suggestedMatch: d.matchText, label: d.label,
-                                         day: SettingsRule.percent(d.day), blindDown: SettingsRule.percent(d.blindDown), night: SettingsRule.percent(d.night))
-            if d.contrastApplies {
-                let (ok, v, keep) = ContrastRule.parseField(d.contrast, unchangedFrom: d.contrastLoaded)
-                if !ok { error = "Contrast for \(d.label) is 0 to 100, or empty to leave it unset."; return nil }
-                me.contrastEditable = !keep; me.contrast = v
-            }
-            if d.dimApplies {
-                let (ok, v, keep) = DimBelow.parseField(d.dimBelow, unchangedFrom: d.dimBelowLoaded)
-                if !ok { error = "Dim below minimum for \(d.label) is 0 to \(Int(DimBelow.maxDim)), or empty for off."; return nil }
-                me.dimBelowEditable = !keep; me.dimBelow = v
-            }
-            if !d.warmthOff {   // no warmth controls shown, so no edit to save
-                let (ok, v, keep) = ContrastRule.parseField(d.warmth, unchangedFrom: d.warmthLoaded)
-                if !ok { error = "Evening warmth for \(d.label) is 0 to 100, or empty for off."; return nil }
-                me.warmthEditable = !keep; me.warmth = v   // an untouched box keeps the file's number, a decimal included
-                me.warmthNightOnlyEditable = d.warmthNightOnly != d.warmthNightOnlyLoaded; me.warmthNightOnly = d.warmthNightOnly
-            }
-            if d.softwareApplies { me.softwareDimEditable = d.softwareDim != d.softwareDimLoaded; me.softwareDim = d.softwareDim }
-            if showsNightLights {
-                // The same rule as contrast: 0 to 100, or empty for none.
-                let (ok, v, keep) = ContrastRule.parseField(d.nightLights, unchangedFrom: d.nightLightsLoaded)
-                if !ok { error = "Lights on for \(d.label) is 0 to 100, or empty to keep Night plus the room-lights boost."; return nil }
-                me.nightLightsEditable = !keep; me.nightLights = v
-            }
-            me.colorEditable = !d.colorNames.isEmpty
-            me.colorProfile = d.colorProfile; me.colorProfileDark = d.colorProfileDark; me.colorByAppearance = d.colorByAppearance
-            me.colorPreset = d.colorPreset; me.colorPresetDark = d.colorPresetDark
+            guard let me = monitorEdit(d) else { return nil }
             mons.append(me)
         }
         var e = SettingsEdit(source: source, latitude: coords?.0, longitude: coords?.1,
@@ -1363,6 +1338,39 @@ struct SettingsView: View {
         e.themeRoom = themeRoom
         e.tv = tv
         return e
+    }
+
+    /// One monitor card as an edit: its values, and which of its boxes were changed (an untouched box keeps the file's number).
+    func monitorEdit(_ d: MonitorDraft) -> SettingsEdit.Monitor? {
+        var me = SettingsEdit.Monitor(name: d.name, suggestedMatch: d.matchText, label: d.label,
+                                     day: SettingsRule.percent(d.day), blindDown: SettingsRule.percent(d.blindDown), night: SettingsRule.percent(d.night))
+        if d.contrastApplies {
+            let (ok, v, keep) = ContrastRule.parseField(d.contrast, unchangedFrom: d.contrastLoaded)
+            if !ok { error = "Contrast for \(d.label) is 0 to 100, or empty to leave it unset."; return nil }
+            me.contrastEditable = !keep; me.contrast = v
+        }
+        if d.dimApplies {
+            let (ok, v, keep) = DimBelow.parseField(d.dimBelow, unchangedFrom: d.dimBelowLoaded)
+            if !ok { error = "Dim below minimum for \(d.label) is 0 to \(Int(DimBelow.maxDim)), or empty for off."; return nil }
+            me.dimBelowEditable = !keep; me.dimBelow = v
+        }
+        if !d.warmthOff {   // no warmth controls shown, so no edit to save
+            let (ok, v, keep) = ContrastRule.parseField(d.warmth, unchangedFrom: d.warmthLoaded)
+            if !ok { error = "Evening warmth for \(d.label) is 0 to 100, or empty for off."; return nil }
+            me.warmthEditable = !keep; me.warmth = v
+            me.warmthNightOnlyEditable = d.warmthNightOnly != d.warmthNightOnlyLoaded; me.warmthNightOnly = d.warmthNightOnly
+        }
+        if d.softwareApplies { me.softwareDimEditable = d.softwareDim != d.softwareDimLoaded; me.softwareDim = d.softwareDim }
+        if showsNightLights {
+            // The same rule as contrast: 0 to 100, or empty for none.
+            let (ok, v, keep) = ContrastRule.parseField(d.nightLights, unchangedFrom: d.nightLightsLoaded)
+            if !ok { error = "Lights on for \(d.label) is 0 to 100, or empty to keep Night plus the room-lights boost."; return nil }
+            me.nightLightsEditable = !keep; me.nightLights = v
+        }
+        me.colorEditable = !d.colorNames.isEmpty
+        me.colorProfile = d.colorProfile; me.colorProfileDark = d.colorProfileDark; me.colorByAppearance = d.colorByAppearance
+        me.colorPreset = d.colorPreset; me.colorPresetDark = d.colorPresetDark
+        return me
     }
 
     func locate() {

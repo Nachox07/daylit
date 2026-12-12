@@ -401,14 +401,17 @@ public class ParityTests {
         var e = json!.AsObject();
         var monitors = (e["monitors"]?.AsArray() ?? new JsonArray()).Select(x => x!.AsObject()).Select(m =>
             new SettingsEdit.Monitor(Str(m["name"]), Str(m["suggestedMatch"]), Str(m["label"]), Int(m["day"]), Int(m["blindDown"]), Int(m["night"]),
-                                     Contrast: OptInt(m["contrast"]), ContrastEditable: Bool(m["contrastEditable"])) {
+                                     Contrast: OptInt(m["contrast"]), ContrastEditable: Bool(m["contrastEditable"]),
+                                     NightLights: OptInt(m["nightLights"]), NightLightsEditable: Bool(m["nightLightsEditable"]),
+                                     DimBelow: OptInt(m["dimBelow"]), DimBelowEditable: Bool(m["dimBelowEditable"]),
+                                     SoftwareDim: Bool(m["softwareDim"]), SoftwareDimEditable: Bool(m["softwareDimEditable"])) {
                 ColorEditable = Bool(m["colorEditable"]), ColorProfile = OptStr(m["colorProfile"]), ColorProfileDark = OptStr(m["colorProfileDark"]),
                 ColorPreset = OptInt(m["colorPreset"]), ColorPresetDark = OptInt(m["colorPresetDark"]), ColorByAppearance = Bool(m["colorByAppearance"]),
                 Warmth = OptInt(m["warmth"]), WarmthEditable = Bool(m["warmthEditable"]), WarmthNightOnly = Bool(m["warmthNightOnly"]), WarmthNightOnlyEditable = Bool(m["warmthNightOnlyEditable"]),
             }).ToList();
         return new SettingsEdit(Str(e["source"]), OptNum(e["latitude"]), OptNum(e["longitude"]), monitors, OptStr(e["haURL"]) ?? "",
                                 OptStr(e["autoSwitch"]) ?? "", OptStr(e["sun"]) ?? "", OptStr(e["cover"]) ?? "", OptStr(e["lights"]) ?? "",
-                                (e["tuning"]?.AsObject() ?? new JsonObject()).ToDictionary(p => p.Key, p => Num(p.Value)));
+                                (e["tuning"]?.AsObject() ?? new JsonObject()).ToDictionary(p => p.Key, p => Num(p.Value)), OptBool(e["themeRoom"])) { Light = OptStr(e["light"]) ?? "" };
     }
 
     static JsonNode? ConfigEdit(string fn, JsonObject i) {

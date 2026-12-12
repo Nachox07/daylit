@@ -54,7 +54,7 @@ sealed class SettingsWindow : Window {
     readonly Dictionary<string, string> matchTexts = new();   // by Mon.Key: the entry's match as the file writes it, or the match Save creates it with
     readonly HashSet<string> shownEntries = new();   // the config entries the cards stand for
     string? loadProblem;   // why the file did not load cleanly: Save is off until it does
-    enum Conflict { None, ChangedOnDisk, ReloadAsked, Fields }
+    enum Conflict { None, ReloadAsked, Fields }
     Conflict conflict;     // the file changed (or a reload was asked) while there are unsaved edits
     bool closeConfirmed;   // the window may close without asking (it was saved, discarded or has nothing unsaved)
     readonly HashSet<string> shownMons = new();   // the external monitors the cards were built for (a card of an unplugged monitor stays while it has edits)
@@ -889,8 +889,8 @@ sealed class SettingsWindow : Window {
             var shown = conflictList;
             first = ("Use the file's", () => Answer(shown, false)); second = ("Save mine", () => Answer(shown, true));
         } else if (conflict != Conflict.None) {
-            text = conflict == Conflict.ChangedOnDisk ? "config.json changed on disk. Your edits are still here; Reload discards them." : "Reloading config.json discards your unsaved edits.";
-            first = ("Reload", DiscardAndReload); second = ("Keep my edits", KeepMyEdits);
+            text = "Reloading config.json discards your unsaved edits.";
+            first = ("Reload", DiscardAndReload); second = ("Keep editing", () => { conflict = Conflict.None; ShowBanner(); });
         } else if (SettingsRule.ProblemBanner(loadProblem) is string problem) {
             text = problem + ". Saving is off until it loads cleanly.";
             first = ("Open file", app.OpenConfig); second = ("Reload", ReloadConfig);
@@ -920,17 +920,6 @@ sealed class SettingsWindow : Window {
     void DiscardAndReload() {
         app.Reload(); Load(); UpdateFooter();
         Say("Reloaded config.json.", false);
-    }
-
-    /// Keeps the typed edits and accepts the file as it is now as what they were made on (Reload was asked): Save writes only the values
-    /// that were edited, so nothing the file changed and the user did not touch is overwritten.
-    void KeepMyEdits() {
-        conflict = Conflict.None; answered = null;
-        try { opened = File.Exists(path) ? File.ReadAllText(path) : null; } catch { opened = null; }
-        var (_, loadError) = Config.Load(path);
-        loadProblem = loadError != null && (opened != null ? Config.Parse(opened).problem is Config.Problem.Json or Config.Problem.Value : File.Exists(path)) ? loadError : null;
-        ShowBanner();
-        Say("Your edits are kept. Save writes only what you changed.", false);
     }
 
     // MARK: closing
@@ -1000,7 +989,7 @@ sealed class SettingsWindow : Window {
     /// The window as it is now is what the file says: a different window later is an unsaved edit.
     void TakeBaseline() {
         loadedBase = BaseSignature(); RebaseRows();
-        loadedEdit = BuildEdit(report: false);
+        loadedEdit = BuildEdit(report: false, strict: false);
     }
 
     List<Mon> ExternalMons() => app.Mons.Where(m => !m.D.Internal).ToList();
@@ -1033,7 +1022,11 @@ sealed class SettingsWindow : Window {
         var c = Config.Parse(opened).cfg;
         int before = rows.Count;
         AddCards(external, c);
-        foreach (var r in rows.Skip(before)) loadedRows[r.mon.Key] = RowSignature(r.mon.Key);
+        foreach (var r in rows.Skip(before)) {
+            loadedRows[r.mon.Key] = RowSignature(r.mon.Key);
+            // A monitor connected later: its card starts as the file has it, so only what is changed on it makes an operation.
+            if (loadedEdit != null && MonitorEdit(r.mon.Key, false) is { } me) loadedEdit = loadedEdit with { Monitors = [.. loadedEdit.Monitors, me] };
+        }
         SourceChanged(); UpdateFooter();
     }
 
@@ -1160,11 +1153,55 @@ sealed class SettingsWindow : Window {
     // MARK: actions
 
     /// The window as an edit, or null when something typed is not valid (`report`: say what in the footer).
-    SettingsEdit? BuildEdit(bool report) {
+    /// One monitor card as an edit: its values, and which of its boxes were changed (an untouched box keeps the file's number).
+    SettingsEdit.Monitor? MonitorEdit(string key, bool report) {
+        var r = rows.First(x => x.mon.Key == key);
+        int? contrast = null;
+        bool contrastKeep = false, litKeep = false;
+        if (r.contrast != null) {
+            var (ok, v, keep) = ContrastRule.ParseField(r.contrast.Text, r.contrastLoaded);
+            if (!ok) { if (report) Say($"Contrast for {r.label.Text} is 0 to 100, or empty to leave it unset.", true); return null; }
+            contrast = v; contrastKeep = keep;
+        }
+        int? dimBelow = null; bool dimKeep = true;
+        if (r.dim != null) {
+            var (dimOk, dimValue, keepDim) = DimBelow.ParseField(r.dim.Text, r.dimLoaded);
+            if (!dimOk) { if (report) Say($"Dim below minimum for {r.label.Text} is 0 to {(int)DimBelow.MaxDim}, or empty for off.", true); return null; }
+            dimBelow = dimValue; dimKeep = keepDim;
+        }
+        int? warmth = null; bool warmEditable = false, warmNight = false, warmNightEditable = false;
+        if (warm.TryGetValue(r.mon.Key, out var wb)) {
+            warmNight = wb.night.IsChecked == true;
+            warmEditable = wb.slider.Value != wb.loaded;   // an untouched slider keeps the file's number, a decimal included
+            warmth = wb.slider.Value > 0 ? SettingsRule.Percent(wb.slider.Value) : null;   // far left is off: both keys go
+            warmNightEditable = warmNight != wb.nightLoaded;
+        }
+        int? lit = null;
+        if (ShowsNightLights) {
+            // The same rule as contrast: 0 to 100, or empty for none.
+            var (litOk, litValue, keepLit) = ContrastRule.ParseField(r.nightLights.Text, r.nightLightsLoaded);
+            if (!litOk) { if (report) Say($"Lights on for {r.label.Text} is 0 to 100, or empty to keep Night plus the room-lights boost.", true); return null; }
+            lit = litValue; litKeep = keepLit;
+        }
+        return new SettingsEdit.Monitor(r.mon.D.Friendly, matchTexts.GetValueOrDefault(r.mon.Key) ?? ConfigPatch.SuggestMatch(r.mon.D.Friendly), r.label.Text,
+                                          Whole(r.day.Value), Whole(r.blind.Value), Whole(r.night.Value), contrast, r.contrast != null && !contrastKeep,
+                                          lit, ShowsNightLights && !litKeep, dimBelow, r.dim != null && !dimKeep,
+                                          r.soft?.IsChecked == true, r.soft != null && (r.soft.IsChecked == true) != r.softLoaded, warmth, warmEditable, warmNight, warmNightEditable) {
+            ColorEditable = colors.TryGetValue(r.mon.Key, out var cs) && cs.Shown,
+            ColorProfile = colors.TryGetValue(r.mon.Key, out var c1) ? ProfileOf(c1.Profile, c1.ProfileShown, c1.LoadedProfile) : null,
+            ColorProfileDark = colors.TryGetValue(r.mon.Key, out var c2) ? ProfileOf(c2.ProfileDark, c2.ProfileShown, c2.LoadedProfileDark) : null,
+            ColorPreset = colors.TryGetValue(r.mon.Key, out var c3) ? PresetOf(c3.Preset, c3.PresetShown, c3.LoadedPreset) : null,
+            ColorPresetDark = colors.TryGetValue(r.mon.Key, out var c4) ? PresetOf(c4.PresetDark, c4.PresetShown, c4.LoadedPresetDark) : null,
+            ColorByAppearance = colors.TryGetValue(r.mon.Key, out var c5) && c5.ByAppearance.IsChecked == true };
+    }
+
+    /// `strict`: say what is not valid and give up. Not strict (the window as it loaded, to compare against): the three checks that a file
+    /// still being completed fails (a source with no location or address yet) are left out.
+    SettingsEdit? BuildEdit(bool report, bool strict = true) {
         bool blank = lat.Text.Trim() == "" && lon.Text.Trim() == "";
-        if (!blank && Coords == null) { if (report) Say("Latitude is −90 to 90 and longitude −180 to 180, like 51.48 and 0.00.", true); return null; }
-        if (SourceTag == "sun" && Coords == null) { if (report) Say("The sun needs a location: type it or use Locate me.", true); return null; }
-        if (SourceTag == "homeAssistant" && haUrl.Text.Trim() == "") { if (report) Say("Home Assistant needs its URL.", true); return null; }
+        if (strict && !blank && Coords == null) { if (report) Say("Latitude is −90 to 90 and longitude −180 to 180, like 51.48 and 0.00.", true); return null; }
+        if (strict && SourceTag == "sun" && Coords == null) { if (report) Say("The sun needs a location: type it or use Locate me.", true); return null; }
+        if (strict && SourceTag == "homeAssistant" && haUrl.Text.Trim() == "") { if (report) Say("Home Assistant needs its URL.", true); return null; }
         var values = new Dictionary<string, double>();
         foreach (var f in TuningField.All) {
             if (!tuneRows.TryGetValue(f.Id, out var r)) {   // not in the window (timing): keep what the file has
@@ -1179,43 +1216,8 @@ sealed class SettingsWindow : Window {
         }
         var mons = new List<SettingsEdit.Monitor>();
         foreach (var r in rows) {
-            int? contrast = null;
-            bool contrastKeep = false, litKeep = false;
-            if (r.contrast != null) {
-                var (ok, v, keep) = ContrastRule.ParseField(r.contrast.Text, r.contrastLoaded);
-                if (!ok) { if (report) Say($"Contrast for {r.label.Text} is 0 to 100, or empty to leave it unset.", true); return null; }
-                contrast = v; contrastKeep = keep;
-            }
-            int? dimBelow = null; bool dimKeep = true;
-            if (r.dim != null) {
-                var (dimOk, dimValue, keepDim) = DimBelow.ParseField(r.dim.Text, r.dimLoaded);
-                if (!dimOk) { if (report) Say($"Dim below minimum for {r.label.Text} is 0 to {(int)DimBelow.MaxDim}, or empty for off.", true); return null; }
-                dimBelow = dimValue; dimKeep = keepDim;
-            }
-            int? warmth = null; bool warmEditable = false, warmNight = false, warmNightEditable = false;
-            if (warm.TryGetValue(r.mon.Key, out var wb)) {
-                warmNight = wb.night.IsChecked == true;
-                warmEditable = wb.slider.Value != wb.loaded;   // an untouched slider keeps the file's number, a decimal included
-                warmth = wb.slider.Value > 0 ? SettingsRule.Percent(wb.slider.Value) : null;   // far left is off: both keys go
-                warmNightEditable = warmNight != wb.nightLoaded;
-            }
-            int? lit = null;
-            if (ShowsNightLights) {
-                // The same rule as contrast: 0 to 100, or empty for none.
-                var (litOk, litValue, keepLit) = ContrastRule.ParseField(r.nightLights.Text, r.nightLightsLoaded);
-                if (!litOk) { if (report) Say($"Lights on for {r.label.Text} is 0 to 100, or empty to keep Night plus the room-lights boost.", true); return null; }
-                lit = litValue; litKeep = keepLit;
-            }
-            mons.Add(new SettingsEdit.Monitor(r.mon.D.Friendly, matchTexts.GetValueOrDefault(r.mon.Key) ?? ConfigPatch.SuggestMatch(r.mon.D.Friendly), r.label.Text,
-                                              Whole(r.day.Value), Whole(r.blind.Value), Whole(r.night.Value), contrast, r.contrast != null && !contrastKeep,
-                                              lit, ShowsNightLights && !litKeep, dimBelow, r.dim != null && !dimKeep,
-                                              r.soft?.IsChecked == true, r.soft != null && (r.soft.IsChecked == true) != r.softLoaded, warmth, warmEditable, warmNight, warmNightEditable) {
-                ColorEditable = colors.TryGetValue(r.mon.Key, out var cs) && cs.Shown,
-                ColorProfile = colors.TryGetValue(r.mon.Key, out var c1) ? ProfileOf(c1.Profile, c1.ProfileShown, c1.LoadedProfile) : null,
-                ColorProfileDark = colors.TryGetValue(r.mon.Key, out var c2) ? ProfileOf(c2.ProfileDark, c2.ProfileShown, c2.LoadedProfileDark) : null,
-                ColorPreset = colors.TryGetValue(r.mon.Key, out var c3) ? PresetOf(c3.Preset, c3.PresetShown, c3.LoadedPreset) : null,
-                ColorPresetDark = colors.TryGetValue(r.mon.Key, out var c4) ? PresetOf(c4.PresetDark, c4.PresetShown, c4.LoadedPresetDark) : null,
-                ColorByAppearance = colors.TryGetValue(r.mon.Key, out var c5) && c5.ByAppearance.IsChecked == true });
+            if (MonitorEdit(r.mon.Key, report) is not { } me) return null;
+            mons.Add(me);
         }
         return new SettingsEdit(SourceTag, Coords?.lat, Coords?.lon, mons,
             haUrl.Text, autoSwitch.Text, sun.Text, cover.Text, lights.Text, values, roomBox.IsChecked == true) {

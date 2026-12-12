@@ -316,12 +316,17 @@ final class ParityTests: XCTestCase {
             m.colorByAppearance = bool(j["colorByAppearance"])
             m.warmthEditable = bool(j["warmthEditable"]); m.warmth = optInt(j["warmth"]); m.warmthNightOnly = bool(j["warmthNightOnly"]); m.warmthNightOnlyEditable = bool(j["warmthNightOnlyEditable"])
             m.contrastEditable = bool(j["contrastEditable"]); m.contrast = optInt(j["contrast"])
+            m.nightLightsEditable = bool(j["nightLightsEditable"]); m.nightLights = optInt(j["nightLights"])
+            m.dimBelowEditable = bool(j["dimBelowEditable"]); m.dimBelow = optInt(j["dimBelow"])
+            m.softwareDimEditable = bool(j["softwareDimEditable"]); m.softwareDim = bool(j["softwareDim"])
             return m
         }
         var edit = SettingsEdit(source: str(e["source"]), latitude: optNum(e["latitude"]), longitude: optNum(e["longitude"]), monitors: monitors,
                                 haURL: optStr(e["haURL"]) ?? "", autoSwitch: optStr(e["autoSwitch"]) ?? "", sun: optStr(e["sun"]) ?? "",
                                 cover: optStr(e["cover"]) ?? "", lights: optStr(e["lights"]) ?? "")
         edit.tuning = (e["tuning"] as? [String: Any] ?? [:]).mapValues { num($0) }
+        edit.light = optStr(e["light"]) ?? ""
+        edit.themeRoom = optBool(e["themeRoom"])
         return edit
     }
 

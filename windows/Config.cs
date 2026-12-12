@@ -335,7 +335,7 @@ sealed record ConfigChange(string[] Path, JsonNode? Value, string? MatchText = n
 
 /// A change that cannot be written without deciding: the file changed what the user changed. `Path` is the path joined with \u001f.
 /// `Group`: a monitors entry whose display now uses another entry (an entry was removed, or a more specific one added).
-sealed record ConfigConflict(string Label, string? Theirs, string? Mine, string Path, string? Group = null, string? RetargetKey = null, string? RetargetMatch = null, bool Usb = false) {
+sealed record ConfigConflict(string Label, string? Theirs, string? Mine, string Path, string? Group = null, bool Usb = false) {
     /// What to tell the user: "Dell U2720Q night changed on disk to 35; yours is 20".
     public string Text => $"{Label} changed on disk to {Theirs ?? "nothing"}; yours is {Mine ?? "removed"}";
 }
@@ -429,7 +429,7 @@ static class ConfigPatch {
     }
 
     /// The file's JSON with the edit applied, before it is checked or written: the tree `Apply` saves, and what a three-way merge compares.
-    public static JsonObject ApplyTree(SettingsEdit e, string? original, bool byName = true) {
+    public static JsonObject ApplyTree(SettingsEdit e, string? original) {
         var root = RootObject(original);
         root["source"] = e.Source;
         if (e.Latitude is double lat && e.Longitude is double lon) {
@@ -454,9 +454,7 @@ static class ConfigPatch {
         root.Remove("monitors");
         var claimed = new HashSet<JsonObject>();   // an entry matching two connected monitors takes the first one's levels only
         foreach (var m in e.Monitors) {
-            // byName: the entry is the one that matches the display's name. Otherwise (building the window's own changes) it is the entry
-            // named by the match the window already knows, so two displays with overlapping names never share one.
-            var entry = byName ? BestEntry(list, m.Name) : list.OfType<JsonObject>().FirstOrDefault(o => EntryKey(o["match"]) == EntryKey(m.SuggestedMatch));
+            var entry = BestEntry(list, m.Name);
             if (entry != null && !claimed.Add(entry)) continue;
             if (entry == null) { entry = new JsonObject { ["match"] = m.SuggestedMatch }; list.Add(entry); claimed.Add(entry); }
             var label = m.Label.Trim();
@@ -586,18 +584,23 @@ static class ConfigPatch {
     // MARK: what the user changed, against the file as it is now
 
     static string Join(IEnumerable<string> path) => string.Join('\u001f', path);
+    /// The loader reads property names without regard to case ("Day" is "day"), so every lookup here does too.
+    static string? FindKey(JsonObject d, string name) => d.Select(p => p.Key).FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase));
+    static JsonNode? Get(JsonObject d, string name) => FindKey(d, name) is string k ? d[k] : null;
+    static void RemoveAll(JsonObject d, string name) { foreach (var k in d.Select(p => p.Key).Where(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase)).ToList()) d.Remove(k); }
+
     /// An entry of "monitors" is named by its match, trimmed and lowercased.
     internal static string? EntryKey(JsonNode? match) => match?.GetValueKind() == JsonValueKind.String && match.GetValue<string>().Trim().ToLowerInvariant() is { Length: > 0 } t ? t : null;
     static string? EntryKey(string match) => EntryKey(JsonValue.Create(match));
 
     static Dictionary<string, JsonObject> Entries(JsonNode? v) {
         var result = new Dictionary<string, JsonObject>();
-        if (v is JsonArray a) foreach (var e in a) if (e is JsonObject d && EntryKey(d["match"]) is string k) result.TryAdd(k, d);
+        if (v is JsonArray a) foreach (var e in a) if (e is JsonObject d && EntryKey(Get(d, "match")) is string k) result.TryAdd(k, d);
         return result;
     }
 
     static List<string?> MatchesOf(JsonObject root) =>
-        root["monitors"] is JsonArray a ? a.Select(e => e is JsonObject o && o["match"]?.GetValueKind() == JsonValueKind.String ? (string?)o["match"]!.GetValue<string>() : "").ToList() : [];
+        Get(root, "monitors") is JsonArray a ? a.Select(e => e is JsonObject o && Get(o, "match") is { } m && m.GetValueKind() == JsonValueKind.String ? (string?)m.GetValue<string>() : "").ToList() : [];
 
     static JsonObject? TryRoot(string? text) {
         if (text == null || string.IsNullOrWhiteSpace(text)) return null;
@@ -606,43 +609,69 @@ static class ConfigPatch {
 
     /// What the file holds at a path; null when nothing is there.
     static JsonNode? RawValue(JsonObject root, IReadOnlyList<string> path) {
-        if (path.Count == 3 && path[0] == "monitors") return Entries(root["monitors"]).GetValueOrDefault(path[1])?[path[2]];
+        if (path.Count == 3 && path[0] == "monitors") return Entries(Get(root, "monitors")).GetValueOrDefault(path[1]) is { } e ? Get(e, path[2]) : null;
         JsonNode? cur = root;
-        foreach (var k in path) { if (cur is not JsonObject d) return null; cur = d[k]; }
+        foreach (var k in path) { if (cur is not JsonObject d) return null; cur = Get(d, k); }
         return cur;
     }
 
-    /// The values the user changed: the form now against the form as loaded, each as a path and its new value (written onto whatever the
-    /// file holds then, so nothing else in the file is touched). A value that already equals what the file held when the window loaded it
-    /// is no change. `baseline` is the file as the window loaded it (null: none, or not readable).
+    /// The values the user changed, as explicit operations: set a value, or remove a key. Each control is compared with what it showed when
+    /// it loaded (`loaded`); only a control that differs makes an operation, so an untouched card, a monitor connected later, and keys the
+    /// window does not show (tokenName, push, unknown tuning keys) never make one. A value that already equals what the file held when the
+    /// window loaded it is no operation. `baseline` is the file as the window loaded it (null: none, or not readable).
+    /// The operations are written onto whatever the file holds when Save runs (ApplyChanges).
     public static List<ConfigChange> Changes(SettingsEdit loaded, SettingsEdit edit, string? baseline) {
-        var a = ApplyTree(loaded, null, byName: false); var b = ApplyTree(edit, null, byName: false);
-        var baseTree = TryRoot(baseline) ?? new JsonObject();
-        var displays = new Dictionary<string, string>();
-        foreach (var m in edit.Monitors) if (EntryKey(m.SuggestedMatch) is string k) displays[k] = m.Name;
+        var l = loaded; var e = edit;
         var result = new List<ConfigChange>();
-        foreach (var k in a.Select(p => p.Key).Union(b.Select(p => p.Key)).OrderBy(x => x, StringComparer.Ordinal)) {
-            if (k == "monitors") {
-                var ae = Entries(a[k]); var be = Entries(b[k]);
-                foreach (var (key, e) in be.OrderBy(p => p.Key, StringComparer.Ordinal)) {
-                    var old = ae.GetValueOrDefault(key) ?? new JsonObject();
-                    foreach (var f in old.Select(p => p.Key).Union(e.Select(p => p.Key)).OrderBy(x => x, StringComparer.Ordinal).Where(f => f != "match"))
-                        if (!JsonNode.DeepEquals(old[f], e[f]))
-                            result.Add(new ConfigChange(["monitors", key, f], e[f]?.DeepClone(), e["match"]?.GetValue<string>(), displays.GetValueOrDefault(key)));
+        void Op(string[] path, JsonNode? v, SettingsEdit.Monitor? m = null) => result.Add(new ConfigChange(path, v, m?.SuggestedMatch, m?.Name));
+        if (e.Source != l.Source) Op(["source"], JsonValue.Create(e.Source));
+        static decimal? R(double? v) => v is double d ? Round2(d) : null;
+        if (R(e.Latitude) != R(l.Latitude)) Op(["location", "latitude"], R(e.Latitude) is decimal d1 ? JsonValue.Create(d1) : null);
+        if (R(e.Longitude) != R(l.Longitude)) Op(["location", "longitude"], R(e.Longitude) is decimal d2 ? JsonValue.Create(d2) : null);
+        foreach (var (k, now, was) in new[] { ("url", e.HaUrl, l.HaUrl), ("autoSwitch", e.AutoSwitch, l.AutoSwitch), ("sun", e.Sun, l.Sun), ("cover", e.Cover, l.Cover), ("lights", e.Lights, l.Lights), ("light", e.Light, l.Light) }) {
+            var n = now.Trim(); var o = was.Trim();
+            if (n != o) Op(["homeAssistant", k], n == "" ? null : JsonValue.Create(n));
+        }
+        foreach (var f in TuningField.All) {
+            double? nv = e.Tuning != null && e.Tuning.TryGetValue(f.Id, out var a) ? a : null;
+            double? ov = l.Tuning != null && l.Tuning.TryGetValue(f.Id, out var b) ? b : null;
+            if (nv == ov) continue;
+            Op(["tuning", f.Group, f.Key], nv is double v && v != f.Default ? (v == Math.Round(v) ? (JsonNode)(long)v : (JsonNode)(decimal)v) : null);
+        }
+        if ((e.ThemeRoom ?? true) != (l.ThemeRoom ?? true)) Op(["tuning", "theme", "room"], e.ThemeRoom == false ? JsonValue.Create(false) : null);
+        foreach (var m in e.Monitors) {
+            var key = EntryKey(m.SuggestedMatch) ?? "";
+            var lm = l.Monitors.FirstOrDefault(x => EntryKey(x.SuggestedMatch) == key);
+            void Mon(string field, JsonNode? v) => Op(["monitors", key, field], v, m);
+            static string? Shown(SettingsEdit.Monitor x) { var t = x.Label.Trim(); return t == "" || t == x.Name ? null : t; }
+            if (Shown(m) != (lm == null ? null : Shown(lm))) Mon("label", Shown(m) is string sl ? JsonValue.Create(sl) : null);
+            if (m.Day != lm?.Day) Mon("day", JsonValue.Create(Math.Clamp(m.Day, 0, 100)));
+            if (m.BlindDown != lm?.BlindDown) Mon("blindDown", JsonValue.Create(Math.Clamp(m.BlindDown, 0, 100)));
+            if (m.Night != lm?.Night) Mon("night", JsonValue.Create(Math.Clamp(m.Night, 0, 100)));
+            if (m.ContrastEditable) Mon("contrast", m.Contrast is int ct ? JsonValue.Create(Math.Clamp(ct, 0, 100)) : null);
+            if (m.NightLightsEditable) Mon("nightLights", m.NightLights is int nlv ? JsonValue.Create(Math.Clamp(nlv, 0, 100)) : null);
+            if (m.DimBelowEditable) Mon("dimBelow", m.DimBelow is int db ? JsonValue.Create(Math.Clamp(db, 0, (int)Daylit.DimBelow.MaxDim)) : null);
+            if (m.SoftwareDimEditable) Mon("softwareDim", m.SoftwareDim ? JsonValue.Create(true) : null);
+            // The switch means nothing without a strength: turning the strength off takes both (so it comes after, and wins).
+            if (m.WarmthNightOnlyEditable) Mon("warmthNightOnly", m.WarmthNightOnly && (m.Warmth != null || !m.WarmthEditable) ? JsonValue.Create(true) : null);
+            if (m.WarmthEditable) {
+                if (m.Warmth is int wm) Mon("warmth", JsonValue.Create(Math.Clamp(wm, 0, (int)Daylit.Warmth.MaxStrength))); else { Mon("warmth", null); Mon("warmthNightOnly", null); }
+            }
+            if (m.ColorEditable && lm != null) {
+                if (m.ColorProfile != lm.ColorProfile) Mon("colorProfile", m.ColorProfile is string cp ? JsonValue.Create(cp) : null);
+                if (m.ColorByAppearance != lm.ColorByAppearance) {
+                    Mon("colorByAppearance", m.ColorByAppearance ? JsonValue.Create(true) : null);
+                    if (!m.ColorByAppearance) { Mon("colorProfileDark", null); Mon("colorPresetDark", null); }   // the dark choice only exists with the switch on
                 }
-            } else Diff(a[k], b[k], [k], result);
+                if (m.ColorPreset != lm.ColorPreset) Mon("colorPreset", m.ColorPreset is int pr ? JsonValue.Create(Math.Clamp(pr, 0, 255)) : null);
+                if (m.ColorByAppearance) {
+                    if (m.ColorProfileDark != lm.ColorProfileDark) Mon("colorProfileDark", m.ColorProfileDark is string cd ? JsonValue.Create(cd) : null);
+                    if (m.ColorPresetDark != lm.ColorPresetDark) Mon("colorPresetDark", m.ColorPresetDark is int pd ? JsonValue.Create(Math.Clamp(pd, 0, 255)) : null);
+                }
+            }
         }
+        var baseTree = TryRoot(baseline) ?? new JsonObject();
         return result.Where(c => !JsonNode.DeepEquals(RawValue(baseTree, c.Path), c.Value)).ToList();
-    }
-
-    static void Diff(JsonNode? a, JsonNode? b, string[] path, List<ConfigChange> result) {
-        if (JsonNode.DeepEquals(a, b)) return;
-        if (b is JsonObject bd && (a == null || a is JsonObject)) {
-            var ad = a as JsonObject ?? new JsonObject();
-            foreach (var k in ad.Select(p => p.Key).Union(bd.Select(p => p.Key)).OrderBy(x => x, StringComparer.Ordinal)) Diff(ad[k], bd[k], [.. path, k], result);
-            return;
-        }
-        result.Add(new ConfigChange(path, b?.DeepClone()));
     }
 
     static string? Text(JsonNode? v) => v?.ToJsonString(new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
@@ -659,9 +688,10 @@ static class ConfigPatch {
             if (c.Display == null || !seen.Add(key)) continue;
             if (MonitorMatch.EntryKey(c.Display, MatchesOf(baseTree)) == MonitorMatch.EntryKey(c.Display, MatchesOf(cur))) continue;
             moved.Add(key);
+            // The entry the values were made for is gone, or the monitor now uses another one: asked about, never redirected.
             var matches = MatchesOf(cur);
             string? now = MonitorMatch.Best(c.Display, matches) is int i ? matches[i] : null;
-            result.Add(new ConfigConflict($"{c.Display} config entry", now ?? "nothing", c.MatchText, Join(["monitors", key]), key, now == null ? null : EntryKey(now), now));
+            result.Add(new ConfigConflict($"{c.Display} config entry", now ?? "removed", c.MatchText, Join(["monitors", key]), key));
         }
         foreach (var c in changes.Where(c => !(IsMonitor(c) && moved.Contains(c.Path[1])))) {
             var r = RawValue(baseTree, c.Path); var t = RawValue(cur, c.Path);
@@ -669,56 +699,47 @@ static class ConfigPatch {
             var label = IsMonitor(c) ? $"{c.Display ?? c.Path[1]} {c.Path[2]}" : string.Join(" ", c.Path);
             result.Add(new ConfigConflict(label, Text(t), Text(c.Value), Join(c.Path)));
         }
-        if (usbDirty && !JsonNode.DeepEquals(baseTree["usbSwitch"], cur["usbSwitch"]))
-            result.Add(new ConfigConflict("USB Power", Text(cur["usbSwitch"]), "your selection", "usbSwitch", Usb: true));
+        if (usbDirty && !JsonNode.DeepEquals(Get(baseTree, "usbSwitch"), Get(cur, "usbSwitch")))
+            result.Add(new ConfigConflict("USB Power", Text(Get(cur, "usbSwitch")), "your selection", "usbSwitch", Usb: true));
         return result;
     }
 
-    /// The changes after the user's answer: `keepMine` writes them all (a monitor whose entry changed writes into the entry it now uses);
+    /// The changes after the user's answer: `keepMine` writes them all (into the entry they were made for, creating it if it is gone);
     /// otherwise the changes the conflicts cover are left out and the file's values stay. A USB conflict is the caller's.
-    public static List<ConfigChange> Resolve(IReadOnlyList<ConfigChange> changes, IReadOnlyList<ConfigConflict> conflicts, bool keepMine) {
-        var result = new List<ConfigChange>();
-        foreach (var c in changes) {
-            var hit = conflicts.FirstOrDefault(k => !k.Usb && (k.Group != null ? c.Path.Length == 3 && c.Path[0] == "monitors" && c.Path[1] == k.Group : k.Path == Join(c.Path)));
-            if (hit != null) {
-                if (!keepMine) continue;
-                if (hit.RetargetKey != null) result.Add(c with { Path = ["monitors", hit.RetargetKey, c.Path[2]], MatchText = hit.RetargetMatch });
-                else result.Add(c);
-            } else result.Add(c);
-        }
-        return result;
-    }
+    public static List<ConfigChange> Resolve(IReadOnlyList<ConfigChange> changes, IReadOnlyList<ConfigConflict> conflicts, bool keepMine) =>
+        changes.Where(c => keepMine || !conflicts.Any(k => !k.Usb && (k.Group != null ? c.Path.Length == 3 && c.Path[0] == "monitors" && c.Path[1] == k.Group : k.Path == Join(c.Path)))).ToList();
 
-    /// The file with the changes written onto it, and nothing else touched. Throws when the file is empty or not an object, or the
-    /// result would not load.
+    /// The file with the changes written onto it, in order (the last for a path wins), and nothing else touched. Throws when the file is
+    /// empty or not an object, or the result would not load.
     public static string ApplyChanges(IReadOnlyList<ConfigChange> changes, string? original) {
         var root = RootObject(original);
-        if (root["monitors"] is { } raw && (raw is not JsonArray arr || arr.Any(x => x is not JsonObject)))
+        if (Get(root, "monitors") is { } raw && (raw is not JsonArray arr || arr.Any(x => x is not JsonObject)))
             throw new InvalidDataException("monitors must be a list of objects; fix it with Open config file");
         foreach (var c in changes) {
             if (c.Path.Length == 3 && c.Path[0] == "monitors") {
-                var list = root["monitors"] as JsonArray;
-                var entry = list?.OfType<JsonObject>().FirstOrDefault(o => EntryKey(o["match"]) == c.Path[1]);
+                var list = Get(root, "monitors") as JsonArray;
+                var entry = list?.OfType<JsonObject>().FirstOrDefault(o => EntryKey(Get(o, "match")) == c.Path[1]);
                 if (entry == null) {
                     if (c.Value == null) continue;
                     entry = new JsonObject { ["match"] = c.MatchText ?? c.Path[1] };
-                    if (list == null) { list = new JsonArray(); root["monitors"] = list; }
+                    if (list == null) { RemoveAll(root, "monitors"); list = new JsonArray(); root["monitors"] = list; }
                     list.Add(entry);
                 }
-                entry.Remove(c.Path[2]);
+                RemoveAll(entry, c.Path[2]);
                 if (c.Value != null) entry[c.Path[2]] = c.Value.DeepClone();
             } else Set(root, c.Path, 0, c.Value);
         }
-        if (root["monitors"] is JsonArray l && l.Count == 0) root.Remove("monitors");
+        if (Get(root, "monitors") is JsonArray l && l.Count == 0) RemoveAll(root, "monitors");
         return Serialize(root);
     }
 
-    /// Sets (or, for null, removes) a value in nested objects; an object left empty by a removal goes too.
+    /// Sets (or, for null, removes) a value in nested objects, whatever the case of the names already there; an object left empty by a
+    /// removal goes too.
     static void Set(JsonObject d, string[] path, int i, JsonNode? value) {
         var k = path[i];
-        if (i == path.Length - 1) { d.Remove(k); if (value != null) d[k] = value.DeepClone(); return; }
-        var child = d[k] as JsonObject;
-        if (child == null) { if (value == null) return; d.Remove(k); child = new JsonObject(); } else d.Remove(k);
+        if (i == path.Length - 1) { RemoveAll(d, k); if (value != null) d[k] = value.DeepClone(); return; }
+        var child = Get(d, k) as JsonObject;
+        if (child == null) { if (value == null) return; RemoveAll(d, k); child = new JsonObject(); } else RemoveAll(d, k);
         Set(child, path, i + 1, value);
         if (child.Count > 0) d[k] = child;
     }

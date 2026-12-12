@@ -71,13 +71,14 @@ being plugged in or out and the USB Power selection on macOS (USB Power saves wi
 the window (**Close** or **Cancel**, the red button, ⌘W, Alt+F4) with unsaved edits asks **Save**, **Discard** or
 **Keep Editing**.
 
-Save writes only the values you changed, onto the file as it is then, in one write. A value you did not touch is
-never written back, so a change made to the file meanwhile stays. If the file changed a value you changed too (or
-removed the entry a monitor's levels live in, or added a more specific one that now takes the monitor over, or
-changed the USB Power selection while you had edited it), a banner lists every such value with **Use the File's**
-and **Save Mine**. The answer covers exactly the values shown; if the file changes again before the write, you are
-asked again. **Reload Config** and the iCloud Drive switch never replace the draft behind your back either: with
-edits typed they ask, **Reload** drops your edits, **Keep My Edits** keeps them and accepts the file as it is now.
+Save writes only the values you changed (each change is a set or a remove of one key), onto the file as it is then, in
+one write. A value you did not touch is never written back, so a change made to the file meanwhile stays, and so do
+keys the window does not show. If the file changed a value you changed too, removed the entry a monitor's levels live
+in, or added a more specific one that now takes the monitor over, or changed the USB Power selection while you had
+edited it, a banner lists every such value with **Use the File's** and **Save Mine**. Your values are written to the
+entry they were made for, never to another. The answer covers exactly the values shown; if the file changes again
+before the write, you are asked again. **Reload Config** with edits typed asks before it drops them, and so does the
+iCloud Drive switch (your edits stay, and Save checks them against the file in its new place).
 On macOS nothing is written until the USB Power page has checked its selection; then one write carries both.
 
 When config.json does not load cleanly (it is not valid JSON, or a value fails a check), a banner at the top says

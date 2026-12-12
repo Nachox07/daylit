@@ -38,7 +38,7 @@ final class SettingsPatchTests: XCTestCase {
         XCTAssertEqual(m["night"] as? Int, 35)   // the file's change, not the form's stale 20
     }
 
-    func testAMoreSpecificEntryAddedMeanwhileIsAskedAboutAndTheValuesGoToIt() throws {
+    func testAMoreSpecificEntryAddedMeanwhileIsAskedAboutAndTheValuesStayWhereTheyWereMade() throws {
         let baseline = #"{"source":"off","monitors":[{"match":"Dell","day":70}]}"#
         let changed = #"{"source":"off","monitors":[{"match":"Dell","day":70},{"match":"U2720Q","day":50}]}"#
         let loaded = edit([monitor("Dell U2720Q", "Dell")]), now = edit([monitor("Dell U2720Q", "Dell", day: 80)])
@@ -48,7 +48,7 @@ final class SettingsPatchTests: XCTestCase {
         XCTAssertEqual((theirs.saved["monitors"] as? [[String: Any]])?.map { $0["day"] as? Int }, [70, 50])   // the file's own stays
         let mine = try tempFile(changed)
         let r = try save(mine, loaded: loaded, edit: now, baseline: Data(baseline.utf8), keepMine: true)
-        XCTAssertEqual((r.saved["monitors"] as? [[String: Any]])?.map { $0["day"] as? Int }, [70, 80])   // the entry the monitor now uses
+        XCTAssertEqual((r.saved["monitors"] as? [[String: Any]])?.map { $0["day"] as? Int }, [80, 50])   // the entry they were made for, never redirected
     }
 
     func testANumberTheUserDidNotTouchKeepsItsExactText() throws {
@@ -73,5 +73,80 @@ final class SettingsPatchTests: XCTestCase {
                 XCTAssertEqual(MonitorMatch.best(name: n, matches: m), j, "\(names) → \(m): \(n) must keep its own entry")
             }
         }
+    }
+
+    // MARK: the review's scenarios: explicit operations, nothing synthesized
+
+    func run(_ baseline: String, loaded: SettingsEdit, edit e: SettingsEdit, keepMine: Bool = false, usbDirty: Bool = false, current: String? = nil) throws -> (conflicts: [String], saved: [String: Any]) {
+        let file = try tempFile(current ?? baseline)
+        let now = try Data(contentsOf: file)
+        let base = Data(baseline.utf8)
+        let changes = try ConfigPatch.changes(loaded: loaded, edit: e, baseline: base)
+        let conflicts = ConfigPatch.conflicts(changes, baseline: base, current: now, usbDirty: usbDirty)
+        try ConfigPatch.applyChanges(ConfigPatch.resolve(changes, conflicts, keepMine: keepMine), to: now).write(to: file, options: .atomic)
+        return (conflicts.map(\.text), try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]))
+    }
+    func entry(_ r: [String: Any], _ i: Int = 0) -> [String: Any] { (r["monitors"] as? [[String: Any]])?[i] ?? [:] }
+
+    func testClearingOptionalMonitorValuesRemovesThem() throws {
+        let file = #"{"monitors":[{"match":"Dell","day":70,"contrast":60,"warmth":40,"warmthNightOnly":true,"softwareDim":true}]}"#
+        var m = monitor("Dell U2720Q", "Dell")
+        m.contrastEditable = true; m.contrast = nil
+        m.warmthEditable = true; m.warmth = nil
+        m.softwareDimEditable = true; m.softwareDim = false
+        let e = entry(try run(file, loaded: edit([monitor("Dell U2720Q", "Dell")]), edit: edit([m])).saved)
+        XCTAssertNil(e["contrast"]); XCTAssertNil(e["warmth"]); XCTAssertNil(e["warmthNightOnly"]); XCTAssertNil(e["softwareDim"])
+        XCTAssertEqual(e["day"] as? Int, 70)
+    }
+
+    func testTVResetsAndColorProfileRemovalReachTheFile() throws {
+        let file = #"{"tv":{"refresh":50,"hiDPI":false,"width":1920},"monitors":[{"match":"Dell","colorProfile":"sRGB"}]}"#
+        var loadedMon = monitor("Dell U2720Q", "Dell"); loadedMon.colorProfile = "sRGB"
+        var m = loadedMon; m.colorEditable = true; m.colorProfile = nil
+        var e = edit([m])
+        var tv = TV.Edit(); tv.refresh = .remove; tv.hiDPI = .remove
+        e.tv = tv
+        let r = try run(file, loaded: edit([loadedMon]), edit: e).saved
+        XCTAssertNil((r["tv"] as? [String: Any])?["refresh"]); XCTAssertNil((r["tv"] as? [String: Any])?["hiDPI"])
+        XCTAssertEqual((r["tv"] as? [String: Any])?["width"] as? Int, 1920)
+        XCTAssertNil(entry(r)["colorProfile"])
+    }
+
+    func testAUsbSelectionChangedInTheFileUnderUsbEditsIsAConflictAndKeepsTheFilesWhenDropped() throws {
+        let file = #"{"usbSwitch":{"devices":["046d:085c"]}}"#
+        let r = try run(file, loaded: edit([]), edit: edit([]), usbDirty: true, current: #"{"usbSwitch":{"devices":["0fd9:0070"]}}"#)
+        XCTAssertEqual(r.conflicts.count, 1)
+        XCTAssertEqual((r.saved["usbSwitch"] as? [String: Any])?["devices"] as? [String], ["0fd9:0070"])
+    }
+
+    func testClearingEverythingTheWindowShowsKeepsTheHiddenHomeAssistantKeys() throws {
+        let file = #"{"source":"homeAssistant","homeAssistant":{"url":"http://ha.local:8123","tokenName":"mine","push":false},"tuning":{"brightness":{"sunDay":20},"future":1}}"#
+        var l = edit([], ); l.source = "homeAssistant"; l.haURL = "http://ha.local:8123"; l.tuning = ["brightness.sunDay": 20]
+        let r = try run(file, loaded: l, edit: edit([])).saved
+        XCTAssertEqual(r["homeAssistant"] as? [String: Bool], nil)
+        let ha = try XCTUnwrap(r["homeAssistant"] as? [String: Any])
+        XCTAssertEqual(ha["tokenName"] as? String, "mine"); XCTAssertEqual(ha["push"] as? Bool, false); XCTAssertNil(ha["url"])
+        XCTAssertEqual((r["tuning"] as? [String: Any])?["future"] as? Int, 1)
+    }
+
+    func testAMonitorConnectedLaterAndNotTouchedIsNotRewritten() throws {
+        let file = #"{"monitors":[{"match":"Dell","day":62.75}]}"#
+        let r = try run(file, loaded: edit([monitor("Dell U2720Q", "Dell", day: 63)]), edit: edit([monitor("Dell U2720Q", "Dell", day: 63)]), current: #"{"monitors":[{"match":"Dell","day":62.75}],"custom":1}"#).saved
+        XCTAssertEqual(entry(r)["day"] as? Double, 62.75); XCTAssertNil(entry(r)["night"])
+    }
+
+    func testAFileThatLoadedIncompleteIsSavedOnceTheEditsCompleteIt() throws {
+        var now = edit([]); now.source = "sun"; now.latitude = 40.42; now.longitude = -3.7
+        var l = edit([]); l.source = "sun"
+        let loc = try XCTUnwrap(try run(#"{"source":"sun"}"#, loaded: l, edit: now).saved["location"] as? [String: Any])
+        XCTAssertEqual(loc["latitude"] as? Double, 40.42)
+    }
+
+    func testTwoEditedMonitorsWhoseEntriesWereReplacedByOneAreBothAskedAboutAndNeitherIsLost() throws {
+        let l = edit([monitor("Dell U2720Q", "U2720Q"), monitor("Dell U2720QX", "U2720QX")])
+        let now = edit([monitor("Dell U2720Q", "U2720Q", day: 81), monitor("Dell U2720QX", "U2720QX", day: 82)])
+        let r = try run(#"{"monitors":[{"match":"U2720Q"},{"match":"U2720QX"}]}"#, loaded: l, edit: now, keepMine: true, current: #"{"monitors":[{"match":"Dell","day":60}]}"#)
+        XCTAssertEqual(r.conflicts.count, 2)
+        XCTAssertEqual((r.saved["monitors"] as? [[String: Any]])?.compactMap { $0["day"] as? Int }.sorted(), [60, 81, 82])
     }
 }

@@ -129,7 +129,7 @@ public enum ConfigPatch {
     }
 
     /// The file's JSON with the edit applied, before it is checked or written: the tree `apply` saves, and what a three-way merge compares.
-    public static func applied(_ e: SettingsEdit, to original: Data?, byName: Bool = true) throws -> [String: Any] {
+    public static func applied(_ e: SettingsEdit, to original: Data?) throws -> [String: Any] {
         var root = try rootObject(of: original)
         root["source"] = e.source
         if let lat = e.latitude, let lon = e.longitude {
@@ -154,10 +154,7 @@ public enum ConfigPatch {
         var list = root["monitors"] as? [[String: Any]] ?? []
         var claimed = Set<Int>()   // an entry matching two connected monitors takes the first one's levels only
         for m in e.monitors {
-            // byName: the entry is the one that matches the display's name. Otherwise (building the window's own changes) it is the entry
-            // named by the match the window already knows, so two displays with overlapping names never share one.
-            let i = byName ? MonitorMatch.best(name: m.name, matches: list.map { $0["match"] as? String ?? "" })
-                           : list.firstIndex { ($0["match"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == m.suggestedMatch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            let i = MonitorMatch.best(name: m.name, matches: list.map { $0["match"] as? String ?? "" })
             if let i { if claimed.contains(i) { continue }; claimed.insert(i) }
             var entry = i.map { list[$0] } ?? ["match": m.suggestedMatch]
             let label = m.label.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -593,44 +590,83 @@ public struct ConfigConflict: Equatable {
     public var path: [String]
     /// A monitors entry whose display now uses another entry (an entry was removed, or a more specific one added).
     public var group: String?
-    public var retargetKey: String?, retargetMatch: String?
     public var usb = false
     /// What to tell the user: "Dell U2720Q night changed on disk to 35; yours is 20".
     public var text: String { "\(label) changed on disk to \(theirs ?? "nothing"); yours is \(mine ?? "removed")" }
 }
 
 extension ConfigPatch {
-    /// The values the user changed: the form now against the form as loaded, each as a path and its new value (written onto whatever the
-    /// file holds then, so nothing else in the file is touched). A value that already equals what the file held when the window loaded it
-    /// is no change. `baseline` is the file as the window loaded it (nil: none, or not readable).
-    public static func changes(loaded: SettingsEdit, edit: SettingsEdit, baseline: Data?) throws -> [ConfigChange] {
-        let a = try applied(loaded, to: nil, byName: false), b = try applied(edit, to: nil, byName: false)
-        let base = (try? rootObject(of: baseline)) ?? [:]
-        var displays: [String: String] = [:]
-        for m in edit.monitors { displays[entryKey(m.suggestedMatch) ?? "", default: m.name] = m.name }
+    /// The values the user changed, as explicit operations: set a value, or remove a key. Each control is compared with what it showed when
+    /// it loaded (`loaded`); only a control that differs makes an operation, so an untouched card, a monitor connected later, and keys the
+    /// window does not show (tokenName, push, unknown tuning keys) never make one. A value that already equals what the file held when the
+    /// window loaded it is no operation. `baseline` is the file as the window loaded it (nil: none, or not readable).
+    /// The operations are written onto whatever the file holds when Save runs (applyChanges).
+    public static func changes(loaded l: SettingsEdit, edit e: SettingsEdit, baseline: Data?) throws -> [ConfigChange] {
         var out: [ConfigChange] = []
-        for k in Set(a.keys).union(b.keys).sorted() {
-            if k == "monitors" {
-                let ae = entries(a[k]), be = entries(b[k])
-                for (key, e) in be.sorted(by: { $0.key < $1.key }) {
-                    let old = ae[key] ?? [:]
-                    for f in Set(old.keys).union(e.keys).sorted() where f != "match" && !same(old[f], e[f]) {
-                        out.append(ConfigChange(path: ["monitors", key, f], value: e[f], matchText: e["match"] as? String, display: displays[key]))
-                    }
+        func op(_ path: [String], _ v: Any?, _ m: SettingsEdit.Monitor? = nil) {
+            out.append(ConfigChange(path: path, value: v, matchText: m?.suggestedMatch, display: m?.name))
+        }
+        if e.source != l.source { op(["source"], e.source) }
+        for (k, new, old) in [("latitude", e.latitude, l.latitude), ("longitude", e.longitude, l.longitude)] where new.map(round2) != old.map(round2) {
+            op(["location", k], new.map(round2))
+        }
+        let ha: [(String, String, String)] = [("url", e.haURL, l.haURL), ("autoSwitch", e.autoSwitch, l.autoSwitch), ("sun", e.sun, l.sun),
+                                               ("cover", e.cover, l.cover), ("lights", e.lights, l.lights), ("light", e.light, l.light)]
+        for (k, new, old) in ha {
+            let n = new.trimmingCharacters(in: .whitespacesAndNewlines), o = old.trimmingCharacters(in: .whitespacesAndNewlines)
+            if n != o { op(["homeAssistant", k], n.isEmpty ? nil : n) }
+        }
+        for f in Tuning.allFields where e.tuning[f.id] != l.tuning[f.id] {
+            if let v = e.tuning[f.id], v != f.defaultValue { op(["tuning", f.group, f.key], number(v)) } else { op(["tuning", f.group, f.key], nil) }
+        }
+        if (e.themeRoom ?? true) != (l.themeRoom ?? true) { op(["tuning", "theme", "room"], e.themeRoom == false ? false : nil) }
+        if let t = e.tv {
+            for (key, change) in t.numbers {
+                switch change {
+                case .keep: break
+                case .remove: op(["tv", key], nil)
+                case .set(let v):
+                    if let p = TV.problem(key, v) { throw ConfigEditError.invalid(p) }
+                    op(["tv", key], number(v))
                 }
-            } else { diff(a[k], b[k], [k], &out) }
+            }
+            switch t.hiDPI { case .keep: break; case .remove: op(["tv", "hiDPI"], nil); case .set(let v): op(["tv", "hiDPI"], v) }
         }
+        for m in e.monitors {
+            let key = entryKey(m.suggestedMatch) ?? ""
+            let lm = l.monitors.first { entryKey($0.suggestedMatch) == key }
+            func mon(_ field: String, _ v: Any?) { op(["monitors", key, field], v, m) }
+            func shownLabel(_ x: SettingsEdit.Monitor) -> String? {
+                let t = x.label.trimmingCharacters(in: .whitespacesAndNewlines); return t.isEmpty || t == x.name ? nil : t
+            }
+            if shownLabel(m) != lm.flatMap(shownLabel) { mon("label", shownLabel(m)) }
+            if m.day != lm?.day { mon("day", clamp(m.day)) }
+            if m.blindDown != lm?.blindDown { mon("blindDown", clamp(m.blindDown)) }
+            if m.night != lm?.night { mon("night", clamp(m.night)) }
+            if m.contrastEditable { mon("contrast", m.contrast.map(clamp)) }
+            if m.nightLightsEditable { mon("nightLights", m.nightLights.map(clamp)) }
+            if m.dimBelowEditable { mon("dimBelow", m.dimBelow.map { min(Int(DimBelow.maxDim), max(0, $0)) }) }
+            if m.softwareDimEditable { mon("softwareDim", m.softwareDim ? true : nil) }
+            // The switch means nothing without a strength: turning the strength off takes both (so it comes after, and wins).
+            if m.warmthNightOnlyEditable { mon("warmthNightOnly", m.warmthNightOnly && (m.warmth != nil || !m.warmthEditable) ? true : nil) }
+            if m.warmthEditable {
+                if let v = m.warmth { mon("warmth", min(Int(Warmth.maxStrength), max(0, v))) } else { mon("warmth", nil); mon("warmthNightOnly", nil) }
+            }
+            if m.colorEditable, let lm {
+                if m.colorProfile != lm.colorProfile { mon("colorProfile", m.colorProfile) }
+                if m.colorByAppearance != lm.colorByAppearance {
+                    mon("colorByAppearance", m.colorByAppearance ? true : nil)
+                    if !m.colorByAppearance { mon("colorProfileDark", nil); mon("colorPresetDark", nil) }   // the dark choice only exists with the switch on
+                }
+                if m.colorPreset != lm.colorPreset { mon("colorPreset", m.colorPreset.map { min(255, max(0, $0)) }) }
+                if m.colorByAppearance {
+                    if m.colorProfileDark != lm.colorProfileDark { mon("colorProfileDark", m.colorProfileDark) }
+                    if m.colorPresetDark != lm.colorPresetDark { mon("colorPresetDark", m.colorPresetDark.map { min(255, max(0, $0)) }) }
+                }
+            }
+        }
+        let base = (try? rootObject(of: baseline)) ?? [:]
         return out.filter { !same(rawValue(base, $0.path), $0.value) }
-    }
-
-    static func diff(_ a: Any?, _ b: Any?, _ path: [String], _ out: inout [ConfigChange]) {
-        if same(a, b) { return }
-        if let bd = b as? [String: Any], a == nil || a is [String: Any] {
-            let ad = a as? [String: Any] ?? [:]
-            for k in Set(ad.keys).union(bd.keys).sorted() { diff(ad[k], bd[k], path + [k], &out) }
-            return
-        }
-        out.append(ConfigChange(path: path, value: b))
     }
 
     /// An entry of "monitors" is named by its match, trimmed and lowercased.
@@ -671,9 +707,9 @@ extension ConfigPatch {
             let bk = MonitorMatch.entryKey(name: display, matches: matches(base)), ck = MonitorMatch.entryKey(name: display, matches: matches(cur))
             if bk == ck { continue }
             moved.insert(key)
+            // The entry the values were made for is gone, or the monitor now uses another one: asked about, never redirected.
             let now = MonitorMatch.best(name: display, matches: matches(cur)).map { matches(cur)[$0] }
-            out.append(ConfigConflict(label: "\(display) config entry", theirs: now ?? "nothing", mine: c.matchText, path: ["monitors", key], group: key,
-                                      retargetKey: now.flatMap { entryKey($0) }, retargetMatch: now))
+            out.append(ConfigConflict(label: "\(display) config entry", theirs: now ?? "removed", mine: c.matchText, path: ["monitors", key], group: key))
         }
         for c in changes where !(c.path.count == 3 && c.path[0] == "monitors" && moved.contains(c.path[1])) {
             let r = rawValue(base, c.path), t = rawValue(cur, c.path)
@@ -687,16 +723,13 @@ extension ConfigPatch {
         return out
     }
 
-    /// The changes after the user's answer: `keepMine` writes them all (a monitor whose entry changed writes into the entry it now uses);
+    /// The changes after the user's answer: `keepMine` writes them all (into the entry they were made for, creating it if it is gone);
     /// otherwise the changes the conflicts cover are left out and the file's values stay. A USB conflict is the caller's.
     public static func resolve(_ changes: [ConfigChange], _ conflicts: [ConfigConflict], keepMine: Bool) -> [ConfigChange] {
         var out: [ConfigChange] = []
-        for var c in changes {
+        for c in changes {
             let hit = conflicts.first { k in !k.usb && (k.group != nil ? (c.path.count == 3 && c.path[1] == k.group) : k.path == c.path) }
-            if let k = hit {
-                if !keepMine { continue }
-                if let rk = k.retargetKey { c.path[1] = rk; c.matchText = k.retargetMatch }
-            }
+            if hit != nil, !keepMine { continue }
             out.append(c)
         }
         return out
