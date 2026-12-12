@@ -396,6 +396,21 @@ public class ParityTests {
         };
     }
 
+    /// A SettingsEdit from the shared cases' JSON.
+    static SettingsEdit SettingsEditOf(JsonNode? json) {
+        var e = json!.AsObject();
+        var monitors = (e["monitors"]?.AsArray() ?? new JsonArray()).Select(x => x!.AsObject()).Select(m =>
+            new SettingsEdit.Monitor(Str(m["name"]), Str(m["suggestedMatch"]), Str(m["label"]), Int(m["day"]), Int(m["blindDown"]), Int(m["night"]),
+                                     Contrast: OptInt(m["contrast"]), ContrastEditable: Bool(m["contrastEditable"])) {
+                ColorEditable = Bool(m["colorEditable"]), ColorProfile = OptStr(m["colorProfile"]), ColorProfileDark = OptStr(m["colorProfileDark"]),
+                ColorPreset = OptInt(m["colorPreset"]), ColorPresetDark = OptInt(m["colorPresetDark"]), ColorByAppearance = Bool(m["colorByAppearance"]),
+                Warmth = OptInt(m["warmth"]), WarmthEditable = Bool(m["warmthEditable"]), WarmthNightOnly = Bool(m["warmthNightOnly"]), WarmthNightOnlyEditable = Bool(m["warmthNightOnlyEditable"]),
+            }).ToList();
+        return new SettingsEdit(Str(e["source"]), OptNum(e["latitude"]), OptNum(e["longitude"]), monitors, OptStr(e["haURL"]) ?? "",
+                                OptStr(e["autoSwitch"]) ?? "", OptStr(e["sun"]) ?? "", OptStr(e["cover"]) ?? "", OptStr(e["lights"]) ?? "",
+                                (e["tuning"]?.AsObject() ?? new JsonObject()).ToDictionary(p => p.Key, p => Num(p.Value)));
+    }
+
     static JsonNode? ConfigEdit(string fn, JsonObject i) {
         string? original = OptStr(i["original"]);
         static JsonNode? Saved(Func<string> make) {
@@ -412,18 +427,16 @@ public class ParityTests {
                 return Saved(() => ConfigPatch.SetTurnOffTarget(OptStr(i["target"]), original));
             case "setSleepScreens":
                 return Saved(() => ConfigPatch.SetSleepScreens(Int(i["delay"]), Bool(i["wakeOnDevices"]), original));
-            case "apply":
-                var e = i["edit"]!.AsObject();
-                var monitors = (e["monitors"]?.AsArray() ?? new JsonArray()).Select(x => x!.AsObject()).Select(m =>
-                    new SettingsEdit.Monitor(Str(m["name"]), Str(m["suggestedMatch"]), Str(m["label"]), Int(m["day"]), Int(m["blindDown"]), Int(m["night"])) {
-                        ColorEditable = Bool(m["colorEditable"]), ColorProfile = OptStr(m["colorProfile"]), ColorProfileDark = OptStr(m["colorProfileDark"]),
-                        ColorPreset = OptInt(m["colorPreset"]), ColorPresetDark = OptInt(m["colorPresetDark"]), ColorByAppearance = Bool(m["colorByAppearance"]),
-                        Warmth = OptInt(m["warmth"]), WarmthEditable = Bool(m["warmthEditable"]), WarmthNightOnly = Bool(m["warmthNightOnly"]), WarmthNightOnlyEditable = Bool(m["warmthNightOnlyEditable"]),
-                    }).ToList();
-                var edit = new SettingsEdit(Str(e["source"]), OptNum(e["latitude"]), OptNum(e["longitude"]), monitors, OptStr(e["haURL"]) ?? "",
-                                            OptStr(e["autoSwitch"]) ?? "", OptStr(e["sun"]) ?? "", OptStr(e["cover"]) ?? "", OptStr(e["lights"]) ?? "",
-                                            (e["tuning"]?.AsObject() ?? new JsonObject()).ToDictionary(p => p.Key, p => Num(p.Value)));
-                return Saved(() => ConfigPatch.Apply(edit, original));
+            case "apply": return Saved(() => ConfigPatch.Apply(SettingsEditOf(i["edit"]), original));
+            case "patch":
+                // The form against the form as loaded, written onto the file as it is now, after the user's answer to the conflicts.
+                try {
+                    var current = OptStr(i["current"]) ?? OptStr(i["baseline"]);
+                    var changes = ConfigPatch.Changes(SettingsEditOf(i["loaded"]), SettingsEditOf(i["edit"]), OptStr(i["baseline"]));
+                    var conflicts = ConfigPatch.Conflicts(changes, OptStr(i["baseline"]), current, Bool(i["usbDirty"]));
+                    var kept = ConfigPatch.Resolve(changes, conflicts, Bool(i["keepMine"]));
+                    return new JsonObject { ["saved"] = JsonNode.Parse(ConfigPatch.ApplyChanges(kept, current)), ["conflicts"] = new JsonArray(conflicts.Select(c => (JsonNode?)JsonValue.Create(c.Text)).ToArray()) };
+                } catch (Exception ex) when (ex is InvalidDataException or JsonException) { return new JsonObject { ["error"] = true }; }
             case "hasComments": return ConfigPatch.HasComments(Str(i["text"]));
             case "percent": return SettingsRule.Percent(Num(i["v"]));
             case "sourceTag": return SettingsRule.SourceTag(OptStr(i["raw"]), Str(i["resolved"]));
@@ -434,12 +447,7 @@ public class ParityTests {
             case "monitorGroups":
                 return new JsonArray(MonitorMatch.Groups(Strs(i["names"]), Strs(i["matches"])).Select(g => (JsonNode)new JsonArray(g.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray())).ToArray());
             case "cardTitle": return MonitorMatch.CardTitle(Strs(i["names"]));
-            case "merge":
-                try {
-                    var r = ConfigMerge.Merge(Str(i["base"]), Str(i["mine"]), Str(i["theirs"]), Bool(i["preferMine"]));
-                    return new JsonObject { ["merged"] = r.Merged, ["conflicts"] = new JsonArray(r.Conflicts.Select(c => (JsonNode?)JsonValue.Create(c.Label)).ToArray()) };
-                } catch (Exception ex) when (ex is InvalidDataException or JsonException) { return new JsonObject { ["error"] = true }; }
-            case "conflictText": return new ConfigMerge.Conflict(Strs(i["path"]), OptStr(i["theirs"]), OptStr(i["mine"])).Text;
+            case "newEntryMatches": return new JsonArray(MonitorMatch.NewEntryMatches(Strs(i["names"]), Strs(i["existing"])).Select(x => (JsonNode?)JsonValue.Create(x)).ToArray());
             case "entryKey": return MonitorMatch.EntryKey(Str(i["name"]), Strs(i["matches"]));
             default: throw new UnknownFunction(fn);
         }

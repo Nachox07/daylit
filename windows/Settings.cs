@@ -49,7 +49,10 @@ sealed class SettingsWindow : Window {
                    TextBox nightLights, FrameworkElement nightLightsRow, string contrastLoaded, string nightLightsLoaded, TextBox? dim, string dimLoaded, CheckBox? soft, bool softLoaded)> rows = new();
     string? opened;
     SettingsEdit? loadedEdit;   // what the window wrote as it was loaded: what a three-way merge compares it against
-    List<string> conflictLines = [];   // Keep my edits found values both the user and the file changed
+    List<ConfigConflict> conflictList = [];   // what Save found: values the file changed that the user changed too
+    (List<ConfigConflict> Conflicts, bool KeepMine)? answered;   // the user's answer to the conflicts shown: it covers exactly those
+    readonly Dictionary<string, string> matchTexts = new();   // by Mon.Key: the entry's match as the file writes it, or the match Save creates it with
+    readonly HashSet<string> shownEntries = new();   // the config entries the cards stand for
     string? loadProblem;   // why the file did not load cleanly: Save is off until it does
     enum Conflict { None, ChangedOnDisk, ReloadAsked, Fields }
     Conflict conflict;     // the file changed (or a reload was asked) while there are unsaved edits
@@ -308,7 +311,8 @@ sealed class SettingsWindow : Window {
         bannerGrid.ColumnDefinitions.Add(new ColumnDefinition());
         bannerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         Grid.SetColumn(bannerButtons, 1);
-        bannerGrid.Children.Add(bannerText); bannerGrid.Children.Add(bannerButtons);
+        bannerGrid.Children.Add(new ScrollViewer { MaxHeight = 110, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = bannerText });   // there may be many conflicts
+        bannerGrid.Children.Add(bannerButtons);
         banner.Child = bannerGrid;
         Grid.SetRow(paneTitle, 1); Grid.SetRow(paneHost, 2); Grid.SetRow(footer, 3);
         right.Children.Add(banner); right.Children.Add(paneTitle); right.Children.Add(paneHost); right.Children.Add(footer);
@@ -881,11 +885,12 @@ sealed class SettingsWindow : Window {
     void ShowBanner() {
         string? text; (string, Action) first, second;
         if (conflict == Conflict.Fields) {
-            text = "config.json changed on disk, and so did what you edited: " + string.Join("; ", conflictLines.Take(3)) + (conflictLines.Count > 3 ? $"; and {conflictLines.Count - 3} more" : "") + ".";
-            first = ("Keep mine", () => KeepMyEdits(true)); second = ("Use the file's", () => KeepMyEdits(false));
+            text = "config.json changed on disk where you made changes too:\n" + string.Join("\n", conflictList.Select(c => c.Text));
+            var shown = conflictList;
+            first = ("Use the file's", () => Answer(shown, false)); second = ("Save mine", () => Answer(shown, true));
         } else if (conflict != Conflict.None) {
             text = conflict == Conflict.ChangedOnDisk ? "config.json changed on disk. Your edits are still here; Reload discards them." : "Reloading config.json discards your unsaved edits.";
-            first = ("Reload", DiscardAndReload); second = ("Keep my edits", () => KeepMyEdits(null));
+            first = ("Reload", DiscardAndReload); second = ("Keep my edits", KeepMyEdits);
         } else if (SettingsRule.ProblemBanner(loadProblem) is string problem) {
             text = problem + ". Saving is off until it loads cleanly.";
             first = ("Open file", app.OpenConfig); second = ("Reload", ReloadConfig);
@@ -917,51 +922,15 @@ sealed class SettingsWindow : Window {
         Say("Reloaded config.json.", false);
     }
 
-    /// Keeps what the user edited, and only that, on top of the file as it is now: the edits are found by comparing the window with what it
-    /// wrote when it loaded, and a three-way merge puts them on the newest file (ConfigMerge), so a value only the file changed is not written
-    /// back stale. A value both changed asks which to keep (`preferMine` null asks; true keeps the user's, false the file's).
-    void KeepMyEdits(bool? preferMine) {
-        string? newest;
-        try { newest = File.Exists(path) ? File.ReadAllText(path) : null; } catch (Exception e) { Say("config.json could not be read: " + e.Message, true); return; }
-        if (newest == opened) { conflict = Conflict.None; ShowBanner(); return; }   // nothing changed after all
-        var mine = BuildEdit(report: true);
-        if (loadedEdit == null || mine == null) { if (mine != null) Say("Your edits cannot be merged into the changed file. Reload shows it; nothing was written.", true); return; }
-        System.Text.Json.Nodes.JsonObject baseTree, mineTree, theirs;
-        try { baseTree = ConfigPatch.ApplyTree(loadedEdit, opened); mineTree = ConfigPatch.ApplyTree(mine, opened); }
-        catch (Exception e) when (e is InvalidDataException or System.Text.Json.JsonException) { Say("Your edits cannot be merged into the changed file. Reload shows it; nothing was written.", true); return; }
-        try { theirs = ConfigPatch.RootObject(newest); }
-        catch (Exception e) when (e is InvalidDataException or System.Text.Json.JsonException) {   // the file is broken now: say so, and Save stays off
-            opened = newest; conflict = Conflict.None; loadProblem = Config.Load(path).error ?? "config.json is not valid"; ShowBanner(); return;
-        }
-        var (merged, conflicts) = ConfigMerge.Merge(baseTree, mineTree, theirs, preferMine ?? false);
-        if (preferMine == null && conflicts.Count > 0) { conflictLines = conflicts.Select(c => c.Text).ToList(); conflict = Conflict.Fields; ShowBanner(); return; }
-        // The merged file must load before Save is offered again: the file and the edits together can be invalid.
-        string text;
-        try { text = ConfigPatch.Serialize(merged); }
-        catch (InvalidDataException e) { Say("Your edits and the changed file do not fit together: " + e.Message + ". Reload shows the file.", true); return; }
-        // The window becomes the new file (a clean baseline), then takes the merged values as the draft, keeping the cards' own markers of
-        // "the file's number" so an untouched value stays as the file has it.
-        opened = newest;
-        var (cNow, errNow, problemNow) = Config.Parse(newest);
-        loadProblem = errNow != null && problemNow is Config.Problem.Json or Config.Problem.Value ? errNow : null;
-        Populate(cNow, asDraft: false);
-        TakeBaseline();
-        var keepRows = rows.ToList(); var keepWarm = new Dictionary<string, (Slider slider, double loaded, CheckBox night, bool nightLoaded)>(warm); var keepColors = new Dictionary<string, ColorBoxes>(colors);
-        Populate(Config.Parse(text).cfg, asDraft: true);
-        for (int i = 0; i < rows.Count; i++) {
-            var o = keepRows.FirstOrDefault(x => x.mon.Key == rows[i].mon.Key);
-            if (o.mon == null) continue;
-            var n = rows[i];
-            rows[i] = (n.mon, n.label, n.day, n.blind, n.night, n.now, n.caption, n.haLevels, n.contrast, n.nightLights, n.nightLightsRow, o.contrastLoaded, o.nightLightsLoaded, n.dim, o.dimLoaded, n.soft, o.softLoaded);
-            if (warm.TryGetValue(n.mon.Key, out var nw) && keepWarm.TryGetValue(n.mon.Key, out var ow)) warm[n.mon.Key] = (nw.slider, ow.loaded, nw.night, ow.nightLoaded);
-            if (colors.TryGetValue(n.mon.Key, out var nc) && keepColors.TryGetValue(n.mon.Key, out var oc)) {
-                nc.LoadedProfile = oc.LoadedProfile; nc.LoadedProfileDark = oc.LoadedProfileDark; nc.LoadedPreset = oc.LoadedPreset; nc.LoadedPresetDark = oc.LoadedPresetDark;
-            }
-        }
-        conflict = Conflict.None;
-        status.Foreground = Palette.Secondary;
+    /// Keeps the typed edits and accepts the file as it is now as what they were made on (Reload was asked): Save writes only the values
+    /// that were edited, so nothing the file changed and the user did not touch is overwritten.
+    void KeepMyEdits() {
+        conflict = Conflict.None; answered = null;
+        try { opened = File.Exists(path) ? File.ReadAllText(path) : null; } catch { opened = null; }
+        var (_, loadError) = Config.Load(path);
+        loadProblem = loadError != null && (opened != null ? Config.Parse(opened).problem is Config.Problem.Json or Config.Problem.Value : File.Exists(path)) ? loadError : null;
         ShowBanner();
-        Say("Your edits are kept on top of the changed file.", false);
+        Say("Your edits are kept. Save writes only what you changed.", false);
     }
 
     // MARK: closing
@@ -992,7 +961,7 @@ sealed class SettingsWindow : Window {
         // A source it cannot use yet (no location, no address) is not a problem: typing the missing part here is the fix.
         loadProblem = loadError != null && (opened != null ? Config.Parse(opened).problem is Config.Problem.Json or Config.Problem.Value : File.Exists(path)) ? loadError : null;
         conflict = Conflict.None;
-        Populate(c, asDraft: false);
+        Populate(c);
         status.Text = opened != null && ConfigPatch.HasComments(opened) ? "Saving removes the comments in config.json." : "";
         status.Foreground = Palette.Secondary;
         SourceChanged();
@@ -1001,9 +970,8 @@ sealed class SettingsWindow : Window {
     }
 
 
-    /// Puts a config's values in the window. `asDraft`: the values are the user's edits on top of a file already loaded, so what marks "the
-    /// file's own value" for the untouched numbers (loadedTune) is left as the file load set it; the caller restores the cards' own markers.
-    void Populate(Config c, bool asDraft) {
+    /// Puts a config's values in the window.
+    void Populate(Config c) {
         string tag = SettingsRule.SourceTag(c.Source, c.Effective == Source.HomeAssistant ? "homeAssistant" : c.Effective == Source.Sun ? "sun" : "off");
         source.SelectedIndex = Math.Max(0, Array.FindIndex(Sources, x => string.Equals(x.tag, tag, StringComparison.OrdinalIgnoreCase)));
         lat.Text = c.Location?.Latitude.ToString("0.00", CultureInfo.InvariantCulture) ?? "";
@@ -1018,10 +986,10 @@ sealed class SettingsWindow : Window {
             roomBox.IsChecked = c.Tuning?.Theme?.Room ?? true;
         });
         var set = TuningField.SetValues(c.Tuning);
-        if (!asDraft) loadedTune = set;
+        loadedTune = set;
         foreach (var (id, r) in tuneRows) r.box.Text = set.TryGetValue(id, out var v) ? Fmt(v) : "";
 
-        monitors.Children.Clear(); rows.Clear(); colors.Clear(); warm.Clear(); shownMons.Clear();
+        monitors.Children.Clear(); rows.Clear(); colors.Clear(); warm.Clear(); shownMons.Clear(); shownEntries.Clear(); matchTexts.Clear();
         var external = ExternalMons();
         if (external.Count == 0) monitors.Children.Add(Card("Monitors", new TextBlock { Text = "No external monitor connected. Plug one in to set its levels.", TextWrapping = TextWrapping.Wrap, Opacity = 0.75 }));
         profileNames = ColorProfiles.FixedNames != null ? Task.FromResult(ColorProfiles.FixedNames) : Task.Run(ColorProfiles.Names);
@@ -1041,11 +1009,14 @@ sealed class SettingsWindow : Window {
     /// so there is never a second card whose edits would be dropped. Monitors already shown are skipped.
     void AddCards(List<Mon> external, Config c) {
         var matches = (c.Monitors ?? []).Select(x => (string?)x.Match).ToList();
-        var names = external.Select(x => x.D.Friendly).ToList();
-        foreach (var group in MonitorMatch.Groups(names, matches)) {
-            var members = group.Select(i => external[i]).ToList();
-            if (members.Any(x => shownMons.Contains(x.Key))) continue;
+        var groups = MonitorMatch.Groups(external.Select(x => x.D.Friendly).ToList(), matches);
+        var created = MonitorMatch.NewEntryMatches(groups.Select(g => external[g[0]].D.Friendly).ToList(), matches);
+        for (int gi = 0; gi < groups.Count; gi++) {
+            var members = groups[gi].Select(i => external[i]).ToList();
+            // A card belongs to its config entry: a monitor that replaces one whose card is still there (it was edited) shares that card.
+            if (members.Any(x => shownMons.Contains(x.Key)) || !shownEntries.Add(MonitorMatch.EntryKey(members[0].D.Friendly, matches))) continue;
             foreach (var x in members) shownMons.Add(x.Key);
+            matchTexts[members[0].Key] = MonitorMatch.Best(members[0].D.Friendly, matches) is int bi ? matches[bi]!.Trim() : created[gi];
             AddCard(members[0], members.Count, MonitorMatch.CardTitle(members.Select(x => x.D.Friendly).ToList()), external, matches, c);
         }
     }
@@ -1235,7 +1206,7 @@ sealed class SettingsWindow : Window {
                 if (!litOk) { if (report) Say($"Lights on for {r.label.Text} is 0 to 100, or empty to keep Night plus the room-lights boost.", true); return null; }
                 lit = litValue; litKeep = keepLit;
             }
-            mons.Add(new SettingsEdit.Monitor(r.mon.D.Friendly, ConfigPatch.SuggestMatch(r.mon.D.Friendly), r.label.Text,
+            mons.Add(new SettingsEdit.Monitor(r.mon.D.Friendly, matchTexts.GetValueOrDefault(r.mon.Key) ?? ConfigPatch.SuggestMatch(r.mon.D.Friendly), r.label.Text,
                                               Whole(r.day.Value), Whole(r.blind.Value), Whole(r.night.Value), contrast, r.contrast != null && !contrastKeep,
                                               lit, ShowsNightLights && !litKeep, dimBelow, r.dim != null && !dimKeep,
                                               r.soft?.IsChecked == true, r.soft != null && (r.soft.IsChecked == true) != r.softLoaded, warmth, warmEditable, warmNight, warmNightEditable) {
@@ -1251,25 +1222,63 @@ sealed class SettingsWindow : Window {
             Light = daylightSensor.Text };
     }
 
+    /// What a Save would write, worked out from the window and the file as they are now.
+    sealed record SavePlan(List<ConfigChange> Changes, List<ConfigConflict> Conflicts, string? Newest);
+
+    /// The values the user changed (the window against the window as it loaded), and what the file has done to them since. Null, with the
+    /// reason in the footer, when a typed value is not valid or the file cannot be read.
+    SavePlan? MakePlan() {
+        var changes = new List<ConfigChange>();
+        if (Dirty) {
+            var edit = BuildEdit(report: true);
+            if (edit == null) return null;
+            if (loadedEdit == null) { Say("config.json did not load cleanly, so there is nothing to compare your edits with. Reload shows it.", true); return null; }
+            try { changes = ConfigPatch.Changes(loadedEdit, edit, opened); }
+            catch (InvalidDataException e) { Say(e.Message, true); return null; }
+        }
+        string? now;
+        try { now = File.Exists(path) ? File.ReadAllText(path) : null; }
+        catch (Exception e) { Say("config.json could not be read: " + e.Message + "; nothing was saved", true); return null; }
+        var conflicts = now == opened ? [] : ConfigPatch.Conflicts(changes, opened, now, usbDirty: false);
+        return new SavePlan(changes, conflicts, now);
+    }
+
+    /// The conflicts of a plan: none, or all answered already (an answer covers exactly the conflicts it was given), or the banner asks.
+    /// Returns the changes to write, or null when the banner is up.
+    List<ConfigChange>? Settle(SavePlan p) {
+        if (p.Conflicts.Count == 0) { conflict = Conflict.None; return p.Changes; }
+        if (answered is { } a && p.Conflicts.All(c => a.Conflicts.Contains(c))) return ConfigPatch.Resolve(p.Changes, p.Conflicts, a.KeepMine);
+        answered = null; conflictList = p.Conflicts; conflict = Conflict.Fields;
+        ShowBanner();
+        return null;
+    }
+
+    /// The user's answer to the conflicts shown: it covers those, and the Save goes on (asking again if the file has changed meanwhile).
+    void Answer(List<ConfigConflict> list, bool keepMine) {
+        answered = (list, keepMine); conflict = Conflict.None;
+        ShowBanner();
+        Save();
+    }
+
+    /// The one write: the changes onto the file as it is now, the result checked to load, then an atomic replace. Nothing is written when
+    /// anything is wrong; the file is compared again right before the replace.
     void Save() {
         if (!CanSave) return;
-        var edit = BuildEdit(report: true);
-        if (edit == null) return;
+        var p = MakePlan();
+        if (p == null) return;
+        var changes = Settle(p);
+        if (changes == null) return;
         try {
-            string? now = File.Exists(path) ? File.ReadAllText(path) : null;
-            if (now != opened) {
-                // The file changed under the window. Edits are never replaced silently: keep them and ask.
-                if (SettingsRule.DiskAction(fileChanged: true, Dirty, replacesDraft: false) == "ask") { conflict = Conflict.ChangedOnDisk; ShowBanner(); return; }
-                Load();
-                Say("config.json changed on disk while this window was open. It now shows the new file; check it and save again.", true);
-                return;
+            if (changes.Count > 0) {
+                var text = ConfigPatch.ApplyChanges(changes, p.Newest);
+                string? again = File.Exists(path) ? File.ReadAllText(path) : null;
+                if (again != p.Newest) { answered = null; Say("config.json changed while it was being saved. Nothing was written; Save again to check it.", true); return; }
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                string tmp = path + ".tmp";
+                File.WriteAllText(tmp, text);
+                File.Move(tmp, path, overwrite: true);
             }
-            var text = ConfigPatch.Apply(edit, now);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            string tmp = path + ".tmp";
-            File.WriteAllText(tmp, text);
-            File.Move(tmp, path, overwrite: true);
-            Log.Write($"settings: saved config.json (source={edit.Source})");
+            Log.Write($"settings: saved config.json ({changes.Count} change{(changes.Count == 1 ? "" : "s")})");
             app.Reload();
             CloseNow();
         } catch (InvalidDataException e) {

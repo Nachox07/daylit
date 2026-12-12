@@ -122,15 +122,14 @@ public enum ConfigPatch {
 
     /// The edit written as JSON text, checked to load.
     public static func serialize(_ tree: [String: Any]) throws -> Data {
-        let root = asTyped(tree) as? [String: Any] ?? tree   // numbers the window did not touch are written as they were typed
-        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        let out = Data(JSONWrite.text(tree).utf8)   // a number the window did not touch is written with its own digits
         let c = try JSONDecoder().decode(Config.self, from: out)
         if let err = c.validate() { throw ConfigEditError.invalid(err) }
         return out
     }
 
     /// The file's JSON with the edit applied, before it is checked or written: the tree `apply` saves, and what a three-way merge compares.
-    public static func applied(_ e: SettingsEdit, to original: Data?) throws -> [String: Any] {
+    public static func applied(_ e: SettingsEdit, to original: Data?, byName: Bool = true) throws -> [String: Any] {
         var root = try rootObject(of: original)
         root["source"] = e.source
         if let lat = e.latitude, let lon = e.longitude {
@@ -155,7 +154,10 @@ public enum ConfigPatch {
         var list = root["monitors"] as? [[String: Any]] ?? []
         var claimed = Set<Int>()   // an entry matching two connected monitors takes the first one's levels only
         for m in e.monitors {
-            let i = MonitorMatch.best(name: m.name, matches: list.map { $0["match"] as? String ?? "" })
+            // byName: the entry is the one that matches the display's name. Otherwise (building the window's own changes) it is the entry
+            // named by the match the window already knows, so two displays with overlapping names never share one.
+            let i = byName ? MonitorMatch.best(name: m.name, matches: list.map { $0["match"] as? String ?? "" })
+                           : list.firstIndex { ($0["match"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == m.suggestedMatch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
             if let i { if claimed.contains(i) { continue }; claimed.insert(i) }
             var entry = i.map { list[$0] } ?? ["match": m.suggestedMatch]
             let label = m.label.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -209,7 +211,7 @@ public enum ConfigPatch {
         var tv: [String: Any] = [:]
         if let raw = root["tv"], !(raw is NSNull) {
             guard let d = raw as? [String: Any] else { throw ConfigEditError.invalid("tv must be an object; fix it with Open Config File") }
-            tv = asTyped(d) as? [String: Any] ?? d
+            tv = d
         }
         for (key, change) in t.numbers {
             switch change {
@@ -263,12 +265,13 @@ extension ConfigPatch {
     /// A latitude or longitude the window shows to two decimals: the file's number is kept when it shows as the same two decimals.
     static func keepOrSetCoordinate(_ old: Any?, _ v: Double) -> Any {
         let new = round2(v)
-        if let o = plain(old), o.isFinite, round2(o) == new { return asTyped(old as Any) }
+        if let o = plain(old), o.isFinite, round2(o) == new, let old { return old }
         return new
     }
 
     /// A JSON number as a Double (not a true or false, which Foundation also reads as numbers).
     static func plain(_ v: Any?) -> Double? {
+        if let r = v as? RawNumber { return Double(r.text) }
         guard let n = v as? NSNumber, !(n === kCFBooleanTrue || n === kCFBooleanFalse) else { return nil }
         return n.doubleValue
     }
@@ -309,8 +312,7 @@ public enum SettingsRule {
     /// shows the new file.
     public static func diskAction(fileChanged: Bool, dirty: Bool, replacesDraft: Bool) -> DiskAction {
         if replacesDraft { return dirty ? .ask : .reload }
-        if !fileChanged { return .proceed }
-        return dirty ? .ask : .reload
+        return .proceed   // a Save writes only the values that were edited, so a changed file is no reason to stop (conflicts are asked about)
     }
 
     /// The banner for a config that did not load cleanly, or nil. `problem` is what Config.load or the file read reported.
@@ -326,19 +328,6 @@ public enum SettingsRule {
 }
 
 extension ConfigPatch {
-    /// Every non-integer number as a decimal with the shortest text that reads back the same, so values this
-    /// function does not own are written as they were typed.
-    static func asTyped(_ v: Any) -> Any {
-        if let d = v as? [String: Any] { return d.mapValues(asTyped) }
-        if let a = v as? [Any] { return a.map(asTyped) }
-        if v is NSDecimalNumber { return v }   // already exact: not through a Double
-        if let n = v as? NSNumber, !(n === kCFBooleanTrue || n === kCFBooleanFalse), "dfDF".contains(String(cString: n.objCType)) {
-            let x = n.doubleValue
-            if x.isFinite, x != x.rounded() { return NSDecimalNumber(string: "\(x)") }
-        }
-        return v
-    }
-
     /// The file with some of one monitor's local levels changed (keys "day", "blindDown", "night"; whole
     /// numbers, clamped to 0–100) and everything else kept, as a suggestion's Apply needs. The entry is
     /// found as `apply` finds it (its match is part of `display`, the connected display's name); without one,
@@ -355,9 +344,7 @@ extension ConfigPatch {
         for (k, v) in levels where Level.allCases.contains(where: { $0.key == k }) { entry[k] = clamp(v) }
         if let i { list[i] = entry } else { list.append(entry) }
         root["monitors"] = list
-        // Written as typed: a number read back as a Double would come out as 51.479999999999997.
-        root = asTyped(root) as? [String: Any] ?? root
-        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        let out = Data(JSONWrite.text(root).utf8)
         let c = try JSONDecoder().decode(Config.self, from: out)
         if let err = c.validate() { throw ConfigEditError.invalid(err) }
         return out
@@ -369,8 +356,7 @@ extension ConfigPatch {
     public static func setCheckUpdates(_ on: Bool, in original: Data?) throws -> Data {
         var root = try rootObject(of: original)
         root["checkUpdates"] = on ? nil : false
-        root = asTyped(root) as? [String: Any] ?? root
-        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        let out = Data(JSONWrite.text(root).utf8)
         let c = try JSONDecoder().decode(Config.self, from: out)
         if let err = c.validate() { throw ConfigEditError.invalid(err) }
         return out
@@ -383,8 +369,7 @@ extension ConfigPatch {
         var root = try rootObject(of: original)
         let t = target?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         root["turnOffTarget"] = t.isEmpty ? nil : t
-        root = asTyped(root) as? [String: Any] ?? root
-        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        let out = Data(JSONWrite.text(root).utf8)
         let c = try JSONDecoder().decode(Config.self, from: out)
         if let err = c.validate() { throw ConfigEditError.invalid(err) }
         return out
@@ -400,16 +385,17 @@ extension ConfigPatch {
         block["delay"] = wait == SleepScreensRule.defaultDelay ? nil : wait
         block["wakeOnDevices"] = wakeOnDevices ? nil : false
         root["sleepScreens"] = block.isEmpty ? nil : block
-        root = asTyped(root) as? [String: Any] ?? root
-        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        let out = Data(JSONWrite.text(root).utf8)
         let c = try JSONDecoder().decode(Config.self, from: out)
         if let err = c.validate() { throw ConfigEditError.invalid(err) }
         return out
     }
 }
 
-/// A JSON reader that keeps decimals exact: a number with a fraction or exponent becomes an NSDecimalNumber from its own digits, never a
-/// Double, so a number the window did not touch is written back as it was (62.7500 reads and writes as 62.75, 12.3456789012345678 as is).
+/// A number read from the file, with its own text: 62.7500 is written back as 62.7500, not through a Double.
+struct RawNumber: Equatable { var text: String }
+
+/// A JSON reader that keeps every number as the text it was written with (RawNumber).
 enum JSONRead {
     static func parse(_ d: Data) throws -> Any {
         var p = Parser(s: Array(d))
@@ -480,10 +466,9 @@ enum JSONRead {
             while i < s.count, "+-0123456789.eE".utf8.contains(s[i]) { i += 1 }
             let tok = String(decoding: s[start..<i], as: UTF8.self)
             guard !tok.isEmpty else { throw fail("unexpected character") }
-            if !tok.contains(where: { ".eE".contains($0) }), let n = Int64(tok) { return NSNumber(value: n) }
-            let d = NSDecimalNumber(string: tok, locale: Locale(identifier: "en_US_POSIX"))
-            guard d != NSDecimalNumber.notANumber else { throw fail("not a number") }
-            return d
+            // A valid JSON number: its own text is kept, so writing it back changes nothing about it.
+            guard Double(tok) != nil, tok.first.map({ $0 == "-" || $0.isNumber }) == true, !tok.hasPrefix("+") else { throw fail("not a number") }
+            return RawNumber(text: tok)
         }
 
         mutating func string() throws -> String {
@@ -503,11 +488,13 @@ enum JSONRead {
                     case UInt8(ascii: "f"): out.append(0x0C)
                     case UInt8(ascii: "u"):
                         var unit = try hex4()
-                        if (0xD800..<0xDC00).contains(unit), i + 2 < s.count, s[i + 1] == UInt8(ascii: "\\"), s[i + 2] == UInt8(ascii: "u") {
+                        if (0xD800..<0xDC00).contains(unit) {   // a high surrogate: its low half must follow
+                            guard i + 2 < s.count, s[i + 1] == UInt8(ascii: "\\"), s[i + 2] == UInt8(ascii: "u") else { throw fail("a lone surrogate in a string") }
                             i += 2
                             let low = try hex4()
+                            guard (0xDC00..<0xE000).contains(low) else { throw fail("a bad surrogate pair in a string") }
                             unit = 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00)
-                        }
+                        } else if (0xDC00..<0xE000).contains(unit) { throw fail("a lone surrogate in a string") }
                         out.append(contentsOf: Array(String(UnicodeScalar(unit) ?? "\u{FFFD}").utf8))
                     default: out.append(s[i])   // " \ / and anything else stand for themselves
                     }
@@ -531,72 +518,226 @@ enum JSONRead {
     }
 }
 
-/// A three-way merge of the settings window's edits into a config file that changed while the window was open. `base` is the file as the
-/// window loaded it (as the form wrote it), `mine` the form as it is now, `theirs` the file now. A value only the user changed is
-/// theirs to keep; a value only the file changed is the file's; a value both changed to different things is a conflict, resolved by
-/// `preferMine`. Entries of "monitors" are matched by their "match", not by position. Same rule as windows/Config.cs ConfigMerge.
-public enum ConfigMerge {
-    public struct Conflict: Equatable {
-        public var path: [String]
-        public var theirs: String?   // the file's value as JSON text; nil: removed
-        public var mine: String?
-        public var label: String { path.joined(separator: " ") }
-        /// What to tell the user: "monitors U2720Q night changed on disk to 35; yours is 20".
-        public var text: String { "\(label) changed on disk to \(theirs ?? "removed"); yours is \(mine ?? "removed")" }
+
+/// Writes a JSON tree as text: keys sorted, two-space indent, slashes unescaped, and a RawNumber with the digits it was read with.
+enum JSONWrite {
+    static func text(_ v: Any, pretty: Bool = true) -> String { var out = ""; write(v, 0, pretty, &out); return out }
+
+    static func write(_ v: Any, _ depth: Int, _ pretty: Bool, _ out: inout String) {
+        let pad = pretty ? String(repeating: "  ", count: depth + 1) : "", end = pretty ? String(repeating: "  ", count: depth) : ""
+        let nl = pretty ? "\n" : "", colon = pretty ? ": " : ":"
+        switch v {
+        case let d as [String: Any]:
+            if d.isEmpty { out += "{}"; return }
+            out += "{" + nl
+            for (n, k) in d.keys.sorted().enumerated() {
+                out += pad + quote(k) + colon
+                write(d[k]!, depth + 1, pretty, &out)
+                out += (n < d.count - 1 ? "," : "") + nl
+            }
+            out += end + "}"
+        case let a as [Any]:
+            if a.isEmpty { out += "[]"; return }
+            out += "[" + nl
+            for (n, e) in a.enumerated() {
+                out += pad
+                write(e, depth + 1, pretty, &out)
+                out += (n < a.count - 1 ? "," : "") + nl
+            }
+            out += end + "]"
+        case let s as String: out += quote(s)
+        case let r as RawNumber: out += r.text
+        case is NSNull: out += "null"
+        case let n as NSNumber:
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { out += n.boolValue ? "true" : "false" }
+            else if n is NSDecimalNumber { out += n.description }
+            else if "cCsSiIlLqQ".contains(String(cString: n.objCType)) { out += "\(n.int64Value)" }
+            else { out += "\(n.doubleValue)" }
+        default: out += "null"
+        }
     }
 
-    public static func merge(base: [String: Any], mine: [String: Any], theirs: [String: Any], preferMine: Bool) -> (merged: [String: Any], conflicts: [Conflict]) {
-        var conflicts: [Conflict] = []
-        let r = node(base, mine, theirs, [], preferMine, &conflicts) as? [String: Any] ?? theirs
-        return (r, conflicts)
+    static func quote(_ s: String) -> String {
+        var o = "\""
+        for u in s.unicodeScalars {
+            switch u {
+            case "\"": o += "\\\""
+            case "\\": o += "\\\\"
+            case "\n": o += "\\n"
+            case "\r": o += "\\r"
+            case "\t": o += "\\t"
+            case "\u{8}": o += "\\b"
+            case "\u{c}": o += "\\f"
+            default:
+                if u.value < 0x20 { o += String(format: "\\u%04x", u.value) } else { o.unicodeScalars.append(u) }
+            }
+        }
+        return o + "\""
     }
+}
 
-    /// The same on JSON texts (comments allowed): for the shared test cases.
-    public static func merge(baseText: String, mineText: String, theirsText: String, preferMine: Bool) throws -> (merged: [String: Any], conflicts: [Conflict]) {
-        func tree(_ t: String) throws -> [String: Any] { try ConfigPatch.rootObject(of: Data(t.utf8)) }
-        return merge(base: try tree(baseText), mine: try tree(mineText), theirs: try tree(theirsText), preferMine: preferMine)
-    }
+/// One value the window changes in config.json, found by comparing the form with what it wrote when it loaded.
+public struct ConfigChange {
+    /// ["location", "latitude"], ["homeAssistant", "url"], or ["monitors", <entry's match, lowercased>, "day"].
+    public var path: [String]
+    public var value: Any?        // nil removes the key
+    public var matchText: String? // monitors: the entry's match as written, to create the entry when it is missing
+    public var display: String?   // monitors: the connected display's name, to see which entry it uses
+}
 
-    static func node(_ b: Any?, _ m: Any?, _ t: Any?, _ path: [String], _ preferMine: Bool, _ conflicts: inout [Conflict]) -> Any? {
-        if same(m, b) { return t }
-        if same(t, b) { return m }
-        if same(m, t) { return m }
-        if let md = m as? [String: Any], let td = t as? [String: Any] {
-            let bd = b as? [String: Any] ?? [:]
-            var out: [String: Any] = [:]
-            for k in Set(md.keys).union(td.keys).sorted() {
-                if let r = node(bd[k], md[k], td[k], path + [k], preferMine, &conflicts) {
-                    if path.isEmpty, k == "monitors", let a = r as? [Any], a.isEmpty { continue }
-                    out[k] = r
+/// A change that cannot be written without deciding: the file changed what the user changed.
+public struct ConfigConflict: Equatable {
+    public var label: String
+    public var theirs: String?   // the file now, as JSON text; nil: nothing there
+    public var mine: String?     // what the user set; nil: removed
+    public var path: [String]
+    /// A monitors entry whose display now uses another entry (an entry was removed, or a more specific one added).
+    public var group: String?
+    public var retargetKey: String?, retargetMatch: String?
+    public var usb = false
+    /// What to tell the user: "Dell U2720Q night changed on disk to 35; yours is 20".
+    public var text: String { "\(label) changed on disk to \(theirs ?? "nothing"); yours is \(mine ?? "removed")" }
+}
+
+extension ConfigPatch {
+    /// The values the user changed: the form now against the form as loaded, each as a path and its new value (written onto whatever the
+    /// file holds then, so nothing else in the file is touched). A value that already equals what the file held when the window loaded it
+    /// is no change. `baseline` is the file as the window loaded it (nil: none, or not readable).
+    public static func changes(loaded: SettingsEdit, edit: SettingsEdit, baseline: Data?) throws -> [ConfigChange] {
+        let a = try applied(loaded, to: nil, byName: false), b = try applied(edit, to: nil, byName: false)
+        let base = (try? rootObject(of: baseline)) ?? [:]
+        var displays: [String: String] = [:]
+        for m in edit.monitors { displays[entryKey(m.suggestedMatch) ?? "", default: m.name] = m.name }
+        var out: [ConfigChange] = []
+        for k in Set(a.keys).union(b.keys).sorted() {
+            if k == "monitors" {
+                let ae = entries(a[k]), be = entries(b[k])
+                for (key, e) in be.sorted(by: { $0.key < $1.key }) {
+                    let old = ae[key] ?? [:]
+                    for f in Set(old.keys).union(e.keys).sorted() where f != "match" && !same(old[f], e[f]) {
+                        out.append(ConfigChange(path: ["monitors", key, f], value: e[f], matchText: e["match"] as? String, display: displays[key]))
+                    }
                 }
-            }
-            return out
+            } else { diff(a[k], b[k], [k], &out) }
         }
-        if let mk = keyed(m), let tk = keyed(t) {
-            let bk = keyed(b) ?? []
-            var out: [Any] = []
-            for key in tk.map(\.key) + mk.map(\.key).filter({ k in !tk.contains { $0.key == k } }) {
-                let r = node(bk.first { $0.key == key }?.value, mk.first { $0.key == key }?.value, tk.first { $0.key == key }?.value, path + [key], preferMine, &conflicts)
-                if let r { out.append(r) }
-            }
-            return out
-        }
-        conflicts.append(Conflict(path: path, theirs: text(t), mine: text(m)))
-        return preferMine ? m : t
+        return out.filter { !same(rawValue(base, $0.path), $0.value) }
     }
 
-    /// The entries of a "monitors"-like list, by their lowercased "match"; nil when it is not such a list.
-    static func keyed(_ v: Any?) -> [(key: String, value: [String: Any])]? {
-        guard let a = v as? [Any] else { return nil }
-        var out: [(key: String, value: [String: Any])] = []
-        for e in a {
-            guard let d = e as? [String: Any], let k = (d["match"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !k.isEmpty,
-                  !out.contains(where: { $0.key == k }) else { return nil }
-            out.append((k, d))
+    static func diff(_ a: Any?, _ b: Any?, _ path: [String], _ out: inout [ConfigChange]) {
+        if same(a, b) { return }
+        if let bd = b as? [String: Any], a == nil || a is [String: Any] {
+            let ad = a as? [String: Any] ?? [:]
+            for k in Set(ad.keys).union(bd.keys).sorted() { diff(ad[k], bd[k], path + [k], &out) }
+            return
+        }
+        out.append(ConfigChange(path: path, value: b))
+    }
+
+    /// An entry of "monitors" is named by its match, trimmed and lowercased.
+    static func entryKey(_ match: Any?) -> String? {
+        guard let t = (match as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !t.isEmpty else { return nil }
+        return t
+    }
+
+    static func entries(_ v: Any?) -> [String: [String: Any]] {
+        var out: [String: [String: Any]] = [:]
+        for e in (v as? [Any]) ?? [] { if let d = e as? [String: Any], let k = entryKey(d["match"]), out[k] == nil { out[k] = d } }
+        return out
+    }
+
+    static func matches(_ root: [String: Any]) -> [String] {
+        ((root["monitors"] as? [Any]) ?? []).map { ($0 as? [String: Any])?["match"] as? String ?? "" }
+    }
+
+    /// What the file holds at a path; nil when nothing is there.
+    static func rawValue(_ root: [String: Any], _ path: [String]) -> Any? {
+        if path.count == 3, path[0] == "monitors" { return entries(root["monitors"])[path[1]]?[path[2]] }
+        var cur: Any? = root
+        for k in path { guard let d = cur as? [String: Any] else { return nil }; cur = d[k] }
+        return cur
+    }
+
+    /// What the file now holds against what it held when the window loaded it, for every change: a difference is a conflict, unless the
+    /// file already has the user's value. A monitor whose entry changed (removed, or a more specific one added) is one conflict for
+    /// the monitor, not one per value. `usbDirty`: the USB Power selection has unsaved edits; `usbSwitch` changing in the file is a conflict too.
+    public static func conflicts(_ changes: [ConfigChange], baseline: Data?, current: Data?, usbDirty: Bool) -> [ConfigConflict] {
+        let base = (try? rootObject(of: baseline)) ?? [:], cur = (try? rootObject(of: current)) ?? [:]
+        var out: [ConfigConflict] = []
+        var moved = Set<String>()
+        var seen = Set<String>()
+        for c in changes where c.path.count == 3 && c.path[0] == "monitors" {
+            let key = c.path[1]
+            guard let display = c.display, seen.insert(key).inserted else { continue }
+            let bk = MonitorMatch.entryKey(name: display, matches: matches(base)), ck = MonitorMatch.entryKey(name: display, matches: matches(cur))
+            if bk == ck { continue }
+            moved.insert(key)
+            let now = MonitorMatch.best(name: display, matches: matches(cur)).map { matches(cur)[$0] }
+            out.append(ConfigConflict(label: "\(display) config entry", theirs: now ?? "nothing", mine: c.matchText, path: ["monitors", key], group: key,
+                                      retargetKey: now.flatMap { entryKey($0) }, retargetMatch: now))
+        }
+        for c in changes where !(c.path.count == 3 && c.path[0] == "monitors" && moved.contains(c.path[1])) {
+            let r = rawValue(base, c.path), t = rawValue(cur, c.path)
+            if same(r, t) || same(t, c.value) { continue }
+            let label = c.path.count == 3 && c.path[0] == "monitors" ? "\(c.display ?? c.path[1]) \(c.path[2])" : c.path.joined(separator: " ")
+            out.append(ConfigConflict(label: label, theirs: text(t), mine: text(c.value), path: c.path))
+        }
+        if usbDirty, !same(base["usbSwitch"], cur["usbSwitch"]) {
+            out.append(ConfigConflict(label: "USB Power", theirs: text(cur["usbSwitch"]), mine: "your selection", path: ["usbSwitch"], usb: true))
         }
         return out
     }
 
+    /// The changes after the user's answer: `keepMine` writes them all (a monitor whose entry changed writes into the entry it now uses);
+    /// otherwise the changes the conflicts cover are left out and the file's values stay. A USB conflict is the caller's.
+    public static func resolve(_ changes: [ConfigChange], _ conflicts: [ConfigConflict], keepMine: Bool) -> [ConfigChange] {
+        var out: [ConfigChange] = []
+        for var c in changes {
+            let hit = conflicts.first { k in !k.usb && (k.group != nil ? (c.path.count == 3 && c.path[1] == k.group) : k.path == c.path) }
+            if let k = hit {
+                if !keepMine { continue }
+                if let rk = k.retargetKey { c.path[1] = rk; c.matchText = k.retargetMatch }
+            }
+            out.append(c)
+        }
+        return out
+    }
+
+    /// The file with the changes written onto it, and nothing else touched. Throws when the file is empty or not an object, or the
+    /// result would not load.
+    public static func applyChanges(_ changes: [ConfigChange], to original: Data?) throws -> Data {
+        var root = try rootObject(of: original)
+        if let raw = root["monitors"], !(raw is NSNull), !(raw is [[String: Any]]) {
+            throw ConfigEditError.invalid("monitors must be a list of objects; fix it with Open Config File")
+        }
+        for c in changes {
+            if c.path.count == 3, c.path[0] == "monitors" {
+                var list = (root["monitors"] as? [[String: Any]]) ?? []
+                var i = list.firstIndex { entryKey($0["match"]) == c.path[1] }
+                if i == nil {
+                    if c.value == nil { continue }
+                    list.append(["match": c.matchText ?? c.path[1]]); i = list.count - 1
+                }
+                list[i!][c.path[2]] = c.value
+                root["monitors"] = list
+            } else {
+                set(&root, c.path[...], c.value)
+            }
+        }
+        if let l = root["monitors"] as? [Any], l.isEmpty { root["monitors"] = nil }
+        return try serialize(root)
+    }
+
+    /// Sets (or, for nil, removes) a value in nested objects; an object left empty by a removal goes too.
+    static func set(_ d: inout [String: Any], _ path: ArraySlice<String>, _ value: Any?) {
+        guard let k = path.first else { return }
+        if path.count == 1 { d[k] = value; return }
+        var child = d[k] as? [String: Any] ?? [:]
+        if d[k] != nil, !(d[k] is [String: Any]) { if value == nil { return } }   // a non-object where an object should be: only a value replaces it
+        set(&child, path.dropFirst(), value)
+        d[k] = child.isEmpty ? nil : child
+    }
+
+    /// Whether two JSON values are the same (numbers by value, not by spelling).
     static func same(_ a: Any?, _ b: Any?) -> Bool {
         switch (a, b) {
         case (nil, nil): return true
@@ -607,16 +748,21 @@ public enum ConfigMerge {
             return x.count == y.count && zip(x, y).allSatisfy { same($0, $1) }
         case (let x as String, let y as String): return x == y
         case (is NSNull, is NSNull): return true
-        case (let x as NSNumber, let y as NSNumber):
-            let xb = x === kCFBooleanTrue || x === kCFBooleanFalse, yb = y === kCFBooleanTrue || y === kCFBooleanFalse
-            return xb == yb && (xb ? x.boolValue == y.boolValue : x.decimalValue == y.decimalValue)
-        default: return false
+        default:
+            if let x = decimal(a), let y = decimal(b) { return x == y }
+            if let x = a as? Bool, let y = b as? Bool { return x == y }
+            if let x = a as? NSNumber, let y = b as? NSNumber, (x === kCFBooleanTrue || x === kCFBooleanFalse), (y === kCFBooleanTrue || y === kCFBooleanFalse) { return x.boolValue == y.boolValue }
+            return false
         }
     }
 
-    static func text(_ v: Any?) -> String? {
-        guard let v, let d = try? JSONSerialization.data(withJSONObject: [v], options: [.withoutEscapingSlashes]),
-              let s = String(data: d, encoding: .utf8) else { return nil }
-        return String(s.dropFirst().dropLast())
+    static func decimal(_ v: Any?) -> Decimal? {
+        if let r = v as? RawNumber { return Decimal(string: r.text, locale: Locale(identifier: "en_US_POSIX")) }
+        if v is Bool { return nil }
+        if let n = v as? NSNumber, !(n === kCFBooleanTrue || n === kCFBooleanFalse) { return n.decimalValue }
+        return nil
     }
+
+    /// A value as compact JSON text, for telling the user; nil when there is nothing.
+    static func text(_ v: Any?) -> String? { v.map { JSONWrite.text($0, pretty: false) } }
 }

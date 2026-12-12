@@ -23,7 +23,7 @@ struct UsbSwitchPane: View {
     @Binding var draft: UsbDraft
     /// The connected monitors' names, to title a hub with its monitor.
     let monitors: [String]
-    /// Writes the devices and the name; true when the file was written.
+    /// Approves the devices and the name for the window's one write (nothing is written here); true when the window took them.
     let save: ([String], String) async -> Bool
     /// The footer's button: this pane sets what it says, the window bumps the counter when it is pressed.
     @Binding var footer: UsbFooter?
@@ -319,13 +319,11 @@ struct UsbSwitchPane: View {
     func commit(_ m: UsbSetupModel) {
         let devices = UsbSetup.devicesToSave(m, ticked: ticked, existing: config?.devices ?? [])
         let n = effectiveName(m)
-        let sent = ticked
         saving = true
         Task { @MainActor in
             let ok = await save(devices, n)
             saving = false
             done(ok)
-            if ok, ticked == sent { draft.saved(name: n) }
         }
     }
 

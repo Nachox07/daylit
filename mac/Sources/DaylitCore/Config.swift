@@ -263,6 +263,29 @@ public enum MonitorMatch {
         return "new " + suggest(name).lowercased()
     }
 
+    /// The match each card's entry would be created with (one name per card; `existing` the file's matches). It is the model, unless that
+    /// would let one new entry take over another display: the entry that matches a display with the longest match wins, so an entry whose
+    /// match is also in another display's name, and not shorter than that display's own entry, gets the full name (and the other display's
+    /// new entry too, so its own stays the longest).
+    public static func newEntryMatches(names: [String], existing: [String]) -> [String] {
+        var m = names.map(suggest)
+        var full = [Bool](repeating: false, count: names.count)
+        let hasEntry = names.map { best(name: $0, matches: existing) != nil }
+        func ownLength(_ j: Int) -> Int { best(name: names[j], matches: existing).map { existing[$0].trimmingCharacters(in: .whitespacesAndNewlines).utf16.count } ?? m[j].utf16.count }
+        var changed = true, rounds = 0
+        while changed, rounds < names.count + 2 {
+            changed = false; rounds += 1
+            for i in names.indices where !hasEntry[i] {
+                for j in names.indices where j != i && names[j].lowercased() != names[i].lowercased() {
+                    guard names[j].range(of: m[i], options: .caseInsensitive) != nil, ownLength(j) <= m[i].utf16.count else { continue }
+                    if !hasEntry[j], !full[j] { m[j] = names[j]; full[j] = true; changed = true }
+                    else if !full[i] { m[i] = names[i]; full[i] = true; changed = true }
+                }
+            }
+        }
+        return m
+    }
+
     /// The title of the card for monitors sharing an entry: "Model ×2" for the same model, the names joined otherwise.
     public static func cardTitle(_ names: [String]) -> String {
         var seen = Set<String>(), unique: [String] = []
