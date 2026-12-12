@@ -14,11 +14,22 @@ import DaylitCore
     @Published var detail = ""          // one line under the Automatic switch
     /// TV mode (TVMode.swift): no automatic work at all; the monitors are mirrored onto the TV's screen.
     @Published var tvOn = false
-    /// The levels from before TV mode dimmed the monitors, by monitor key, until a tick has put them back.
+    /// The hardware levels from before TV mode dimmed the monitors, by monitor key, until a tick puts them back.
     /// Saved, so a Daylit that quit or crashed during TV mode still puts them back when it starts again.
-    var tvSaved: [String: Int] = UserDefaults.standard.dictionary(forKey: "tvSaved") as? [String: Int] ?? [:] {
-        didSet { if tvSaved.isEmpty { UserDefaults.standard.removeObject(forKey: "tvSaved") } else { UserDefaults.standard.set(tvSaved, forKey: "tvSaved") } }
+    private var tvRecovery: TV.BrightnessRecovery = {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: "tvSaved"), let saved = try? PropertyListDecoder().decode(TV.BrightnessRecovery.self, from: data) { return saved }
+        return TV.BrightnessRecovery(levels: defaults.dictionary(forKey: "tvSaved") as? [String: Int] ?? [:])
+    }() {
+        didSet {
+            guard tvRecovery != oldValue else { return }
+            if tvRecovery.levels.isEmpty { UserDefaults.standard.removeObject(forKey: "tvSaved") }
+            else if let data = try? PropertyListEncoder().encode(tvRecovery) { UserDefaults.standard.set(data, forKey: "tvSaved") }
+        }
     }
+    /// Software-only dimming uses the colour tables, which macOS restores when Daylit exits.
+    private var tvSoftwareRecovery: [String: Double] = [:]
+    var hasTVBrightnessToRestore: Bool { !tvRecovery.levels.isEmpty || !tvSoftwareRecovery.isEmpty }
     @Published var lightStatus: String?  // the daylight sensor's state, for the Settings window
     @Published var problem: String? {   // config / connection problem, shown as a caption
         didSet { if problem != LocalNetworkBlock.message { localNetworkBlocked = false } }   // Open Settings only under its own message
@@ -526,6 +537,8 @@ import DaylitCore
         }
         syncPush()   // pause, Automatic (also from Home Assistant) and monitors can change between checks
         if paused { recorder.dropAll() }   // a change pending before the pause did not hold through it
+        if !tvOn, mons.contains(where: { tvRecovery.levels[$0.uuid] != nil || tvSoftwareRecovery[$0.uuid] != nil }),
+           tickDue(elapsed: Date().timeIntervalSince(lastTick), interval: 30) { refresh(); return }
         if paused || mons.isEmpty { return }   // nothing to do until power or a monitor comes back
         let here = idleSeconds() < config.tuned.idleSeconds
         if here && !wasHere {
@@ -548,7 +561,7 @@ import DaylitCore
 
     /// A level set by hand (slider or keys). With sync on, the other monitors follow with their offsets.
     func userSet(_ i: Int, _ v: Double) {
-        guard mons.indices.contains(i) else { return }
+        guard !tvOn, mons.indices.contains(i) else { return }
         setLevel(i, v)
         guard sync, mons.count > 1 else { return }
         adoptSync()
@@ -792,15 +805,34 @@ import DaylitCore
 
     func setAuto(_ on: Bool) {
         auto = on
-        if source == .homeAssistant, let ha = config.homeAssistant, let sw = ha.autoSwitch {
-            // lastHAAuto is saved when Home Assistant's own answer confirms it, not before.
-            Task { _ = await HAClient.call(ha, "/api/services/input_boolean/" + (on ? "turn_on" : "turn_off"), ["entity_id": sw]) }
+        if source == .homeAssistant, let ha = config.homeAssistant, let sw = ha.autoSwitch, !sw.isEmpty {
+            // The choice is kept as pending until Home Assistant shows it (autoVerdict): an outage, or a read before
+            // Home Assistant applied the call, must not bring back its older value. lastHAAuto is saved when
+            // Home Assistant's own answer confirms it, not before.
+            pendingAuto = AutoPending(value: on, delivered: false, changedAt: Date().timeIntervalSince1970)
+            deliverAuto(ha)
         } else {
             UserDefaults.standard.set(on, forKey: "auto")
         }
         if on { for i in mons.indices { forgetHandSet(i) } }
         syncPush()
         refresh()
+    }
+
+    /// Sends the pending Automatic choice to Home Assistant's autoSwitch, one call at a time. A call it accepted
+    /// marks the choice delivered; a failed one is tried again by the next tick.
+    func deliverAuto(_ ha: HAConfig) {
+        guard !deliveringAuto, let p = pendingAuto, let sw = ha.autoSwitch, !sw.isEmpty else { return }
+        deliveringAuto = true
+        let gen = generation
+        Task {
+            let r = await HAClient.call(ha, "/api/services/input_boolean/" + (p.value ? "turn_on" : "turn_off"), ["entity_id": sw])
+            deliveringAuto = false
+            guard gen == generation else { return }
+            // Confirmed only if it is still the choice that was sent (same value and time), not a newer toggle.
+            if case .success = r, pendingAuto == p { pendingAuto = AutoPending(value: p.value, delivered: true, changedAt: Date().timeIntervalSince1970); refresh() }
+            else if let q = pendingAuto, q != p, !q.delivered { deliverAuto(ha) }   // chosen again during the call
+        }
     }
 
     /// Back to the automatic level now (the Manual badge in the panel).
@@ -1014,6 +1046,23 @@ import DaylitCore
             } else { UserDefaults.standard.removeObject(forKey: "lastHAAuto"); UserDefaults.standard.removeObject(forKey: "lastHAAutoEntity") }
         }
     }
+    /// The user's Automatic choice that Home Assistant has not shown yet, kept across restarts with the autoSwitch it was made for.
+    var pendingAuto: AutoPending? {
+        get {
+            let d = UserDefaults.standard
+            guard let v = storedAutomatic(value: d.object(forKey: "pendingAuto") as? Bool, entity: d.string(forKey: "pendingAutoEntity"),
+                                          configured: HACacheRule.pendingKey(url: config.homeAssistant?.url, entity: config.homeAssistant?.autoSwitch)) else { return nil }
+            return AutoPending(value: v, delivered: d.bool(forKey: "pendingAutoDelivered"), changedAt: d.double(forKey: "pendingAutoAt"))
+        }
+        set {
+            let d = UserDefaults.standard
+            if let p = newValue, let key = HACacheRule.pendingKey(url: config.homeAssistant?.url, entity: config.homeAssistant?.autoSwitch) {
+                d.set(p.value, forKey: "pendingAuto"); d.set(p.delivered, forKey: "pendingAutoDelivered"); d.set(p.changedAt, forKey: "pendingAutoAt")
+                d.set(key, forKey: "pendingAutoEntity")
+            } else { for k in ["pendingAuto", "pendingAutoDelivered", "pendingAutoAt", "pendingAutoEntity"] { d.removeObject(forKey: k) } }
+        }
+    }
+    var deliveringAuto = false
     /// The missing-entity note last shown and when it was logged (the log gets it once, then every 10 minutes).
     var missingNoteShown: String?
     var missingNoteLoggedAt: Date?
@@ -1031,20 +1080,9 @@ import DaylitCore
         }
         lastTick = Date()
         if tvOn { detail = "TV mode"; recorder.dropAll(); if live != nil { live = nil }; return }
-        if !tvSaved.isEmpty && !mons.isEmpty {
-            // Back from TV mode: the level from before, also with no source (no tick would do it). As after a
-            // wake, the level they come back at is not a change made by hand.
-            let saved = tvSaved
-            tvSaved = [:]
-            for m in mons {
-                if let i = mons.firstIndex(where: { $0.uuid == m.uuid }) { mons[i].lastSet = nil }
-                guard let v = saved[m.uuid] else { continue }
-                guard await write(m, v), let i = mons.firstIndex(where: { $0.uuid == m.uuid }) else { Log.write("tv: could not put \(m.label) back at \(v)%"); continue }
-                mons[i].level = Double(v)
-                Log.write("tv: \(m.label) back at \(v)%")
-            }
-        }
         let gen = generation
+        await restoreTVBrightness()
+        guard gen == generation else { return }
         // The built-in screen's level can change under us (keys, auto-brightness): keep its slider current.
         if let b = builtIn, !draggingBuiltIn, let v = Native.get(b.id) { builtIn?.level = Double(v) }
         let snapshot = mons
@@ -1053,16 +1091,7 @@ import DaylitCore
         // Current brightness: detects values set by hand (keys, the monitor's own buttons).
         let beforeRead: [Int?] = snapshot.map { Int($0.level) }   // a level set by hand during the read is newer than it
         var cur: [Int?] = []
-        for m in snapshot {
-            switch m.control {
-            case .native: cur.append(Native.get(m.id).map { scaleOf(m, hardware: $0) })   // NSScreen-backed API: main thread
-            case .ddc:
-                let hw = await withCheckedContinuation { c in ddcQ.async { c.resume(returning: DDC.get(m.uuid)) } }
-                cur.append(hw.map { scaleOf(m, hardware: $0) })
-            case .software: cur.append(SoftDim.scale(factor: m.softFactor, depth: SoftDim.maxDepth))   // the factor in force is the level
-            case .none: cur.append(nil)
-            }
-        }
+        for m in snapshot { cur.append(await readBrightness(m)) }
         guard gen == generation else { return }   // displays changed meanwhile; a new tick follows
         for i in mons.indices {
             if mons[i].control == .ddc {
@@ -1072,7 +1101,8 @@ import DaylitCore
                    SoftDim.noHardware(failedReads: mons[i].readFails, readable: mons[i].readState == .readable,
                                       writeOnly: mons[i].readState == .writeOnly, writeFailing: mons[i].writeFailing, latched: mons[i].ddcGaveUp) {
                     mons[i].softwareCapable = true   // Settings offers the box after the same failed reads as on Windows
-                    if mons[i].softwareDimWanted {
+                    // A monitor with a pending hardware restore still needs its DDC path.
+                    if mons[i].softwareDimWanted, tvRecovery.levels[mons[i].uuid] == nil {
                         fallBackToSoftware(i)
                         cur[i] = SoftDim.scale(factor: mons[i].softFactor, depth: SoftDim.maxDepth)
                     }
@@ -1089,6 +1119,7 @@ import DaylitCore
                 cur[i] = levelToDecideOn(read: v, atRead: beforeRead[i], model: Int(mons[i].level), held: held)
                 if !held { mons[i].level = Double(cur[i]!) }
             }
+            if tvRecovery.levels[mons[i].uuid] != nil || tvSoftwareRecovery[mons[i].uuid] != nil { cur[i] = nil }
         }
 
         // What the model held right after the read: a level that differs after the Home Assistant wait was set by hand.
@@ -1148,7 +1179,6 @@ import DaylitCore
             let step = decide(current: c0, want: want, remote: RemoteSet(row: inp.levels[m.uuid]), state: state,
                               here: here, auto: auto, dragging: dragging.contains(m.id), sun: sun, touched: m.touched, now: now,
                               place: config.location.map { ($0.latitude, $0.longitude) }, tuning: config.tuned)
-            if let b = base, follower, let v = step.remote { syncOffsets.move(m.uuid, level: v, base: b); saveSync() }
             if !dragging.contains(m.id) { mons[i].touched = false }
             if let v = step.remote, !m.writeFailing { Log.write("remote: \(m.label) \(c0)% → \(v)% from Home Assistant") }
             /// Suggestions (DaylitCore.Suggest): a new hand-set level becomes a sample once it has held 5 minutes.
@@ -1184,11 +1214,12 @@ import DaylitCore
                     // tick reads the new level against the old lastSet and invents an offset.
                     if let j = mons.firstIndex(where: { $0.uuid == m.uuid }), let c = writeCommit(
                         step: step, before: state, ok: ok, clearedMeanwhile: offsetCleared[m.uuid] != clearedAt, controlChanged: mons[j].control != m.control,
-                        levelAtStart: Int(m.level), levelNow: Int(mons[j].level), held: dragging.contains(mons[j].id)) {
+                        levelAtStart: Int(m.level), levelNow: Int(mons[j].level), held: dragging.contains(mons[j].id),
+                        sameHelper: !HACacheRule.stale(oldURL: m.haURL, newURL: mons[j].haURL, oldEntity: m.ha?.set, newEntity: mons[j].ha?.set)) {
                         if offsetCleared[m.uuid] != clearedAt { recorder.drop(m.uuid) }
                         noteWrite(j, ok: ok, level: v)
                         mons[j].lastSet = c.state.lastSet; mons[j].lastTarget = c.state.lastTarget
-                        mons[j].remoteSeen = c.state.remoteSeen; mons[j].remoteValue = c.state.remoteValue
+                        if c.carryRemote { mons[j].remoteSeen = c.state.remoteSeen; mons[j].remoteValue = c.state.remoteValue }
                         mons[j].offset = c.state.offset; mons[j].offsetSun = c.state.offsetSun; mons[j].offsetAt = c.state.offsetAt
                         if let l = c.level { mons[j].level = Double(l) }
                         noteHand(c.state, ok: ok)
@@ -1198,6 +1229,8 @@ import DaylitCore
                 }
                 noteWrite(i, ok: ok, level: v)
             }
+            // A "set" moves a linked follower's place in the group only once it reached the monitor.
+            if let b = base, follower, let v = step.remote, ok { syncOffsets.move(m.uuid, level: v, base: b); saveSync() }
             // Apply cleared this monitor's offset while the write was under way: merge that clear into our result.
             let appliedMeanwhile = offsetCleared[m.uuid] != clearedAt
             // A refused write is retried next tick.
@@ -1220,7 +1253,9 @@ import DaylitCore
             }
             if let v = commit.level { mons[i].level = Double(v) }   // not over a level set by hand during our own write
             if step.skip { continue }   // idle: the other machine on these monitors may be in use, so don't fight it
-            let applied = ok ? step.applied : c0, manual = step.manual && !appliedMeanwhile
+            let applied = ok ? step.applied : c0
+            // A "set" that did not reach the monitor changed nothing saved: the badge stays as it was.
+            let manual = step.remote != nil && !ok ? m.manual : step.manual && !appliedMeanwhile
             if follower { linkedNow[m.uuid] = applied }
             mons[i].manual = manual
             if source == .homeAssistant, inp.fromHA, let ha = config.homeAssistant, let sensor = m.ha?.sensor, Config.isEntityId(sensor), mons[i].published != applied || mons[i].publishedManual != manual
@@ -1265,18 +1300,48 @@ import DaylitCore
         if holds != before, let d = try? JSONEncoder().encode(holds) { UserDefaults.standard.set(d, forKey: "holds") }
     }
 
-    /// TV mode starts: automatic work stops and every monitor goes to `level` (config tv.dim, default 0) before it
-    /// is mirrored (nobody watches it during a stream). The hotkeys still work.
-    func tvStart(level: Int) async {
+    /// Save a known level before each write. Even a failed write may have changed the picture.
+    func tvStart(level: Int, cancellation: () -> String?) async -> String? {
         tvOn = true
         detail = "TV mode"
         generation += 1   // a tick waiting on Home Assistant must not write over the dimming
-        if tvSaved.isEmpty { tvSaved = Dictionary(mons.map { ($0.uuid, Int($0.level)) }, uniquingKeysWith: { a, _ in a }) }
-        for m in mons {
-            guard await write(m, level) else { Log.write("tv: could not dim \(m.label)"); continue }   // a failed write is not a success: the level stays as read
-            Log.write("tv: dimmed \(m.label) from \(Int(m.level))% to \(level)%")
-            if let i = mons.firstIndex(where: { $0.uuid == m.uuid }) { mons[i].level = Double(level) }
+        let gen = generation
+        let connected = externalScreens()
+        guard connected.count == mons.count, connected.allSatisfy({ s in mons.contains { $0.uuid == s.uuid && $0.id == s.id } }) else {
+            return "the display list is still updating"
         }
+        for (i, m) in mons.enumerated() {
+            if let why = cancellation() { return why }
+            guard !ddcBusy.contains(m.id) else { return "a brightness change is in progress on \(m.label)" }
+            let saved = tvRecovery.levels[m.uuid]
+            let raw = saved == nil ? await readHardwareBrightness(m) : nil
+            if let why = cancellation() { return why }
+            guard gen == generation else { return "the displays or settings changed while TV mode was starting" }
+            if m.control == .software {
+                guard saved == nil else { return "Daylit is still restoring hardware brightness on \(m.label)" }
+                if tvSoftwareRecovery[m.uuid] == nil {
+                    if SoftDim.scale(factor: m.softFactor, depth: SoftDim.maxDepth) == level { continue }
+                    tvSoftwareRecovery[m.uuid] = m.softFactor
+                }
+            } else if saved == nil {
+                let reading = raw.map { scaleOf(m, hardware: $0) }
+                guard m.control == .native || m.control == .ddc,
+                      let before = TV.brightnessBeforeDimming(reading: reading, state: m.readState, applied: m.applied) else {
+                    return "could not read or confirm the brightness of \(m.label)"
+                }
+                if before == level { continue }
+                let (hardware, picture) = DimBelow.split(scale: Double(before), dimBelow: m.dimBelow)
+                tvRecovery.save(m.uuid, level: .init(value: raw ?? hardware, hardware: m.control == .ddc ? .ddc : .native,
+                                                    picture: raw == nil ? picture : m.softFactor))
+            }
+            let ok = await write(m, level)
+            if let why = cancellation() { return why }
+            guard gen == generation else { return "the displays or settings changed while TV mode was starting" }
+            guard ok else { return "could not dim \(m.label)" }
+            mons[i].level = Double(level)
+            Log.write("tv: dimmed \(m.label) to \(level)%")
+        }
+        return nil
     }
 
     /// TV mode ended: the next tick puts each monitor back at its level from before, then automatic work resumes.
@@ -1284,7 +1349,67 @@ import DaylitCore
         tvOn = false
         detail = ""
         screensChanged()   // the monitors are screens of their own again
-        refresh()
+    }
+
+    private func restoreTVBrightness() async {
+        guard hasTVBrightnessToRestore else { return }
+        let gen = generation
+        for (i, m) in mons.enumerated() {
+            let saved = tvRecovery.levels[m.uuid], software = tvSoftwareRecovery[m.uuid]
+            guard saved != nil || software != nil, !ddcBusy.contains(m.id), !dragging.contains(m.id),
+                  externalScreens().contains(where: { $0.uuid == m.uuid && $0.id == m.id }) else { continue }
+            if let saved {
+                // Old records used the slider scale. Even after a DDC fallback, that scale belongs to hardware.
+                let legacyHardware: TV.BrightnessRecovery.Hardware?
+                switch m.control {
+                case .native: legacyHardware = .native
+                case .ddc: legacyHardware = .ddc
+                case .software, .none: legacyHardware = m.ddcGaveUp ? .ddc : nil
+                }
+                let depth = m.ddcGaveUp ? DimBelow.effective(config.monitor(for: m.name)?.dimBelow) : m.dimBelow
+                guard let target = saved.restoreTarget(legacyHardware: legacyHardware, dimBelow: depth) else { continue }
+                let ok = target.via == .ddc ? await writeDDCBrightness(m.uuid, target.value) : Native.set(m.id, target.value)
+                guard gen == generation else { return }
+                guard ok else { Log.write("tv: could not restore hardware brightness of \(m.label)"); continue }
+                if m.control == .ddc || m.control == .native {
+                    let pictureRestored = setPicture(i, m.dimBelow > 0 ? target.picture : 1)
+                    let level = scaleOf(m, hardware: target.value)
+                    mons[i].lastSet = nil   // the restored level is not a change made by hand
+                    mons[i].level = Double(level)
+                    if m.control == .ddc, target.via == .ddc { userWrote(m.id, ok: true, sent: level) }
+                    guard pictureRestored else { continue }
+                }
+                tvRecovery.didRestore(m.uuid, succeeded: true)
+                Log.write("tv: restored hardware brightness of \(m.label) to \(target.value)%")
+            }
+            if let software {
+                // A control change already reset the software-only colour tables during detection.
+                if m.control == .software {
+                    guard setPicture(i, software) else { continue }
+                    mons[i].lastSet = nil
+                    mons[i].level = Double(SoftDim.scale(factor: software, depth: SoftDim.maxDepth))
+                }
+                tvSoftwareRecovery[m.uuid] = nil
+            }
+        }
+    }
+
+    private func readHardwareBrightness(_ m: Mon) async -> Int? {
+        switch m.control {
+        case .native: return Native.get(m.id)
+        case .ddc:
+            return await withCheckedContinuation { c in ddcQ.async { c.resume(returning: DDC.get(m.uuid)) } }
+        case .software, .none: return nil
+        }
+    }
+
+    private func readBrightness(_ m: Mon) async -> Int? {
+        if m.control == .software { return SoftDim.scale(factor: m.softFactor, depth: SoftDim.maxDepth) }
+        return await readHardwareBrightness(m).map { scaleOf(m, hardware: $0) }
+    }
+
+    private func writeDDCBrightness(_ uuid: String, _ level: Int) async -> Bool {
+        await withCheckedContinuation { c in ddcQ.async { c.resume(returning: DDC.set(uuid, level)) } }
     }
 
     /// A hardware reading as a position on the monitor's scale, with the picture factor in force now.
@@ -1310,7 +1435,7 @@ import DaylitCore
         let ok: Bool
         switch m.control {
         case .native: ok = Native.set(m.id, hw)
-        case .ddc: let u = m.uuid; ok = await withCheckedContinuation { c in ddcQ.async { c.resume(returning: DDC.set(u, hw)) } }
+        case .ddc: ok = await writeDDCBrightness(m.uuid, hw)
         case .none: return false
         case .software: return picture()
         }
@@ -1350,7 +1475,7 @@ import DaylitCore
                 problem = configProblem
                 guard config.location != nil else { detail = "Home Assistant · waiting for your OK"; return nil }
                 auto = automaticFallback(hasSwitch: !(ha.autoSwitch ?? "").isEmpty, lastFromHA: lastHAAuto,
-                                         local: UserDefaults.standard.object(forKey: "auto") as? Bool ?? true)
+                                         local: UserDefaults.standard.object(forKey: "auto") as? Bool ?? true, pending: pendingAuto?.value)
                 return fromSun(nil)
             }
             if tokenQuestion != nil { tokenQuestion = nil }
@@ -1358,6 +1483,7 @@ import DaylitCore
             // A config reload during a wait below makes this answer (or failure) belong to the old config: record
             // nothing from it (outage time, cached levels, errors). The tick drops it too; a new tick follows.
             let gen = generation
+            let readStarted = Date().timeIntervalSince1970   // a toggle or delivery after this is newer than what this read shows
             var result = await HAClient.state(ha, mons)
             guard gen == generation else { return nil }
             for delay in HAErrorRule.retryDelays {   // a first failure after launch, wake or docking is usually brief
@@ -1391,9 +1517,13 @@ import DaylitCore
                 let pos = ha.cover != nil ? blindPosition(reported: s.pos, last: lastHAPos) : 100
                 lastHAPos = ha.cover != nil ? pos : nil
                 lastHALights = s.lights
-                if let a = s.auto, lastHAAuto != a { lastHAAuto = a }
+                // A choice made here and not shown by Home Assistant yet stands (an outage, a stale "on"): send it again.
+                let verdict = autoVerdict(fromHA: s.auto, pending: pendingAuto, readStarted: readStarted)
+                if pendingAuto != verdict.pending { pendingAuto = verdict.pending }
+                if verdict.push != nil { deliverAuto(ha) }
+                if let a = verdict.auto, lastHAAuto != a { lastHAAuto = a }
                 // A switch Home Assistant has no value for leaves Automatic as it was, as in an outage.
-                auto = automaticNow(hasSwitch: !(ha.autoSwitch ?? "").isEmpty, fromHA: s.auto, lastFromHA: lastHAAuto,
+                auto = automaticNow(hasSwitch: !(ha.autoSwitch ?? "").isEmpty, fromHA: verdict.auto, lastFromHA: lastHAAuto,
                                     local: UserDefaults.standard.object(forKey: "auto") as? Bool ?? true)
                 // A sun entity Home Assistant does not have: the computed sun when there is a location, else night as before.
                 let elev = s.elev ?? config.location.map { solarElevation(latitude: $0.latitude, longitude: $0.longitude) } ?? -10
@@ -1454,7 +1584,7 @@ import DaylitCore
                 if f == .noToken || f == .rejected { detail = "Home Assistant · not connected" }
                 if config.location != nil, Date().timeIntervalSince(haDownSince!) >= config.tuned.haFallbackSeconds {
                     auto = automaticFallback(hasSwitch: !(ha.autoSwitch ?? "").isEmpty, lastFromHA: lastHAAuto,
-                                             local: UserDefaults.standard.object(forKey: "auto") as? Bool ?? true)
+                                             local: UserDefaults.standard.object(forKey: "auto") as? Bool ?? true, pending: pendingAuto?.value)
                     return fromSun(nil)   // the error line under it says Home Assistant is unreachable
                 }
                 if show { detail = "Home Assistant · not connected" }

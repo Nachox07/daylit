@@ -31,8 +31,9 @@ import VirtualDisplay
 
     /// Is a real monitor (or the built-in panel) online? Decided in DaylitCore from what each online display reports.
     var hasPhysicalDisplay: Bool {
-        VirtualScreen.hasPhysicalDisplay(onlineDisplays().map {
-            VirtualScreen.DisplayInfo(isBuiltIn: CGDisplayIsBuiltin($0) != 0, vendor: CGDisplayVendorNumber($0), isDaylitScreen: DLVirtualScreen.isDaylitScreen($0))
+        VirtualScreen.hasPhysicalDisplay(onlineDisplays().map { id in
+            VirtualScreen.DisplayInfo(isBuiltIn: CGDisplayIsBuiltin(id) != 0, vendor: CGDisplayVendorNumber(id),
+                                      model: CGDisplayModelNumber(id), isDaylitScreen: DLVirtualScreen.isDaylitScreen(id))
         })
     }
 

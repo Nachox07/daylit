@@ -70,8 +70,42 @@ public func roomLights(reported: Bool, fromHA: Bool, last: Bool?, hasNightLights
 /// Automatic mode while Home Assistant does not answer (the sun fallback). With an autoSwitch it keeps the
 /// last state Home Assistant gave, so an outage never turns Automatic on or off; without a switch, or before
 /// one was ever seen, the local setting decides.
-public func automaticFallback(hasSwitch: Bool, lastFromHA: Bool?, local: Bool) -> Bool {
-    hasSwitch ? lastFromHA ?? local : local
+/// `pending`: a choice made in Daylit that Home Assistant has not confirmed yet (see AutoPending); it counts
+/// as the last state, so an outage keeps what the user chose and not the older value Home Assistant still holds.
+public func automaticFallback(hasSwitch: Bool, lastFromHA: Bool?, local: Bool, pending: Bool? = nil) -> Bool {
+    hasSwitch ? pending ?? lastFromHA ?? local : local
+}
+
+/// A choice of Automatic made in Daylit while the autoSwitch is in Home Assistant, until Home Assistant shows it.
+/// `delivered`: Home Assistant accepted the service call that carried it.
+public struct AutoPending: Equatable {
+    public var value: Bool
+    public var delivered: Bool
+    public var changedAt: Double     // when the user chose it, or when Home Assistant accepted it (Unix seconds)
+    public init(value: Bool, delivered: Bool, changedAt: Double = 0) { self.value = value; self.delivered = delivered; self.changedAt = changedAt }
+}
+
+/// What a tick does with Home Assistant's autoSwitch while a choice of Daylit's is pending.
+public struct AutoVerdict: Equatable {
+    public var auto: Bool?           // Home Assistant's value or the pending choice; nil: neither (leave Automatic as it was)
+    public var pending: AutoPending? // what stays pending after this tick
+    public var push: Bool?           // send this value to Home Assistant's autoSwitch now (nil: nothing to send)
+}
+
+/// A first look at the switch is not a command. A user's Automatic choice made while Home Assistant could not be
+/// reached stays in force when it comes back with its older value: Daylit sends its own value instead, and only a
+/// change in Home Assistant after Daylit's value arrived (the switch shows something else although the call
+/// went through) counts as a new choice there. A failed call is retried by the next tick (`push`).
+///
+/// A read that started before the choice, or before Home Assistant accepted it (`readStarted` < `changedAt`), may
+/// show the value from before: it never confirms or overrides the choice.
+public func autoVerdict(fromHA: Bool?, pending: AutoPending?, readStarted: Double = .infinity) -> AutoVerdict {
+    guard let p = pending else { return AutoVerdict(auto: fromHA, pending: nil, push: nil) }
+    if readStarted < p.changedAt { return AutoVerdict(auto: p.value, pending: p, push: p.delivered ? nil : p.value) }
+    guard let h = fromHA else { return AutoVerdict(auto: p.value, pending: p, push: nil) }   // no value to compare with
+    if h == p.value { return AutoVerdict(auto: h, pending: nil, push: nil) }                  // confirmed
+    if p.delivered { return AutoVerdict(auto: h, pending: nil, push: nil) }                   // changed there after ours arrived
+    return AutoVerdict(auto: p.value, pending: p, push: p.value)
 }
 
 /// Automatic mode on a tick Home Assistant answered. Its switch decides when it gave a value; a switch it did not
@@ -124,9 +158,17 @@ extension HoldState {
     /// write applied nothing, so forget it: otherwise the next tick reads the old level, takes the gap
     /// for a hand-set change and stops retrying. A Home Assistant "set" it carried stays pending, so
     /// the next tick applies it again too.
-    public func afterWrite(ok: Bool, before: HoldState) -> HoldState {
+    /// `fromRemote`: the write carried a "set" value. A "set" that did not reach the monitor changed nothing
+    /// saved either, so the hold goes back to what it was before the tick, offset included.
+    public func afterWrite(ok: Bool, before: HoldState, fromRemote: Bool = false) -> HoldState {
         var s = self
-        if !ok { s.lastSet = nil; s.remoteSeen = before.remoteSeen; s.remoteValue = before.remoteValue }
+        if !ok {
+            s.lastSet = nil; s.remoteSeen = before.remoteSeen; s.remoteValue = before.remoteValue
+            if fromRemote {   // the level before it is still the good one: keep it, with its offset
+                s.lastSet = before.lastSet; s.lastTarget = before.lastTarget
+                s.offset = before.offset; s.offsetSun = before.offsetSun; s.offsetAt = before.offsetAt
+            }
+        }
         return s
     }
 }
@@ -322,18 +364,23 @@ public func levelAfterWrite(new: Int?, ok: Bool, atStart: Int?, now: Int?, held:
 public struct WriteCommit: Equatable {
     public var state: HoldState
     public var level: Int?
+    /// False when the monitor now has another "set" helper than the one the write came from: its remote
+    /// markers stay the new monitor's own, and a "set" of the old helper leaves no offset behind.
+    public var carryRemote = true
 }
 
 /// The result of one write, for the monitor as it is now. Used when the monitor list was rebuilt under
 /// the write: the new list's monitor takes the written state, or the next tick reads the new level
 /// against the old lastSet and invents an offset. nil when the monitor's control changed in that
 /// rebuild (the old level is on another scale). `clearedMeanwhile`: Apply cleared its offset meanwhile.
+/// `sameHelper`: the rebuilt monitor still has the "set" helper (same address and entity) the write came from.
 public func writeCommit(step: Step, before: HoldState, ok: Bool, clearedMeanwhile: Bool, controlChanged: Bool,
-                        levelAtStart: Int?, levelNow: Int?, held: Bool) -> WriteCommit? {
+                        levelAtStart: Int?, levelNow: Int?, held: Bool, sameHelper: Bool = true) -> WriteCommit? {
     guard !controlChanged else { return nil }
-    var st = step.state.afterWrite(ok: ok, before: before)
+    var st = step.state.afterWrite(ok: ok, before: before, fromRemote: step.remote != nil)
+    if !sameHelper && step.remote != nil { st.offset = before.offset; st.offsetSun = before.offsetSun; st.offsetAt = before.offsetAt }
     if clearedMeanwhile { st = Suggest.afterApply(st) }
-    return WriteCommit(state: st, level: levelAfterWrite(new: step.level, ok: ok, atStart: levelAtStart, now: levelNow, held: held))
+    return WriteCommit(state: st, level: levelAfterWrite(new: step.level, ok: ok, atStart: levelAtStart, now: levelNow, held: held), carryRemote: sameHelper)
 }
 
 /// Light mode when daylight comes in (sun up, blind open) or the room lights are bright and white;
