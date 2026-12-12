@@ -59,7 +59,7 @@ sealed class Flyout : Window {
     readonly List<Border> cards = new();
     readonly List<(Mon m, Slider s, TextBlock pct, TextBlock note, Border card, Button member, Slider? vol, TextBlock? volPct)> rowViews = new();
     Button? link;
-    readonly ScrollViewer scroller;
+    readonly ScrollViewer scroller, extrasScroller;
     readonly Grid outer;
     readonly Dictionary<TextBlock, Button> resumes = new();   // per monitor: the "manual ✕" button that stands in for its note
     IntPtr hwnd;
@@ -81,6 +81,7 @@ sealed class Flyout : Window {
         outer = new Grid { Margin = new Thickness(16, 14, 16, 16) };
         outer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         outer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        outer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         outer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         var header = new Grid { Margin = new Thickness(0, 0, 0, 12) };
@@ -108,6 +109,13 @@ sealed class Flyout : Window {
         var footer = new StackPanel();
         Grid.SetRow(footer, 2);
         outer.Children.Add(footer);
+        // Suggestion, update notes and errors can be long: they scroll in a share of the height (SetCap), so the monitor
+        // list always keeps the rest. Automatic stays in the fixed footer above them.
+        var extras = new StackPanel();
+        extrasScroller = new ScrollViewer { Content = extras, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                                            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
+        Grid.SetRow(extrasScroller, 3);
+        outer.Children.Add(extrasScroller);
 
         offHint = Small("Set a location or Home Assistant in the config file (gear menu) for automatic brightness.");
         offHint.Margin = new Thickness(2, 4, 2, 0);
@@ -140,7 +148,7 @@ sealed class Flyout : Window {
         suggestCard = Card(new StackPanel { Children = { suggestText, new StackPanel { Orientation = Orientation.Horizontal, Children = { apply, notNow } } } });
         suggestCard.Margin = new Thickness(0, 12, 0, 0);
         suggestCard.Visibility = Visibility.Collapsed;
-        footer.Children.Add(suggestCard);
+        extras.Children.Add(suggestCard);
 
         // A newer Daylit: one line, Download (the release page), What's new and Not now. Release notes are plain text.
         updateText = new TextBlock { FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
@@ -155,12 +163,12 @@ sealed class Flyout : Window {
             updateText,
             new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0), Children = { download, whatsNew, later } },
             updateNotes } };
-        footer.Children.Add(updateBox);
+        extras.Children.Add(updateBox);
         updateNote = Small(""); updateNote.Margin = new Thickness(2, 10, 2, 0); updateNote.Visibility = Visibility.Collapsed;
-        footer.Children.Add(updateNote);
+        extras.Children.Add(updateNote);
 
         error = Small(""); error.Margin = new Thickness(2, 10, 2, 0);
-        footer.Children.Add(error);
+        extras.Children.Add(error);
 
         Content = outer;
         SourceInitialized += (_, _) => { hwnd = new WindowInteropHelper(this).Handle; ApplyTheme(); };
@@ -331,8 +339,8 @@ sealed class Flyout : Window {
                                       Padding = new Thickness(4, 2, 4, 2), Margin = new Thickness(4, 0, 4, 0), Background = Brushes.Transparent,
                                       BorderThickness = new Thickness(0), VerticalAlignment = VerticalAlignment.Center, Cursor = WI.Cursors.Hand,
                                       Visibility = Visibility.Collapsed,
-                                      ToolTip = "Set by hand: follows the automatic level this far from it until the sun sets. Click to go back to automatic." };
-            System.Windows.Automation.AutomationProperties.SetName(resume, $"{m.Label}: set by hand, back to automatic");
+                                      ToolTip = "Set by hand: follows the automatic level this far from it until the sun sets. Click to clear it." };
+            System.Windows.Automation.AutomationProperties.SetName(resume, $"{m.Label}: clear the hand-set level");
             resume.Click += (_, _) => { if (m.Manual) app.Resume(m); };
             resumes[note] = resume;
             var pct = new TextBlock { Text = "–", VerticalAlignment = VerticalAlignment.Center, MinWidth = 40, TextAlignment = TextAlignment.Right };
@@ -504,17 +512,29 @@ sealed class Flyout : Window {
         if (hwnd == IntPtr.Zero) return;
         var scr = WF.Screen.FromPoint(WF.Cursor.Position);
         var wa = scr.WorkingArea; var b = scr.Bounds;   // physical pixels (per-monitor DPI aware process)
-        // Never taller than the work area of this screen: the monitor list scrolls inside (a Grid's MaxHeight is what
-        // the star row shares out; the margin and the gaps to the screen edge are outside it).
-        double scale = VisualTreeHelper.GetDpi(this).DpiScaleY;
-        double cap = Math.Max(240, wa.Height / scale - 2 * 12 - outer.Margin.Top - outer.Margin.Bottom);
-        if (Math.Abs(outer.MaxHeight - cap) > 0.5) outer.MaxHeight = cap;
+        SetCap(wa);
         Win.Place(hwnd, (w, h) => {
             int gap = (int)Math.Round(12 * VisualTreeHelper.GetDpi(this).DpiScaleX);
             int x = wa.Left > b.Left ? wa.Left + gap : wa.Right - w - gap;
             int y = wa.Top > b.Top ? wa.Top + gap : wa.Bottom - h - gap;
             return (x, y);
         });
+        SetCap(wa);   // the move can change the window's DPI: size the cap with the scale it has now
+    }
+
+    /// The panel is never taller than the work area (`wa`, physical pixels) of the screen it is on: the monitor list scrolls
+    /// inside, and the notes below Automatic get at most 40% of it. A Grid's MaxHeight is what the star row shares out; the
+    /// margin and the gap to the screen edge are outside it.
+    void SetCap(System.Drawing.Rectangle wa) {
+        double scale = VisualTreeHelper.GetDpi(this).DpiScaleY;
+        double cap = Math.Max(240, wa.Height / scale - 2 * 12 - outer.Margin.Top - outer.Margin.Bottom);
+        if (Math.Abs(outer.MaxHeight - cap) > 0.5) outer.MaxHeight = cap;
+        extrasScroller.MaxHeight = cap * 0.4;
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi) {
+        base.OnDpiChanged(oldDpi, newDpi);
+        if (IsVisible) PlaceAtTray();
     }
 }
 
