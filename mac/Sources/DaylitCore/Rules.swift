@@ -1053,6 +1053,46 @@ public struct DeviceWake {
     public mutating func added(_ id: String) -> Bool { enabled && sleeping && armed.remove(id) != nil }
 }
 
+/// What the on-screen indicator says when a hardware action from the menu or a shortcut does not work (the same words on
+/// both apps: tests/parity/action-feedback.json). One short plain sentence, then the next step. "DDC/CI" is the name monitors
+/// give this switch in their own menu.
+public enum ActionFeedback {
+    /// The monitor did not take an input switch. `input` is the name the menu showed.
+    public static func inputFailed(monitor: String, input: String) -> String {
+        "\(monitor) didn't switch to \(input). Check that DDC/CI is on in the monitor's menu."
+    }
+
+    /// The monitor did not take a volume change.
+    public static func volumeFailed(monitor: String) -> String {
+        "\(monitor) didn't change its volume. Check that DDC/CI is on in the monitor's menu."
+    }
+
+    /// Turning a screen off (or back on) failed. `reason` is the specific sentence the check gave, when there is one: it wins.
+    public static func pictureFailed(turningOn: Bool, monitor: String, reason: String?) -> String {
+        if let r = reason?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty { return r }
+        return turningOn ? "\(monitor) didn't turn back on. Try again, or unplug and replug its cable."
+                         : "\(monitor) didn't turn off. Try again in a moment."
+    }
+
+    /// Windows only in practice (macOS has no Duplicate mode that hides the monitor): two displays share one screen, so the
+    /// monitor cannot be told apart and Daylit sends it nothing. DDC/CI is not the cause, so it is not named.
+    public static func duplicateScreen(monitor: String) -> String {
+        "\(monitor) is in Duplicate mode, so Daylit can't control it. Switch to Extend mode and try again."
+    }
+
+    /// The shortcut cannot tell which screen to turn off (the active window's screen is a mirrored pair, or unknown).
+    public static let screenUnclear = "Daylit can't tell which screen to turn off. Click a window on a single screen and try again."
+
+    /// A failure message may show again once the last one had time to be read: `secondsSinceLast` nil is never shown.
+    public static func canTellAgain(secondsSinceLast: Double?, text: String) -> Bool {
+        guard let s = secondsSinceLast else { return true }
+        return s >= holdSeconds(text)
+    }
+
+    /// How long the message stays: time to read it, 3 to 8 seconds.
+    public static func holdSeconds(_ text: String) -> Double { min(8, max(3, Double(text.count) * 0.06)) }
+}
+
 /// Warmer colours in the evening (config `warmth` 0–100 and `warmthNightOnly`, per monitor, default off). The colour
 /// tables are multiplied per channel, so the picture loses blue first, then a little green, and red stays.
 /// It follows the sun only (not the blind or the room lights): the amount is 0 in daylight, rises through dusk to the

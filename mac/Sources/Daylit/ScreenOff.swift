@@ -199,13 +199,11 @@ enum DisplaySleep {
 
     // MARK: turning off and on
 
-    /// A menu click has no other place to say why nothing happened.
-    static func report(_ problem: String?) {
+    /// A menu click has no other place to say why nothing happened: the on-screen indicator says it (no dialog to dismiss).
+    /// `problem` is already a plain sentence with its next step; a blank one gets the generic words of ActionFeedback.
+    static func report(_ problem: String?, turningOn: Bool = false, monitor: String = "That screen") {
         guard let problem else { return }
-        let a = NSAlert()
-        a.messageText = "Daylit could not do that"
-        a.informativeText = problem
-        a.runModal()
+        HUD.message(ActionFeedback.pictureFailed(turningOn: turningOn, monitor: monitor, reason: problem))
     }
 
     /// Turns the picture of the screen off. Nil when done, else the reason it was not (also logged). The order of the steps
@@ -347,11 +345,12 @@ enum DisplaySleep {
         let focused = Focus.screenID().flatMap { f in seen().first { $0.id == f } }
         // Behind a closed lid the focus may not be readable: when exactly one screen shows a picture, that is the one.
         let shown = seen().filter(\.shows)
-        guard let t = focused ?? (shown.count == 1 ? shown[0] : nil), turnOffOrSleep(t.uuid).error == nil else { NSSound.beep(); return }
+        guard let t = focused ?? (shown.count == 1 ? shown[0] : nil) else { HUD.message(ActionFeedback.screenUnclear); return }
+        if let why = turnOffOrSleep(t.uuid).error { Self.report(why) }
     }
 
     /// The sleep hotkey: every display goes to sleep.
-    func sleepHotkey() { if SleepScreens.shared.request().error != nil { NSSound.beep() } }
+    func sleepHotkey() { Self.report(SleepScreens.shared.request().error) }
 
     /// Everything Daylit turned off comes back. At quit and when no screen is left. A screen that will not come back stays
     /// in the file for the next launch.
@@ -359,8 +358,10 @@ enum DisplaySleep {
         guard !list.isEmpty, !restoring else { return }
         restoring = true; defer { restoring = false }
         Log.write("display off: bringing \(list.entries.count) screen(s) back (\(why))")
-        for e in list.entries.reversed() { _ = turnOn(e.key, byUser: byUser) }   // last off, first on: a main screen handed on twice unwinds in turn
+        var refused: String?   // the first reason a screen would not come back
+        for e in list.entries.reversed() { if let why = turnOn(e.key, byUser: byUser), refused == nil { refused = why } }   // last off, first on: a main screen handed on twice unwinds in turn
         guard !list.isEmpty else { return }
+        if !ScreenOff.restoringAtQuit { Self.report(refused ?? "", turningOn: true, monitor: "A screen") }   // a blank reason gets the generic words
         // Quitting while every display sleeps: macOS refused the restore. The screens held off on purpose (not the ones still
         // awaiting recovery from a crash) are named in the file, and the next launch keeps them held off (DisplayOff.launchPlan).
         let held = list.keys.filter { !awaitingRecovery.contains($0) && !userTurnedOn.contains($0) }

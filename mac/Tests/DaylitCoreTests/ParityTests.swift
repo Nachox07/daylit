@@ -13,6 +13,7 @@ final class ParityTests: XCTestCase {
         "config-load.json": config, "config-edit.json": configEdit, "suggest.json": suggest, "ha-cache.json": haCache, "read-state.json": readState,
         "write-commit.json": writeCommitCase, "inputs.json": inputs, "volume.json": volume, "display-off.json": displayOff, "color.json": color, "dim-below.json": dimBelow, "soft-dim.json": softDim, "warmth.json": warmth,
         "motion.json": motion, "push-status.json": pushStatus, "shortcuts.json": shortcuts, "sleep-screens.json": sleepScreens,
+        "action-feedback.json": actionFeedback,
     ]
 
     /// Catch fixtures that are missing or have no runner.
@@ -163,6 +164,19 @@ final class ParityTests: XCTestCase {
         case "noHardware":
             return SoftDim.noHardware(failedReads: int(i["failedReads"]), readable: bool(i["readable"]), writeOnly: bool(i["writeOnly"]), writeFailing: bool(i["writeFailing"]), latched: bool(i["latched"]))
         case "startLevel": return SoftDim.startLevel(lastSet: optInt(i["lastSet"])).map { $0 as Any } ?? NSNull()
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
+
+    static func actionFeedback(_ fn: String, _ i: [String: Any]) throws -> Any {
+        switch fn {
+        case "inputFailed": return ActionFeedback.inputFailed(monitor: str(i["monitor"]), input: str(i["input"]))
+        case "volumeFailed": return ActionFeedback.volumeFailed(monitor: str(i["monitor"]))
+        case "pictureFailed": return ActionFeedback.pictureFailed(turningOn: bool(i["turningOn"]), monitor: str(i["monitor"]), reason: optStr(i["reason"]))
+        case "duplicateScreen": return ActionFeedback.duplicateScreen(monitor: str(i["monitor"]))
+        case "screenUnclear": return ActionFeedback.screenUnclear
+        case "canTellAgain": return ActionFeedback.canTellAgain(secondsSinceLast: (i["secondsSinceLast"] as? NSNumber)?.doubleValue, text: String(repeating: "x", count: int(i["length"])))
+        case "holdSeconds": return ActionFeedback.holdSeconds(String(repeating: "x", count: int(i["length"])))
         default: throw UnknownFunction(fn: fn)
         }
     }

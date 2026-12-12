@@ -1082,6 +1082,41 @@ sealed class DeviceWake {
     public bool Added(string id) => Enabled && Sleeping && armed.Remove(id);
 }
 
+/// What the on-screen indicator says when a hardware action from the menu or a shortcut does not work (the same words on
+/// both apps: tests/parity/action-feedback.json). One short plain sentence, then the next step. "DDC/CI" is the name monitors
+/// give this switch in their own menu.
+static class ActionFeedback {
+    /// The monitor did not take an input switch. `input` is the name the menu showed.
+    public static string InputFailed(string monitor, string input) =>
+        $"{monitor} didn't switch to {input}. Check that DDC/CI is on in the monitor's menu.";
+
+    /// The monitor did not take a volume change.
+    public static string VolumeFailed(string monitor) =>
+        $"{monitor} didn't change its volume. Check that DDC/CI is on in the monitor's menu.";
+
+    /// Turning a screen off (or back on) failed. `reason` is the specific sentence the check gave, when there is one: it wins.
+    public static string PictureFailed(bool turningOn, string monitor, string? reason) {
+        if (reason?.Trim() is { Length: > 0 } r) return r;
+        return turningOn ? $"{monitor} didn't turn back on. Try again, or unplug and replug its cable."
+                         : $"{monitor} didn't turn off. Try again in a moment.";
+    }
+
+    /// Windows only in practice (macOS has no Duplicate mode that hides the monitor): two displays share one screen, so the
+    /// monitor cannot be told apart and Daylit sends it nothing. DDC/CI is not the cause, so it is not named.
+    public static string DuplicateScreen(string monitor) =>
+        $"{monitor} is in Duplicate mode, so Daylit can't control it. Switch to Extend mode and try again.";
+
+    /// The shortcut cannot tell which screen to turn off (the active window's screen is a mirrored pair, or unknown).
+    public const string ScreenUnclear = "Daylit can't tell which screen to turn off. Click a window on a single screen and try again.";
+
+    /// A failure message may show again once the last one had time to be read: `secondsSinceLast` null is never shown.
+    public static bool CanTellAgain(double? secondsSinceLast, string text) =>
+        secondsSinceLast is not double s || s >= HoldSeconds(text);
+
+    /// How long the message stays: time to read it, 3 to 8 seconds.
+    public static double HoldSeconds(string text) => Math.Min(8, Math.Max(3, text.Length * 0.06));
+}
+
 /// Warmer colours in the evening (config `warmth` 0–100 and `warmthNightOnly`, per monitor, default off). The colour
 /// tables are multiplied per channel, so the picture loses blue first, then a little green, and red stays.
 /// It follows the sun only (not the blind or the room lights): the amount is 0 in daylight, rises through dusk to the

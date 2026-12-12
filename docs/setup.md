@@ -444,6 +444,8 @@ offered for a monitor that does not report it.
 - The monitor's card in the panel gets a speaker slider under the brightness slider. `⌃⌥⌘→` / `⌃⌥⌘←` (Windows
   `Ctrl+Alt+Right/Left`) change the volume by 5 on the monitor holding the focused window, else the first with a volume;
   macOS shows the same indicator as for brightness. The keys are registered only while some monitor has a volume.
+  When the monitor refuses a volume change, the indicator says so once ("... didn't change its volume. Check that DDC/CI is on in
+  the monitor's menu."); the same goes for a refused input switch and a screen that does not turn off or on.
 - **Offered only when a read works.** macOS asks `m1ddc get volume` after a monitor is detected (up to three tries per
   launch; a display change or wake tries again, so a monitor without speakers is not asked over and over). Windows needs
   the monitor to list `0x62` in its capabilities string (the same read as for [input switching](#switching-the-monitors-input),

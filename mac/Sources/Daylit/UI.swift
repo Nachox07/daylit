@@ -365,6 +365,8 @@ struct GlideSlider: View {
     static var hide: DispatchWorkItem?
     static let state = HUDState()
     static var shownOn: CGDirectDisplayID?
+    static var messagePanel: NSPanel?
+    static var messageHide: DispatchWorkItem?
     static func show(_ label: String, _ v: Double, on id: CGDirectDisplayID) {
         guard let screen = NSScreen.screens.first(where: {
             ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID) == id
@@ -395,6 +397,49 @@ struct GlideSlider: View {
         hide?.cancel()
         let w = DispatchWorkItem { NSAnimationContext.runAnimationGroup { $0.duration = Motion.fadeOutSeconds; $0.timingFunction = Glide.timing; p.animator().alphaValue = 0 } }
         hide = w; DispatchQueue.main.asyncAfter(deadline: .now() + Motion.holdSeconds, execute: w)
+    }
+}
+
+extension HUD {
+    /// A sentence where the level bar would be (a hardware action that did not work), on the screen with the pointer, for
+    /// as long as it takes to read (ActionFeedback.holdSeconds). Its own panel, so the level indicator keeps its fixed size.
+    static func message(_ text: String) {
+        let mouse = NSEvent.mouseLocation
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main else { return }
+        let lines = max(1, Int((Double(text.count) / 34).rounded(.up)))
+        let size = NSSize(width: 300, height: CGFloat(28 + lines * 18))
+        let p = messagePanel ?? {
+            let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            p.level = .statusBar; p.isOpaque = false; p.backgroundColor = .clear; p.ignoresMouseEvents = true; p.hasShadow = true
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            p.alphaValue = 0
+            messagePanel = p; return p
+        }()
+        p.contentView = NSHostingView(rootView: HUDMessageView(text: text).frame(width: size.width, height: size.height))
+        if let cv = p.contentView { roundCorners(cv, 18) }
+        let f = screen.frame
+        p.setFrame(NSRect(x: f.midX - size.width / 2, y: f.minY + f.height * 0.12 + 84, width: size.width, height: size.height), display: true)   // above the level indicator (70 high), which a held key shows at the same time
+        p.orderFrontRegardless()
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        NSAnimationContext.runAnimationGroup { $0.duration = reduce ? 0 : Motion.fadeInSeconds; $0.timingFunction = Glide.timing; p.animator().alphaValue = 1 }
+        DispatchQueue.main.async { p.invalidateShadow() }
+        messageHide?.cancel()
+        let w = DispatchWorkItem { NSAnimationContext.runAnimationGroup { $0.duration = Motion.fadeOutSeconds; $0.timingFunction = Glide.timing; p.animator().alphaValue = 0 } }
+        messageHide = w; DispatchQueue.main.asyncAfter(deadline: .now() + ActionFeedback.holdSeconds(text), execute: w)
+    }
+}
+
+/// The indicator's content for a message.
+struct HUDMessageView: View {
+    let text: String
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.circle").foregroundStyle(.secondary).accessibilityHidden(true)
+            Text(text).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 14)
+        .panelSurface(cornerRadius: 18)
     }
 }
 

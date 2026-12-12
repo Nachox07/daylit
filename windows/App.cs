@@ -531,10 +531,12 @@ sealed partial class Controller {
     /// to another monitor since the click, or one that is gone or shares its name, gets nothing.
     public void SwitchInput(Mon m, int value) {
         if (m.Inputs.FirstOrDefault(c => c.Value == value) is not { Name: { } name }) return;
-        var key = m.Key; var label = m.Label;
+        var key = m.Key; var label = m.Label; var gdi = m.D.Gdi;
+        var ui = SynchronizationContext.Current;
         _ = Task.Run(() => {
             bool ok; try { ok = Ddc.SetInput(key, value); } catch { ok = false; }
             Log.Write(ok ? $"input: {label} switched to {name} ({value})" : $"input: {label} did not take {name} ({value}), or it is not the same single monitor any more");
+            if (!ok) Tell(ui, () => SharesScreen(gdi) ? ActionFeedback.DuplicateScreen(label) : ActionFeedback.InputFailed(label, name));
         });
     }
 
@@ -560,7 +562,27 @@ sealed partial class Controller {
     /// (Mon.WriteVolumeSoon). A write the monitor refuses leaves the slider at the volume it last confirmed.
     public void UserVolume(Mon m, int v) {
         if (m.Volume == null) return;
-        m.WriteVolumeSoon(Math.Clamp(v, 0, 100), _ => { if (panel.IsVisible) panel.Sync(); });
+        m.WriteVolumeSoon(Math.Clamp(v, 0, 100), ok => {
+            if (panel.IsVisible) panel.Sync();
+            // Once per run of failures (a held key would repeat it); a write that works re-arms it.
+            if (ok) return;
+            var text = SharesScreen(m.D.Gdi) ? ActionFeedback.DuplicateScreen(m.Label) : ActionFeedback.VolumeFailed(m.Label);
+            // Not again on top of a message still being read (a held key fails on every press).
+            double? since = volumeToldAt.TryGetValue(m.Key, out var at) ? (DateTime.UtcNow - at).TotalSeconds : null;
+            if (!ActionFeedback.CanTellAgain(since, text)) return;
+            volumeToldAt[m.Key] = DateTime.UtcNow;
+            osd.Message(text, m.D.Gdi);
+        });
+    }
+
+    readonly Dictionary<string, DateTime> volumeToldAt = [];   // monitor -> when its volume failure was last shown
+
+    /// True when another display shares this screen (Duplicate mode): Daylit sends such a monitor nothing (Ddc.WithIdentity).
+    bool SharesScreen(string gdi) => lastFound.Count(x => x.Gdi == gdi) > 1;
+
+    /// Says what `text` returns on the indicator, on the UI thread (`ui`: its context, null when there is none).
+    void Tell(SynchronizationContext? ui, Func<string> text) {
+        if (ui != null) ui.Post(_ => osd.Message(text(), ""), null); else osd.Message(text(), "");
     }
 
     /// Ctrl+Alt+→ / ←: the volume of the monitor with the active window (else the first with a volume), one step.
@@ -619,12 +641,12 @@ sealed partial class Controller {
         var off = ScreenOff.Off;
         var t = TurnOffTargetNow(off);
         var act = ShortcutList.KeyActionFor(off.Count, t.Shown, t.Held);
-        if (act.Kind == ShortcutList.KeyKind.Restore) { var key = off[act.Index].Key; RunPicture("turn on", () => ScreenOff.TurnOn(key)); return; }
+        if (act.Kind == ShortcutList.KeyKind.Restore) { var key = off[act.Index].Key; RunPicture("turn on", off[act.Index].Name, true, () => ScreenOff.TurnOn(key) ? null : ""); return; }
         if (act.Kind == ShortcutList.KeyKind.TurnOff) { var m = Mons[act.Index]; TurnOffPicture(m.Key, m.Label); return; }
-        if (act.Kind == ShortcutList.KeyKind.RestoreAll) { RunPicture("turn on", () => ScreenOff.RestoreAll("shortcut")); return; }
+        if (act.Kind == ShortcutList.KeyKind.RestoreAll) { RunPicture("turn on", "The screen", true, () => ScreenOff.RestoreAll("shortcut") == 0 ? null : ""); return; }
         var gdi = Win.ForegroundScreen();
         var here = lastFound.Where(x => x.Gdi == gdi).ToList();
-        if (here.Count != 1) { Log.Write("display off: the active window's screen is not a single display; nothing turned off"); return; }
+        if (here.Count != 1) { Log.Write("display off: the active window's screen is not a single display; nothing turned off"); osd.Message(ActionFeedback.ScreenUnclear, ""); return; }
         var d = here[0];
         TurnOffPicture(d.Key, Mons.FirstOrDefault(x => x.Key == d.Key)?.Label ?? (d.Friendly != "" ? d.Friendly : d.Gdi));
     }
@@ -642,17 +664,21 @@ sealed partial class Controller {
             }
             return;
         }
-        RunPicture("turn off", () => ScreenOff.TurnOff(key, name));
+        RunPicture("turn off", name, false, () => ScreenOff.TurnOff(key, name));
     }
-    public void TurnOnPicture(string key) => RunPicture("turn on", () => ScreenOff.TurnOn(key));
+    public void TurnOnPicture(string key) =>
+        RunPicture("turn on", ScreenOff.Off.FirstOrDefault(e => e.Key == key)?.Name ?? "The screen", true, () => ScreenOff.TurnOn(key) ? null : "");
 
     /// One display change at a time, off the UI thread (it is slow and broadcasts to every window); then the monitor
     /// list is read again. A request while one runs is dropped, not queued: the keys must not stack up changes.
-    async void RunPicture(string what, Func<object?> op) {
+    /// `op` returns null when it worked, else why not (empty: no reason known); the user is told in a sentence.
+    async void RunPicture(string what, string name, bool turningOn, Func<string?> op) {
         if (pictureBusy) { Log.Write($"display off: a change is under way; {what} ignored"); return; }
         pictureBusy = true;
-        try { await Task.Run(op); } catch (Exception e) { Log.Write($"display off: {what}: {e.Message}"); }
+        string? failed = null; bool bad = false;
+        try { failed = await Task.Run(op); bad = failed != null; } catch (Exception e) { Log.Write($"display off: {what}: {e.Message}"); bad = true; }
         finally { pictureBusy = false; }
+        if (bad) osd.Message(ActionFeedback.PictureFailed(turningOn, name, failed), "");
         UpdateFixedKeys();
         WatchScreensOff(extend: true);
         _ = Tick("display off");

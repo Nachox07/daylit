@@ -706,6 +706,7 @@ import DaylitCore
         ddcQ.async {
             let ok = DDC.setInput(uuid, value)
             Log.write(ok ? "input: \(label) switched to \(name) (\(value))" : "input: \(label) did not take \(name) (\(value))")
+            if !ok { Task { @MainActor in HUD.message(ActionFeedback.inputFailed(monitor: label, input: name)) } }
         }
     }
 
