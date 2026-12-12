@@ -734,7 +734,7 @@ sealed partial class Controller {
                 // The choice is kept as pending until Home Assistant shows it (AutoVerdictFor): an outage, or a read before
                 // Home Assistant applied the call, must not bring back its older value. LastHaAuto is saved when Home
                 // Assistant's own answer confirms it, not before.
-                Settings.SetPendingAuto(new AutoPending(on, false), Cfg.HomeAssistant!.AutoSwitch);
+                Settings.SetPendingAuto(new AutoPending(on, false, Now), Cfg.HomeAssistant!.Url, Cfg.HomeAssistant.AutoSwitch);
                 await DeliverAuto();
             } else Settings.Auto = on;
             if (on) foreach (var m in Mons) { m.LastSet = null; m.Offset = null; m.OffsetSun = null; m.OffsetAt = null; recorder.Drop(m.Key); }
@@ -746,12 +746,14 @@ sealed partial class Controller {
     /// Sends the pending Automatic choice to Home Assistant's autoSwitch, one call at a time. A call it accepted marks
     /// the choice delivered; a failed one is tried again by the next tick.
     async Task DeliverAuto() {
-        var entity = Cfg.HomeAssistant?.AutoSwitch;
-        if (deliveringAuto || Settings.PendingAuto(entity) is not { } p) return;
+        var url = Cfg.HomeAssistant?.Url; var entity = Cfg.HomeAssistant?.AutoSwitch;
+        if (deliveringAuto || Settings.PendingAuto(url, entity) is not { } p) return;
         deliveringAuto = true;
         try {
-            if (await HAClient.SetSwitch(Cfg, p.Value) != null && Settings.PendingAuto(entity) == p) Settings.SetPendingAuto(p with { Delivered = true }, entity);
+            // Confirmed only if it is still the choice that was sent (same value and time), not a newer toggle.
+            if (await HAClient.SetSwitch(Cfg, p.Value) != null && Settings.PendingAuto(url, entity) == p) Settings.SetPendingAuto(p with { Delivered = true, ChangedAt = Now }, url, entity);
         } finally { deliveringAuto = false; }
+        if (Settings.PendingAuto(url, entity) is { Delivered: false } q && q != p) await DeliverAuto();   // chosen again during the call
     }
 
     public void SetPause(bool on) {
@@ -834,7 +836,7 @@ sealed partial class Controller {
         bool keep = Source == Source.HomeAssistant;   // a sun-only config uses its own levels
         return new Inputs(Sun.Elevation(DateTimeOffset.UtcNow, l.Latitude, l.Longitude), keep ? lastHaPos ?? 100 : 100, false, 0, 100,
                           mons.Select(m => Chart.EffectiveLevels(m.LocalLevels, keep ? m.HaLevels : null)).ToArray(),
-                          keep ? Rules.AutomaticFallback(!string.IsNullOrWhiteSpace(Cfg.HomeAssistant?.AutoSwitch), Settings.LastHaAuto(Cfg.HomeAssistant?.AutoSwitch), Settings.Auto, Settings.PendingAuto(Cfg.HomeAssistant?.AutoSwitch)?.Value) : null,   // an outage keeps the last Automatic state
+                          keep ? Rules.AutomaticFallback(!string.IsNullOrWhiteSpace(Cfg.HomeAssistant?.AutoSwitch), Settings.LastHaAuto(Cfg.HomeAssistant?.AutoSwitch), Settings.Auto, Settings.PendingAuto(Cfg.HomeAssistant?.Url, Cfg.HomeAssistant?.AutoSwitch)?.Value) : null,   // an outage keeps the last Automatic state
                           keep && lastHaPos != null);
     }
     double? lastHaPos;
@@ -1080,6 +1082,7 @@ sealed partial class Controller {
         if (Paused) { Subtitle = "Paused on battery"; recorder.DropAll(); foreach (var m in mons) m.Manual = false; ClearLive(); return; }
 
         Inputs? s; bool haDown = false;
+        double readStarted = Now;   // a toggle or delivery after this is newer than what this read shows
         if (Source == Source.HomeAssistant) {
             s = await HAClient.State(Cfg, mons);
             if (gen != generation) return;   // reloaded during the wait: this answer (or failure) belongs to the old config
@@ -1120,9 +1123,10 @@ sealed partial class Controller {
             lastHaLights = s.Lights;
             // A choice made here and not shown by Home Assistant yet stands (an outage, a stale "on"): send it again.
             var autoEntityNow = Cfg.HomeAssistant?.AutoSwitch;
-            var pendingNow = Settings.PendingAuto(autoEntityNow);
-            var verdict = Rules.AutoVerdictFor(s.Auto, pendingNow);
-            if (verdict.Pending != pendingNow) Settings.SetPendingAuto(verdict.Pending, autoEntityNow);
+            var autoUrlNow = Cfg.HomeAssistant?.Url;
+            var pendingNow = Settings.PendingAuto(autoUrlNow, autoEntityNow);
+            var verdict = Rules.AutoVerdictFor(s.Auto, pendingNow, readStarted);
+            if (verdict.Pending != pendingNow) Settings.SetPendingAuto(verdict.Pending, autoUrlNow, autoEntityNow);
             if (verdict.Push != null) await DeliverAuto();
             autoFromHa = verdict.Auto;
             if (verdict.Auto is bool seenAuto && Settings.LastHaAuto(autoEntityNow) != seenAuto) Settings.SetLastHaAuto(seenAuto, autoEntityNow);   // kept across restarts for the sun fallback

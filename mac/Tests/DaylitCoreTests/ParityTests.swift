@@ -93,8 +93,8 @@ final class ParityTests: XCTestCase {
             return automaticNow(hasSwitch: bool(i["hasSwitch"]), fromHA: optBool(i["fromHA"]), lastFromHA: optBool(i["lastFromHA"]), local: bool(i["local"]))
         case "automaticFallback": return automaticFallback(hasSwitch: bool(i["hasSwitch"]), lastFromHA: optBool(i["lastFromHA"]), local: bool(i["local"]), pending: optBool(i["pending"]))
         case "autoVerdict":
-            let p = (i["pending"] as? [String: Any]).map { AutoPending(value: bool($0["value"]), delivered: bool($0["delivered"])) }
-            let v = autoVerdict(fromHA: optBool(i["fromHA"]), pending: p)
+            let p = (i["pending"] as? [String: Any]).map { AutoPending(value: bool($0["value"]), delivered: bool($0["delivered"]), changedAt: optNum($0["changedAt"]) ?? 0) }
+            let v = autoVerdict(fromHA: optBool(i["fromHA"]), pending: p, readStarted: optNum(i["readStarted"]) ?? .infinity)
             return ["auto": nullable(v.auto), "pending": v.pending.map { ["value": $0.value, "delivered": $0.delivered] as [String: Any] } ?? NSNull(),
                     "push": nullable(v.push)] as [String: Any]
         case "storedAutomatic":
@@ -455,6 +455,7 @@ final class ParityTests: XCTestCase {
         switch fn {
         case "stale": return HACacheRule.stale(oldURL: optStr(i["oldURL"]), newURL: optStr(i["newURL"]),
                                                oldEntity: optStr(i["oldEntity"]), newEntity: optStr(i["newEntity"]))
+        case "pendingKey": return HACacheRule.pendingKey(url: optStr(i["url"]), entity: optStr(i["entity"])).map { $0 as Any } ?? NSNull()
         case "levelsKey": return HACacheRule.levelsKey(day: optStr(i["day"]), blindDown: optStr(i["blindDown"]), night: optStr(i["night"]),
                                                        nightLights: optStr(i["nightLights"])).map { $0 as Any } ?? NSNull()
         default: throw UnknownFunction(fn: fn)

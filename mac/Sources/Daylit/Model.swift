@@ -706,7 +706,7 @@ import DaylitCore
             // The choice is kept as pending until Home Assistant shows it (autoVerdict): an outage, or a read before
             // Home Assistant applied the call, must not bring back its older value. lastHAAuto is saved when
             // Home Assistant's own answer confirms it, not before.
-            pendingAuto = AutoPending(value: on, delivered: false)
+            pendingAuto = AutoPending(value: on, delivered: false, changedAt: Date().timeIntervalSince1970)
             deliverAuto(ha)
         } else {
             UserDefaults.standard.set(on, forKey: "auto")
@@ -726,7 +726,8 @@ import DaylitCore
             let r = await HAClient.call(ha, "/api/services/input_boolean/" + (p.value ? "turn_on" : "turn_off"), ["entity_id": sw])
             deliveringAuto = false
             guard gen == generation else { return }
-            if case .success = r, pendingAuto == p { pendingAuto = AutoPending(value: p.value, delivered: true); refresh() }
+            // Confirmed only if it is still the choice that was sent (same value and time), not a newer toggle.
+            if case .success = r, pendingAuto == p { pendingAuto = AutoPending(value: p.value, delivered: true, changedAt: Date().timeIntervalSince1970); refresh() }
             else if let q = pendingAuto, q != p, !q.delivered { deliverAuto(ha) }   // chosen again during the call
         }
     }
@@ -946,14 +947,15 @@ import DaylitCore
         get {
             let d = UserDefaults.standard
             guard let v = storedAutomatic(value: d.object(forKey: "pendingAuto") as? Bool, entity: d.string(forKey: "pendingAutoEntity"),
-                                          configured: config.homeAssistant?.autoSwitch) else { return nil }
-            return AutoPending(value: v, delivered: d.bool(forKey: "pendingAutoDelivered"))
+                                          configured: HACacheRule.pendingKey(url: config.homeAssistant?.url, entity: config.homeAssistant?.autoSwitch)) else { return nil }
+            return AutoPending(value: v, delivered: d.bool(forKey: "pendingAutoDelivered"), changedAt: d.double(forKey: "pendingAutoAt"))
         }
         set {
             let d = UserDefaults.standard
-            if let p = newValue, let e = config.homeAssistant?.autoSwitch, !e.isEmpty {
-                d.set(p.value, forKey: "pendingAuto"); d.set(p.delivered, forKey: "pendingAutoDelivered"); d.set(e, forKey: "pendingAutoEntity")
-            } else { for k in ["pendingAuto", "pendingAutoDelivered", "pendingAutoEntity"] { d.removeObject(forKey: k) } }
+            if let p = newValue, let key = HACacheRule.pendingKey(url: config.homeAssistant?.url, entity: config.homeAssistant?.autoSwitch) {
+                d.set(p.value, forKey: "pendingAuto"); d.set(p.delivered, forKey: "pendingAutoDelivered"); d.set(p.changedAt, forKey: "pendingAutoAt")
+                d.set(key, forKey: "pendingAutoEntity")
+            } else { for k in ["pendingAuto", "pendingAutoDelivered", "pendingAutoAt", "pendingAutoEntity"] { d.removeObject(forKey: k) } }
         }
     }
     var deliveringAuto = false
@@ -1301,6 +1303,7 @@ import DaylitCore
             // A config reload during a wait below makes this answer (or failure) belong to the old config: record
             // nothing from it (outage time, cached levels, errors). The tick drops it too; a new tick follows.
             let gen = generation
+            let readStarted = Date().timeIntervalSince1970   // a toggle or delivery after this is newer than what this read shows
             var result = await HAClient.state(ha, mons)
             guard gen == generation else { return nil }
             for delay in HAErrorRule.retryDelays {   // a first failure after launch, wake or docking is usually brief
@@ -1335,7 +1338,7 @@ import DaylitCore
                 lastHAPos = ha.cover != nil ? pos : nil
                 lastHALights = s.lights
                 // A choice made here and not shown by Home Assistant yet stands (an outage, a stale "on"): send it again.
-                let verdict = autoVerdict(fromHA: s.auto, pending: pendingAuto)
+                let verdict = autoVerdict(fromHA: s.auto, pending: pendingAuto, readStarted: readStarted)
                 if pendingAuto != verdict.pending { pendingAuto = verdict.pending }
                 if verdict.push != nil { deliverAuto(ha) }
                 if let a = verdict.auto, lastHAAuto != a { lastHAAuto = a }

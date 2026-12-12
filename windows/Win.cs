@@ -112,19 +112,22 @@ static class Settings {
         using var k = Registry.CurrentUser.CreateSubKey(Key); k.SetValue("LastHaAutoEntity", entity, RegistryValueKind.String);
     }
     /// The user's Automatic choice that Home Assistant has not shown yet, kept across restarts with the autoSwitch it was made for.
-    public static AutoPending? PendingAuto(string? entity) {
+    public static AutoPending? PendingAuto(string? url, string? entity) {
         using var k = Registry.CurrentUser.OpenSubKey(Key);
         bool? v = k?.GetValue("PendingAuto") is int i ? i == 1 : null;
-        return Rules.StoredAutomatic(v, k?.GetValue("PendingAutoEntity") as string, entity) is bool b
-            ? new AutoPending(b, k?.GetValue("PendingAutoDelivered") is int d && d == 1) : null;
+        double at = double.TryParse(k?.GetValue("PendingAutoAt") as string, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var t) ? t : 0;
+        return Rules.StoredAutomatic(v, k?.GetValue("PendingAutoEntity") as string, HaCacheRule.PendingKey(url, entity)) is bool b
+            ? new AutoPending(b, k?.GetValue("PendingAutoDelivered") is int d && d == 1, at) : null;
     }
-    public static void SetPendingAuto(AutoPending? p, string? entity) {
-        if (p is { } v && !string.IsNullOrEmpty(entity)) {
+    public static void SetPendingAuto(AutoPending? p, string? url, string? entity) {
+        if (p is { } v && HaCacheRule.PendingKey(url, entity) is { } key) {
             Set("PendingAuto", v.Value); Set("PendingAutoDelivered", v.Delivered);
-            using var k = Registry.CurrentUser.CreateSubKey(Key); k.SetValue("PendingAutoEntity", entity, RegistryValueKind.String);
+            using var k = Registry.CurrentUser.CreateSubKey(Key);
+            k.SetValue("PendingAutoAt", v.ChangedAt.ToString("R", System.Globalization.CultureInfo.InvariantCulture), RegistryValueKind.String);
+            k.SetValue("PendingAutoEntity", key, RegistryValueKind.String);
         } else {
             using var k = Registry.CurrentUser.CreateSubKey(Key);
-            foreach (var n in new[] { "PendingAuto", "PendingAutoDelivered", "PendingAutoEntity" }) k.DeleteValue(n, false);
+            foreach (var n in new[] { "PendingAuto", "PendingAutoDelivered", "PendingAutoAt", "PendingAutoEntity" }) k.DeleteValue(n, false);
         }
     }
     /// Light/dark mode from daylight and room lights.

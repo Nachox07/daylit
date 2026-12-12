@@ -101,7 +101,7 @@ public class ParityTests {
             case "automaticFallback": return Rules.AutomaticFallback(Bool(i["hasSwitch"]), OptBool(i["lastFromHA"]), Bool(i["local"]), OptBool(i["pending"]));
             case "autoVerdict": {
                 var pn = i["pending"] as JsonObject;
-                var v = Rules.AutoVerdictFor(OptBool(i["fromHA"]), pn == null ? null : new AutoPending(Bool(pn["value"]), Bool(pn["delivered"])));
+                var v = Rules.AutoVerdictFor(OptBool(i["fromHA"]), pn == null ? null : new AutoPending(Bool(pn["value"]), Bool(pn["delivered"]), OptNum(pn["changedAt"]) ?? 0), OptNum(i["readStarted"]) ?? double.PositiveInfinity);
                 return new JsonObject { ["auto"] = v.Auto, ["pending"] = v.Pending is { } vp ? new JsonObject { ["value"] = vp.Value, ["delivered"] = vp.Delivered } : null, ["push"] = v.Push };
             }
             case "storedAutomatic": return Rules.StoredAutomatic(OptBool(i["value"]), OptStr(i["entity"]), OptStr(i["configured"]));
@@ -423,6 +423,7 @@ public class ParityTests {
 
     static JsonNode? HaCache(string fn, JsonObject i) => fn switch {
         "stale" => HaCacheRule.Stale(OptStr(i["oldURL"]), OptStr(i["newURL"]), OptStr(i["oldEntity"]), OptStr(i["newEntity"])),
+        "pendingKey" => HaCacheRule.PendingKey(OptStr(i["url"]), OptStr(i["entity"])),
         "levelsKey" => HaCacheRule.LevelsKey(OptStr(i["day"]), OptStr(i["blindDown"]), OptStr(i["night"]), OptStr(i["nightLights"])),
         _ => throw new UnknownFunction(fn),
     };

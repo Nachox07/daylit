@@ -81,7 +81,8 @@ public func automaticFallback(hasSwitch: Bool, lastFromHA: Bool?, local: Bool, p
 public struct AutoPending: Equatable {
     public var value: Bool
     public var delivered: Bool
-    public init(value: Bool, delivered: Bool) { self.value = value; self.delivered = delivered }
+    public var changedAt: Double     // when the user chose it, or when Home Assistant accepted it (Unix seconds)
+    public init(value: Bool, delivered: Bool, changedAt: Double = 0) { self.value = value; self.delivered = delivered; self.changedAt = changedAt }
 }
 
 /// What a tick does with Home Assistant's autoSwitch while a choice of Daylit's is pending.
@@ -95,8 +96,12 @@ public struct AutoVerdict: Equatable {
 /// reached stays in force when it comes back with its older value: Daylit sends its own value instead, and only a
 /// change in Home Assistant after Daylit's value arrived (the switch shows something else although the call
 /// went through) counts as a new choice there. A failed call is retried by the next tick (`push`).
-public func autoVerdict(fromHA: Bool?, pending: AutoPending?) -> AutoVerdict {
+///
+/// A read that started before the choice, or before Home Assistant accepted it (`readStarted` < `changedAt`), may
+/// show the value from before: it never confirms or overrides the choice.
+public func autoVerdict(fromHA: Bool?, pending: AutoPending?, readStarted: Double = .infinity) -> AutoVerdict {
     guard let p = pending else { return AutoVerdict(auto: fromHA, pending: nil, push: nil) }
+    if readStarted < p.changedAt { return AutoVerdict(auto: p.value, pending: p, push: p.delivered ? nil : p.value) }
     guard let h = fromHA else { return AutoVerdict(auto: p.value, pending: p, push: nil) }   // no value to compare with
     if h == p.value { return AutoVerdict(auto: h, pending: nil, push: nil) }                  // confirmed
     if p.delivered { return AutoVerdict(auto: h, pending: nil, push: nil) }                   // changed there after ours arrived
@@ -159,7 +164,10 @@ extension HoldState {
         var s = self
         if !ok {
             s.lastSet = nil; s.remoteSeen = before.remoteSeen; s.remoteValue = before.remoteValue
-            if fromRemote { s.offset = before.offset; s.offsetSun = before.offsetSun; s.offsetAt = before.offsetAt }
+            if fromRemote {   // the level before it is still the good one: keep it, with its offset
+                s.lastSet = before.lastSet; s.lastTarget = before.lastTarget
+                s.offset = before.offset; s.offsetSun = before.offsetSun; s.offsetAt = before.offsetAt
+            }
         }
         return s
     }

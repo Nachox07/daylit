@@ -72,7 +72,8 @@ record struct WriteCommit(Hold State, int? Level, bool CarryRemote = true);
 
 /// A choice of Automatic made in Daylit while the autoSwitch is in Home Assistant, until Home Assistant shows it.
 /// Delivered: Home Assistant accepted the service call that carried it.
-record struct AutoPending(bool Value, bool Delivered);
+/// ChangedAt: when the user chose it, or when Home Assistant accepted it (Unix seconds).
+record struct AutoPending(bool Value, bool Delivered, double ChangedAt = 0);
 
 /// What a tick does with Home Assistant's autoSwitch while a choice of Daylit's is pending. Auto: Home Assistant's value
 /// or the pending choice (null: neither); Pending: what stays pending; Push: send this value to the switch now.
@@ -125,8 +126,11 @@ static class Rules {
     /// reached stays in force when it comes back with its older value: Daylit sends its own value instead, and only a
     /// change in Home Assistant after Daylit's value arrived (the switch shows something else although the call
     /// went through) counts as a new choice there. A failed call is retried by the next tick (`Push`).
-    public static AutoVerdict AutoVerdictFor(bool? fromHa, AutoPending? pending) {
+    /// A read that started before the choice, or before Home Assistant accepted it (`readStarted` < ChangedAt), may show
+    /// the value from before: it never confirms or overrides the choice.
+    public static AutoVerdict AutoVerdictFor(bool? fromHa, AutoPending? pending, double readStarted = double.PositiveInfinity) {
         if (pending is not { } p) return new AutoVerdict(fromHa, null, null);
+        if (readStarted < p.ChangedAt) return new AutoVerdict(p.Value, p, p.Delivered ? null : p.Value);
         if (fromHa is not bool h) return new AutoVerdict(p.Value, p, null);   // no value to compare with
         if (h == p.Value) return new AutoVerdict(h, null, null);               // confirmed
         if (p.Delivered) return new AutoVerdict(h, null, null);                // changed there after ours arrived
@@ -285,7 +289,8 @@ static class Rules {
     public static Hold AfterWrite(Hold s, bool ok, Hold before, bool fromRemote = false) {
         if (ok) return s;
         s = s with { LastSet = null, RemoteSeen = before.RemoteSeen, RemoteValue = before.RemoteValue };
-        return fromRemote ? s with { Offset = before.Offset, OffsetSun = before.OffsetSun, OffsetAt = before.OffsetAt } : s;
+        // The level before a refused "set" is still the good one: keep it, with its offset.
+        return fromRemote ? s with { LastSet = before.LastSet, LastTarget = before.LastTarget, Offset = before.Offset, OffsetSun = before.OffsetSun, OffsetAt = before.OffsetAt } : s;
     }
 
     /// The result of one write for the monitor: the tick's state after the write (AfterWrite), with Apply's clear
@@ -933,6 +938,10 @@ static class HaCacheRule {
     /// Whether a value cached for `oldEntity` at `oldUrl` must go now that the config says `newEntity` at `newUrl`.
     public static bool Stale(string? oldUrl, string? newUrl, string? oldEntity, string? newEntity) =>
         Address(oldUrl) != Address(newUrl) || Entity(oldEntity) != Entity(newEntity);
+
+    /// The server and entity an Automatic choice was made for, as one key; null without an entity. A choice made for
+    /// one Home Assistant is never sent to another, even with the same entity id.
+    public static string? PendingKey(string? url, string? entity) => Entity(entity) is { } e ? (Address(url) ?? "") + "|" + e : null;
 
     /// A monitor's level helpers as one key for Stale: [day, blindDown, night, nightLights]; null when it has none.
     public static string? LevelsKey(string? day, string? blindDown, string? night, string? nightLights) {
