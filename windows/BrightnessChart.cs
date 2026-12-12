@@ -6,7 +6,9 @@
 // each as a slider. Both go through the same clamping and save as a drag (Chart.KeepClear, `set`).
 using System.Globalization;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
@@ -57,8 +59,15 @@ sealed class BrightnessChart : StackPanel {
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
             foreach (var m in monitors) {
                 var b = new ToggleButton { Content = m.Label, Padding = new Thickness(12, 4, 12, 4), Margin = new Thickness(0, 0, 4, 0) };
-                b.Click += (_, _) => { this.pick = m.Id; this.picked?.Invoke(m.Id); Update(); };
-                System.Windows.Automation.AutomationProperties.SetName(b, m.Label);
+                b.Checked += (_, _) => {
+                    if (m.Id == Mon?.Id) return;
+                    this.pick = m.Id;
+                    this.picked?.Invoke(m.Id);
+                    Update();
+                };
+                // One monitor always stays selected, including when Narrator toggles it.
+                b.Unchecked += (_, _) => { if (m.Id == Mon?.Id) b.IsChecked = true; };
+                AutomationProperties.SetName(b, m.Label);
                 segments.Add((b, m.Id));
                 row.Children.Add(b);
             }
@@ -75,8 +84,10 @@ sealed class BrightnessChart : StackPanel {
 
     /// Redraws from the current tuning, levels and live state.
     public void Update() {
-        foreach (var (b, id) in segments) b.IsChecked = id == Mon?.Id;
+        var selected = Mon?.Id;
+        foreach (var (b, id) in segments) b.IsChecked = id == selected;
         plot.InvalidateVisual();
+        (UIElementAutomationPeer.FromElement(plot) as PlotPeer)?.Refresh();
         Decides();
     }
 
@@ -184,7 +195,7 @@ sealed class BrightnessChart : StackPanel {
             Cursor = Cursors.Arrow;
             Focusable = true;
             FocusVisualStyle = null;   // the active handle gets its own ring in OnRender
-            System.Windows.Automation.AutomationProperties.SetName(this, "Brightness through today");
+            AutomationProperties.SetName(this, "Brightness through today");
             // Arriving by keyboard starts on the first handle (Tab) or the last (Shift+Tab); a click picks its own.
             GotKeyboardFocus += (_, e) => {
                 if (e.OldFocus != null && Mouse.LeftButton != MouseButtonState.Pressed)
@@ -201,7 +212,20 @@ sealed class BrightnessChart : StackPanel {
         string ActiveId => ActiveDay ? SunDayId : SunNightId;
         internal string ActiveName => ActiveDay ? "Full brightness" : "Night level";
         internal double ActiveValue => ActiveDay ? c.tuning().SunDay : c.tuning().SunNight;
-        internal double ActiveMaximum => Chart.Highest(ActiveDay);
+        internal (double Minimum, double Maximum, bool CanEdit) ActiveRange {
+            get {
+                var t = c.tuning();
+                double current = ActiveDay ? t.SunDay : t.SunNight;
+                double other = ActiveDay ? t.SunNight : t.SunDay;
+                double low = Chart.Lowest, high = Chart.Highest(ActiveDay);
+                double min = Chart.KeepClear(low, ActiveDay, other), max = Chart.KeepClear(high, ActiveDay, other);
+                if (min > high || max < low) return (current, current, false);
+                // Use reachable half-degree bounds, but include a current value typed in Exact values.
+                min = Math.Ceiling(min / Chart.SmallStep) * Chart.SmallStep;
+                max = Math.Floor(max / Chart.SmallStep) * Chart.SmallStep;
+                return (Math.Min(min, current), Math.Max(max, current), true);
+            }
+        }
         /// Its sun height and what it means today: "12 degrees, Full brightness today 06:52 – 21:14".
         internal string ActiveStatus {
             get {
@@ -213,10 +237,8 @@ sealed class BrightnessChart : StackPanel {
         /// Saves a sun height for the active handle the way a drag does: Chart.KeepClear, then `set` and a redraw.
         internal void SetActive(double value) {
             var t = c.tuning();
-            double before = ActiveValue;
             c.set(ActiveId, Chart.KeepClear(value, ActiveDay, ActiveDay ? t.SunNight : t.SunDay));
             c.Update();
-            (UIElementAutomationPeer.FromElement(this) as PlotPeer)?.ValueChanged(before, ActiveValue);
         }
 
         void Move(double step) {
@@ -225,12 +247,9 @@ sealed class BrightnessChart : StackPanel {
         }
 
         void Select(int index) {
-            string before = ActiveName;
-            double beforeValue = ActiveValue, beforeMax = ActiveMaximum;
             active = Math.Clamp(index, 0, Handles - 1);
             if (IsKeyboardFocused) c.keyed = ActiveId;
             c.Update();
-            (UIElementAutomationPeer.FromElement(this) as PlotPeer)?.SelectionChanged(before, beforeValue, beforeMax);
         }
 
         // Tab walks the handles first, then leaves the chart.
@@ -417,9 +436,13 @@ sealed class BrightnessChart : StackPanel {
     }
 
     /// Narrator reads the chart as a slider on the active handle: its name, its sun height in degrees and today's times.
-    sealed class PlotPeer : FrameworkElementAutomationPeer, System.Windows.Automation.Provider.IRangeValueProvider {
+    sealed class PlotPeer : FrameworkElementAutomationPeer, IRangeValueProvider {
         readonly Plot plot;
-        public PlotPeer(Plot plot) : base(plot) { this.plot = plot; }
+        (string Name, double Value, double Minimum, double Maximum, bool ReadOnly) previous;
+        public PlotPeer(Plot plot) : base(plot) {
+            this.plot = plot;
+            previous = ReadState();
+        }
 
         protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Slider;
         protected override string GetClassNameCore() => "BrightnessChart";
@@ -429,24 +452,37 @@ sealed class BrightnessChart : StackPanel {
             pattern == PatternInterface.RangeValue ? this : base.GetPattern(pattern);
 
         public double Value => plot.ActiveValue;
-        public bool IsReadOnly => false;
-        public double Maximum => plot.ActiveMaximum;
-        public double Minimum => Chart.Lowest;
+        public bool IsReadOnly => !plot.ActiveRange.CanEdit;
+        public double Maximum => plot.ActiveRange.Maximum;
+        public double Minimum => plot.ActiveRange.Minimum;
         public double LargeChange => Chart.LargeStep;
         public double SmallChange => Chart.SmallStep;
         public void SetValue(double value) {
-            if (double.IsNaN(value) || value < Minimum || value > Maximum) throw new ArgumentOutOfRangeException(nameof(value));
+            if (!IsEnabled()) throw new ElementNotEnabledException();
+            var range = plot.ActiveRange;
+            if (!range.CanEdit) throw new InvalidOperationException("The other threshold leaves no room for this handle.");
+            if (!double.IsFinite(value) || value < range.Minimum || value > range.Maximum) throw new ArgumentOutOfRangeException(nameof(value));
+            if (value == plot.ActiveValue) return;   // Keep the precision of a value typed in Exact values.
             plot.SetActive(value);
         }
 
-        internal void ValueChanged(double before, double after) {
-            if (before != after)
-                RaisePropertyChangedEvent(System.Windows.Automation.RangeValuePatternIdentifiers.ValueProperty, before, after);
+        (string Name, double Value, double Minimum, double Maximum, bool ReadOnly) ReadState() {
+            var range = plot.ActiveRange;
+            return (GetNameCore(), Value, range.Minimum, range.Maximum, !range.CanEdit);
         }
-        internal void SelectionChanged(string before, double beforeValue, double beforeMax) {
-            RaisePropertyChangedEvent(System.Windows.Automation.AutomationElementIdentifiers.NameProperty, before + ", brightness through today", GetNameCore());
-            RaisePropertyChangedEvent(System.Windows.Automation.RangeValuePatternIdentifiers.MaximumProperty, beforeMax, Maximum);
-            RaisePropertyChangedEvent(System.Windows.Automation.RangeValuePatternIdentifiers.ValueProperty, beforeValue, Value);
+
+        // The range can change when someone types a companion threshold in Exact values.
+        internal void Refresh() {
+            var before = previous;
+            var after = previous = ReadState();
+            void Notify(AutomationProperty property, object oldValue, object newValue) {
+                if (!Equals(oldValue, newValue)) RaisePropertyChangedEvent(property, oldValue, newValue);
+            }
+            Notify(AutomationElementIdentifiers.NameProperty, before.Name, after.Name);
+            Notify(RangeValuePatternIdentifiers.MinimumProperty, before.Minimum, after.Minimum);
+            Notify(RangeValuePatternIdentifiers.MaximumProperty, before.Maximum, after.Maximum);
+            Notify(RangeValuePatternIdentifiers.IsReadOnlyProperty, before.ReadOnly, after.ReadOnly);
+            Notify(RangeValuePatternIdentifiers.ValueProperty, before.Value, after.Value);
         }
     }
 }

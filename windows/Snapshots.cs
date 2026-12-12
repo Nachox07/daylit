@@ -51,6 +51,7 @@ static class Snapshots {
                 var flyout = new Flyout(controller);
                 var root = (FrameworkElement)flyout.Content;
                 flyout.Content = null;
+                if (name == "panel-many") root.MaxHeight = 560;   // what a work area of about 600 px leaves
                 Save(Frame(root, 340, Palette.Solid, 8), Path.Combine(dir, $"{name}-{mode}.png"));
                 flyout.Close();
             }
@@ -120,6 +121,8 @@ static class Snapshots {
         yield return ("panel-one-suggestion", ha, () => new() { Fake("Monitor", 64) }, false, "Home Assistant · sun 100% · blind 35%");
         yield return ("panel-update", sun, Two, false, "Sun · 21.7° above the horizon");
         yield return ("panel-volume", sun, () => [Fake("LG 27UP850", 72, hdr: true), Fake("Dell U2723QE", 48, volume: 35)], false, "Sun · 21.7° above the horizon");   // a monitor with speakers
+        // Eight monitors on a short screen: the list scrolls inside the panel (the cap is set below), header and Automatic stay.
+        yield return ("panel-many", sun, () => [.. Two(), Fake("LG 27UK850", 60), Fake("Dell U2520D", 55), Fake("Dell P3223QE", 70, manual: true), Fake("Dell U2415", 40), Fake("BenQ PD2705Q", 65), Fake("HP Z27", 80)], false, "Sun · 21.7° above the horizon");
         yield return ("panel-empty", "{}", () => new(), false, "");
     }
 
