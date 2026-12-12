@@ -170,7 +170,7 @@ and when night starts, and shows each step with the numbers right now
 - **Monitor volume**: a speaker slider in the monitor's card and `⌃⌥⌘→/←` (Windows `Ctrl+Alt+Right/Left`) keys, over DDC/CI, only
   for monitors that report a volume ([details](docs/setup.md#monitor-volume)).
 - **Turn a monitor's picture off and keep its USB on**: the monitor's power button also kills its USB hub (webcam, Ethernet).
-  *Turn Off (Keep USB)* in the gear menu (under the monitor's name when there are several), `⌃⌥⌘O` / `Ctrl+Alt+O` and on macOS `Daylit --display off <screen>` take the screen out
+  *Turn Off (Keep USB)* in the gear menu (under the monitor's name when there are several), `⌃⌥⌘O` / `Ctrl+Alt+O` (on the screen with the active window, or on a monitor you choose in Settings → Keyboard Shortcuts) and on macOS `Daylit --display off <screen>` take the screen out
   of the desktop instead, so it goes to standby with USB on. Macs use a private call, Windows detaches the display; the last
   active screen is never turned off (a closed laptop lid leaves the Mac asleep and offline with no screen), so asking for it
   puts the screens to sleep instead, which keeps the computer awake, the same as *Sleep Screens* in the gear menu,
@@ -178,7 +178,7 @@ and when night starts, and shows each step with the numbers right now
   first (`sleepScreens.delay`, 0 to 60, Settings → General) so you can switch off a Bluetooth keyboard or mouse; choosing it
   again cancels. A wake within 2 seconds from a mouse move or touch puts them back to sleep once, and a keyboard or mouse that
   disconnected within a minute of their going to sleep wakes them when it connects again (`sleepScreens.wakeOnDevices`); the main screen can be (another screen becomes the main one first and gets it back
-  when the screen returns), and everything comes back when Daylit quits
+  when the screen returns), and everything comes back when Daylit quits (a screen it had off when a signal or a logout or restart ended it rather than your own quit, is turned off again at the next launch on macOS, for up to 7 days; Windows brings it back)
   ([details](docs/setup.md#turning-a-monitors-picture-off-and-keeping-its-usb-on)).
 - **Dim below the monitor's lowest level**, optional: a per-monitor `dimBelow` (Settings → Brightness → More, or `"dimBelow": 60` in the
   config) extends the one scale downwards. The slider and the automatic levels then run from a darkened picture
@@ -188,6 +188,12 @@ and when night starts, and shows each step with the numbers right now
   (Settings → Brightness shows the box only for such a monitor) lets the slider, the keys and automatic mode dim the
   picture itself: 100 is the full picture, 0 keeps 10 % of its light. It never turns the picture black, is off
   while the display is in HDR, and does nothing without the key ([details](docs/setup.md#software-brightness)).
+- **Warmer colours in the evening**, optional: a per-monitor `warmth` (0–100, Settings → Brightness → More → *Evening warmth*, or
+  `"warmth": 60` in the config, with `"warmthNightOnly": true` to wait until the sun has set) takes blue, and a little green, out
+  of the picture as the sun goes down, and puts it back through dawn. It follows the sun's elevation only (not the blind or the
+  room lights), glides slowly, adds to the monitor's dimming in the same colour table (so it also works with *Dim below
+  minimum* and *Software brightness*), and is off while a display is in HDR, with the key missing, or in daylight. Use it or the
+  system's own night mode (macOS Night Shift, Windows Night light) for a monitor, not both ([details](docs/setup.md#evening-warmth)).
 - **USB switch (macOS)**, optional (`usbSwitch` in the config): one gear-menu item (`Turn Off <name>` / `Turn On <name>`), `⌃⌥⌘U` and
   `Daylit --usb status|off|on` switch the USB power of chosen devices (say a mic and a webcam on a monitor's hub) off and on
   together through `uhubctl`, leaving the rest of the hub (Ethernet) up and refusing a port that also carries anything else. Daylit
@@ -199,7 +205,8 @@ and when night starts, and shows each step with the numbers right now
 - **Extra virtual screens and picture in picture (macOS)**: Settings → Screens (gear menu → *Screens…*) and Settings → Virtual Screens & TV Mode, or `Daylit --screen add 1920x1080 [--hidpi]`,
   `--screen list`, `--screen remove <number>`. They use the same virtual screen code as TV mode, vanish when Daylit quits and
   cost nothing while none exists. A screen can be shown in a floating, resizable window (ScreenCaptureKit); macOS
-  asks for the Screen Recording permission only when the first window is opened, and the capture stops when it is closed
+  asks for the Screen Recording permission only when the first window is opened. The capture leaves out all of
+  Daylit's windows and stops when the preview is closed
   ([details](docs/setup.md#extra-screens-and-picture-in-picture-macos)).
 - **Resolution, sharp text and refresh rate (macOS)** per monitor in Settings → Resolution. A change goes back by itself after 15 seconds unless you choose *Keep*. VoiceOver announces the trial and warns when five seconds remain. Return goes back; to keep, Tab to Keep and press Space. ([details](docs/setup.md#resolution-sharp-text-and-refresh-rate-macos))
 - **Display layouts and turning a screen off (macOS)** in Settings → Screens and Settings → Layouts: save which screen is main, where each sits, what mirrors what and each screen's resolution, and apply it later with the same 15-second *Keep* / *Go Back*. A layout that cannot be applied in full changes nothing. *Mirror* mirrors a screen into the main one, for Daylit only; *Turn Off (Keep USB)* turns its picture off with the USB hub kept on ([details](docs/setup.md#display-layouts-and-turning-a-display-off-macos)).
@@ -228,7 +235,8 @@ iCloud bringing it over. macOS only: Windows keeps its own file.
 ## Contributing
 
 Build, test and screenshot steps for both apps are in [CONTRIBUTING.md](CONTRIBUTING.md). Both apps
-share their rules and have unit tests that run in CI on every push.
+share their rules and have unit tests that run in CI for affected platforms on pull requests and for both
+platforms on pushes to `main`.
 
 Daylit is built with [Claude Code](https://www.anthropic.com/claude-code) as a coding assistant,
 which is why Claude shows up as a co-author on commits. Every change is tested on real monitors, on

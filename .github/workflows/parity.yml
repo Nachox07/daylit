@@ -5,6 +5,9 @@ name: parity
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
+concurrency:
+  group: parity-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
