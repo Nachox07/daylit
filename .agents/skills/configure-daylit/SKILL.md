@@ -48,32 +48,43 @@ first start (Settings → Home Assistant → *Token…* to change it); on macOS 
    System Settings → General → **Login Items** (or **Login Items & Extensions**) → **Open at Login**
    on macOS, if listed. On Windows, have them delete the `Daylit` value in Registry Editor under
    `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`.
-2. **Restore any custom display profile before quitting.** Set the monitor's profile to **Don't change**
-   in Daylit's Settings → Brightness → **More** (both modes if enabled), then **Save**. This tells
-   Daylit to restore the previous profile if its choice is still active. If the config is shared in
-   iCloud, use the manual reset after quitting to keep the shared profile settings.
-3. **Quit from the menu.** On macOS, if the USB switch has ports off, have the user choose
-   the **Turn On** item for their USB switch in Daylit's gear menu first. Then choose **Quit Daylit**
-   in the gear menu (or **Quit** in the Windows tray menu). Quitting restores screens Daylit turned
-   off and the color tables it changed for software dimming. On macOS it also removes its virtual screens.
-   If a Daylit-chosen profile remains, have the user select the monitor in macOS System Settings →
-   **Displays** → **Color profile** and choose its original or recommended profile. On Windows, use
-   **Color Management** (`colorcpl`) → **Devices**, select the monitor and its original profile,
-   and click **Set as Default Profile**. To use the system default, clear **Use my settings for this device**.
-4. **Have the user remove the stored Home Assistant credential.** Settings → Home Assistant →
+2. **Ask about saved data before changing or removing it.** Ask together about `config.json`,
+   macOS `layouts.json`, and `corrections.json` on either platform. Keep each file unless the user
+   agrees to delete it. On macOS, look for `~/.config/daylit/config.json` and
+   `~/.config/daylit/config.local-backup.json`. Apply the same rule to the file named by
+   `DAYLIT_CONFIG`, even inside a Daylit folder.
+   Deleting `~/Library/Mobile Documents/com~apple~CloudDocs/Daylit/config.json`
+   removes the settings from other Macs that sync it. The Mac layouts and corrections are in
+   `~/Library/Application Support/Daylit`. On Windows, the config is `%APPDATA%\Daylit\config.json`
+   and corrections are in `%LOCALAPPDATA%\Daylit\corrections.json`.
+3. **Restore the color profile.** If the user agreed to delete their config, they can choose
+   **Don't change** in Settings → Brightness → **More** for the monitor's profile (both modes if
+   enabled), then click **Save**. This clears their saved choices. If they keep their config, use
+   the manual reset in step 5. On Windows, Daylit hides the profile picker and skips profile
+   restoration while the monitor is in HDR. Use step 5 for those monitors too.
+4. **Restore USB power, then quit from the menu.** If the macOS USB switch has ports off, have the
+   user choose **Turn On** for that switch in Daylit's gear menu. Wait for them to confirm all its
+   ports are on and the devices are back. Keep `~/Library/Application Support/Daylit/usb-switch.json`
+   until then. Choose **Quit Daylit** in the gear menu (or **Quit** in the Windows tray menu).
+   Quitting restores screens Daylit turned off and the color tables it changed for software dimming.
+   On macOS it also removes its virtual screens.
+5. **Reset the profile by hand if needed after quitting.** On macOS, have the user select the monitor
+   in System Settings → **Displays** → **Color profile** and choose its original or recommended
+   profile. On Windows, have them turn off HDR temporarily for that monitor if it is on. In
+   **Color Management** (`colorcpl`) → **Devices**, select the monitor and its original profile.
+   Click **Set as Default Profile**. To use the system default, clear **Use my settings for this device**.
+   Keep `%LOCALAPPDATA%\Daylit\color-undo.json` until the user confirms the reset. It records the
+   previous profile and the associations Daylit added.
+6. **Have the user remove the stored Home Assistant credential.** Settings → Home Assistant →
    **Token…** can replace it and shows its item name. Use the system store to remove it, even if
    Daylit is already gone. On macOS, use **Keychain Access** → **login** and delete the generic
    password `daylit-home-assistant` (usually account `homeassistant`). On Windows, use
    **Credential Manager** → **Windows Credentials** → **Generic Credentials** and remove
    `daylit-home-assistant`. Use `homeAssistant.tokenName` if the user set a custom name. Never
    read, print, paste or otherwise handle the token.
-5. **Remove the app and its local files.** On macOS, remove `Daylit.app` from where it was
-   installed (usually `/Applications` or `~/Applications`), `~/Library/Application Support/Daylit`
-   and `~/Library/Logs/Daylit`. On Windows, remove the install folder (usually
-   `%LOCALAPPDATA%\Programs\Daylit`) and `%LOCALAPPDATA%\Daylit`, which holds state and logs.
-6. **Ask before deleting any config.** On macOS, check `~/.config/daylit/config.json` and any
-   `~/.config/daylit/config.local-backup.json`. The iCloud file is
-   `~/Library/Mobile Documents/com~apple~CloudDocs/Daylit/config.json`. If `DAYLIT_CONFIG` was set,
-   it points to the config in use. Deleting the iCloud file removes the settings for other Macs
-   that sync it. On Windows, keep `%APPDATA%\Daylit` until the user agrees to remove
-   `%APPDATA%\Daylit\config.json`.
+7. **Remove the app.** For a Homebrew install, use `brew uninstall --cask daylit`. Leave out
+   `--zap` unless the user wants their local config deleted. For other Mac installs, remove
+   `Daylit.app` from its install location (usually `/Applications` or `~/Applications`). On Windows,
+   delete `Daylit.exe` and the files that came with it. Remove the folder itself only if it contains
+   only Daylit's app files. The log is `daylit.log` in `~/Library/Logs/Daylit` on macOS and
+   `%LOCALAPPDATA%\Daylit` on Windows. Remove any saved data the user agreed to delete in step 2.
