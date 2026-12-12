@@ -248,6 +248,7 @@ struct ResolutionPane: View {
 struct DisplayTrialConfirmation: View {
     let question: String
     let subject: String
+    var notice: String? = nil
     let seconds: Int
     let preview: Bool
     let keep: () -> Void
@@ -258,20 +259,20 @@ struct DisplayTrialConfirmation: View {
     private var countdown: String { "Going back in \(seconds) \(seconds == 1 ? "second" : "seconds")." }
 
     var body: some View {
+        let detail = notice.map { " \($0)" } ?? ""
         VStack(alignment: .leading, spacing: 8) {
-            Label("\(question) Going back in \(seconds) s.", systemImage: "timer")
+            Label("\(question)\(detail) Going back in \(seconds) s.", systemImage: "timer")
                 .font(.callout.weight(.semibold))
-                .accessibilityLabel(question)
+                .accessibilityLabel("\(question)\(detail)")
                 .accessibilityValue(countdown)
             HStack {
-                Button("Keep", action: keep)
-                    .accessibilityLabel("Keep \(subject)")
-                    .keyboardShortcut("k", modifiers: .command)
                 Button("Go Back", action: goBack)
-                    .accessibilityLabel("Go Back from \(subject)")
+                    .accessibilityLabel("Go Back from \(subject).\(detail)")
                     .keyboardShortcut(.defaultAction)
                     .focused($backHasFocus)
                     .accessibilityFocused($backHasAccessibilityFocus)
+                Button("Keep", action: keep)   // not the default button: Return must not confirm by accident
+                    .accessibilityLabel("Keep \(subject).\(detail)")
             }
         }
         .task {
@@ -280,7 +281,7 @@ struct DisplayTrialConfirmation: View {
             guard !Task.isCancelled else { return }
             backHasFocus = true
             backHasAccessibilityFocus = true
-            AccessibilityNotification.Announcement("Keep \(subject)? \(countdown) Press Command K to keep, or Return to go back.").post()
+            AccessibilityNotification.Announcement("Keep \(subject)?\(detail) \(countdown) Return goes back; to keep, Tab to Keep and press Space.").post()
         }
         // Give one warning even if a delayed tick skips five seconds.
         .onChange(of: seconds) { previous, left in

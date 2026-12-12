@@ -875,8 +875,8 @@ VoiceOver reads the monitor name and the selected size in points.
   (macOS has no public API for it). The built-in screen is not listed.
 - Nothing is written to `config.json`; macOS remembers the mode itself.
 
-The trial moves keyboard and VoiceOver focus to *Go Back*. Press Return to go back or ⌘K to keep
-the change. VoiceOver announces the trial and gives a warning near five seconds.
+The trial moves keyboard and VoiceOver focus to *Go Back*. Return goes back; to keep, Tab to Keep and press Space.
+VoiceOver announces the trial and gives a warning near five seconds.
 
 ## Display layouts and turning a display off (macOS)
 
@@ -896,7 +896,7 @@ stays right when cables move. It is kept on this Mac in `~/Library/Application S
   screen is main, no two screens overlap (rotated screens are measured as they sit) and every screen touches another. Otherwise the pane says why and **nothing changes**. The
   change itself is one CoreGraphics configuration; a refusal at any step cancels all of it.
 - Applying works like a resolution change: it is applied for Daylit only, the pane shows *Keep* and
-  *Go Back* with the same keys and VoiceOver announcements. With no answer in 15 seconds the screens go back to how they were. *Keep* closes the trial before saving, so it cannot revert mid-save; after applying, Daylit reads the screens back, and if macOS moved any, *Keep* saves what it did. If the screens change again during the countdown (a move in System Settings, a plug), *Keep* is refused and everything goes back. A screen whose original resolution is not listed is never unmirrored or put back at the wrong one: it stays turned off, or the rollback stays pending, and Daylit tries again. If a monitor is plugged or unplugged during the trial, the screens still connected are put back and the pane says the rest stays until Daylit quits. macOS also undoes it
+  *Go Back* with the same VoiceOver announcements. Return goes back; to keep, Tab to Keep and press Space. With no answer in 15 seconds the screens go back to how they were. *Keep* closes the trial before saving, so it cannot revert mid-save; after applying, Daylit reads the screens back, and if macOS moved any, *Keep* saves what it did. If the screens change again during the countdown (a move in System Settings, a plug), *Keep* is refused and everything goes back. A screen whose original resolution is not listed is never unmirrored or put back at the wrong one: it stays turned off, or the rollback stays pending, and Daylit tries again. If a monitor is plugged or unplugged during the trial, the screens still connected are put back and the pane says the rest stays until Daylit quits. macOS also undoes it
   if Daylit quits or crashes before you keep it. *Keep* saves it for good. Layouts and resolution changes
   wait for each other, and a layout is not applied while TV mode is on.
 - *Mirror* (per screen, in the same pane; it used to be called *Turn Off*) mirrors that screen into the main one. This is public

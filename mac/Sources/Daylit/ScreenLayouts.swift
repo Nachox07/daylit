@@ -206,7 +206,6 @@ import DaylitCore
         var applied = layout
         if let after = read(name: name), !DisplayLayouts.isSame(layout, as: after.layout) {
             applied = after.layout
-            message = "macOS adjusted some screens. Keep saves what it did, not the layout as saved."
             Log.write("layouts: \"\(name)\" came out different from the layout; Keep will save what macOS did")
         }
         now = ProcessInfo.processInfo.systemUptime
@@ -413,8 +412,11 @@ struct LayoutTrialBanner: View {
     @ObservedObject var c: ScreenLayouts
     var body: some View {
         if let t = c.trial.trying, let left = c.trial.secondsLeft(now: c.now) {
+            let saved = c.layouts.first { $0.name == t.name }
+            let adjusted = saved.map { !DisplayLayouts.isSame($0, as: t.applied) } ?? false
             Section {
                 DisplayTrialConfirmation(question: "Keep \"\(t.name)\"?", subject: "layout \(t.name)",
+                                         notice: adjusted ? "macOS adjusted this layout. Keep saves the adjusted arrangement." : nil,
                                          seconds: left, preview: c.preview, keep: { c.keep() }, goBack: { c.goBack() })
                     .id(Self.scrollID)
             }
