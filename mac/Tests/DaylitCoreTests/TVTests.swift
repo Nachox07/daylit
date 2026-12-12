@@ -2,6 +2,32 @@ import XCTest
 @testable import DaylitCore
 
 final class TVTests: XCTestCase {
+    func testTimeoutCancelsOnlyTheStartThatOwnsTVMode() {
+        let cancel = TV.Cancellation(id: "cleanup", startID: "original")
+        XCTAssertEqual(TV.Cancellation(cancel.userInfo), cancel)
+        XCTAssertNil(TV.Request(cancel.userInfo))
+        XCTAssertTrue(cancel.matches(startedBy: "original"))
+        XCTAssertFalse(cancel.matches(startedBy: "another-start"))
+        XCTAssertFalse(cancel.matches(startedBy: nil))
+        XCTAssertNil(TV.Cancellation(["id": "cleanup", "command": "cancel", "start": "../original"]))
+    }
+
+    func testTVWaitsThroughAResolutionTrialAndItsRollback() {
+        var trials = ModeTrials()
+        let mode = DisplayMode(width: 1920, height: 1080, pixelWidth: 3840, pixelHeight: 2160, refresh: 60)
+        func problem(layoutHoldsScreens: Bool = false) -> String? {
+            TV.displayChangeProblem(resolutionBusy: trials.needsTimer, layoutHoldsScreens: layoutHoldsScreens)
+        }
+        XCTAssertNil(problem())
+        XCTAssertNotNil(problem(layoutHoldsScreens: true))
+        trials.started("monitor", from: mode, now: 0)
+        XCTAssertNotNil(problem())
+        trials.revert("monitor")
+        XCTAssertNotNil(problem())
+        trials.restored("monitor")
+        XCTAssertNil(problem())
+    }
+
     func testParsesTheThreeCommands() {
         XCTAssertEqual(TV.Command(["on"]), .on)
         XCTAssertEqual(TV.Command(["OFF"]), .off)

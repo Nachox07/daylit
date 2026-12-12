@@ -11,6 +11,10 @@
     {"name": "nothing before and nothing now", "fn": "stale", "in": {"oldURL": null, "newURL": null, "oldEntity": null, "newEntity": null}, "out": false},
     {"name": "the level helpers as one key", "fn": "levelsKey", "in": {"day": "input_number.day", "blindDown": "input_number.blind", "night": "input_number.night", "nightLights": null}, "out": "input_number.day|input_number.blind|input_number.night|"},
     {"name": "a monitor without level helpers has no key", "fn": "levelsKey", "in": {"day": null, "blindDown": " ", "night": null, "nightLights": null}, "out": null},
-    {"name": "one helper is enough for a key", "fn": "levelsKey", "in": {"day": null, "blindDown": null, "night": null, "nightLights": "input_number.lit"}, "out": "|||input_number.lit"}
+    {"name": "one helper is enough for a key", "fn": "levelsKey", "in": {"day": null, "blindDown": null, "night": null, "nightLights": "input_number.lit"}, "out": "|||input_number.lit"},
+    {"name": "a pending choice is keyed by server and entity", "fn": "pendingKey", "in": {"url": "http://ha.local:8123/", "entity": "input_boolean.daylit_auto"}, "out": "http://ha.local:8123|input_boolean.daylit_auto"},
+    {"name": "the same server written differently gives the same key", "fn": "pendingKey", "in": {"url": " HTTP://HA.local:8123 ", "entity": "input_boolean.daylit_auto"}, "out": "http://ha.local:8123|input_boolean.daylit_auto"},
+    {"name": "another server gives another key", "fn": "pendingKey", "in": {"url": "http://other.local:8123", "entity": "input_boolean.daylit_auto"}, "out": "http://other.local:8123|input_boolean.daylit_auto"},
+    {"name": "no entity: no key", "fn": "pendingKey", "in": {"url": "http://ha.local:8123", "entity": ""}, "out": null}
   ]
 }

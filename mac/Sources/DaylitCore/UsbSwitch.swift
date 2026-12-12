@@ -1,5 +1,7 @@
-// USB switch (macOS only): one menu item, one shortcut and `Daylit --usb` switch the USB power of a few devices (a mic and a
-// webcam on a monitor's hub, say) off and back on together, without touching the rest of the hub (Ethernet on it stays up).
+// USB Power (macOS only; the config key stays `usbSwitch` and the flag `--usb`): one menu item, one shortcut and `Daylit --usb`
+// switch the USB power of a few devices (a mic and a webcam on a monitor's hub, say) off and back on together, without touching
+// the rest of the hub. A port that also carries something that is not selected is refused; a network adapter that goes down with
+// the selection is warned about (never blocked).
 // This file holds the decisions, with no process, file or AppKit: the `usbSwitch` config block and its checks, the parser for
 // `uhubctl`'s status text, the decoder for IORegistry location IDs, which hub port a device sits behind, and what state the
 // ports are in. Running uhubctl and ioreg, and the remembered mapping's file, are in Daylit/UsbSwitchControl.swift.
@@ -49,7 +51,31 @@ public struct UsbSeen: Equatable, Sendable {
     public var location: String
     public var isHub: Bool
     public var name: String?
-    public init(id: String, location: String, isHub: Bool, name: String? = nil) { self.id = id; self.location = location; self.isHub = isHub; self.name = name }
+    /// A network adapter (Ethernet, Wi-Fi dongle, tethering): see `isNetworkAdapter`. Set from a second ioreg read.
+    public var network: Bool
+    public init(id: String, location: String, isHub: Bool, name: String? = nil, network: Bool = false) {
+        self.id = id; self.location = location; self.isHub = isHub; self.name = name; self.network = network
+    }
+}
+
+/// A network adapter that would lose power with a selection.
+public struct UsbNetworkAdapter: Equatable, Sendable {
+    public var name: String
+    public var id: String
+    public var hub: String
+    public var port: Int
+    public init(name: String, id: String, hub: String, port: Int) { self.name = name; self.id = id; self.hub = hub; self.port = port }
+}
+
+/// What IORegistry shows about one USB device and what hangs below it, for `isNetworkAdapter`.
+public struct UsbNetworkSignals: Equatable, Sendable {
+    /// bInterfaceClass and bInterfaceSubClass of each interface.
+    public var interfaces: [[Int]]
+    /// IOObjectClass of everything below the device (`IOEthernetInterface` is a network port macOS created for it).
+    public var classNames: [String]
+    /// CFBundleIdentifier of the drivers below the device.
+    public var bundles: [String]
+    public init(interfaces: [[Int]] = [], classNames: [String] = [], bundles: [String] = []) { self.interfaces = interfaces; self.classNames = classNames; self.bundles = bundles }
 }
 
 /// Something on a switchable port that is not one of the configured devices.
@@ -57,7 +83,9 @@ public struct UsbForeign: Equatable, Sendable {
     public var hub: String
     public var port: Int
     public var id: String
-    public init(hub: String, port: Int, id: String) { self.hub = hub; self.port = port; self.id = id }
+    /// The device's product name when it is known, for messages a person reads.
+    public var name: String?
+    public init(hub: String, port: Int, id: String, name: String? = nil) { self.hub = hub; self.port = port; self.id = id; self.name = name }
     var text: String { "port \(port) of hub \(hub) also carries \(id), which is not in usbSwitch.devices" }
 }
 
@@ -76,6 +104,8 @@ public enum UsbResolve: Equatable {
     case notSeen([String])
     /// Switching would take something else down, or the device is behind no hub that can switch it.
     case refused(String)
+    /// The same, because the port also carries a device that is not selected: the device is kept so the pane can name it.
+    case refusedShared(String, UsbForeign)
 }
 
 /// What was learned while the devices were on: for these devices, these ports.
@@ -88,7 +118,7 @@ public struct UsbRemembered: Codable, Equatable {
 public enum UsbSwitch {
     public static let defaultName = "USB devices"
     public static let maxName = 40
-    public static let usage = "usage: Daylit --usb status | off | on   (switches the USB devices named in config.json → usbSwitch)"
+    public static let usage = "usage: Daylit --usb status | off | on   (USB Power: switches the USB devices named in config.json → usbSwitch)"
 
     // MARK: config
 
@@ -204,7 +234,11 @@ public enum UsbSwitch {
 
     public struct UsbProblem: Error, Equatable {
         public let text: String
-        public init(_ t: String) { text = t }
+        /// The unselected device on a selected port, when that is the problem.
+        public let foreign: UsbForeign?
+        /// uhubctl answered but lists no hub whose ports can be switched (as opposed to a read that failed).
+        public let noHub: Bool
+        public init(_ t: String, foreign: UsbForeign? = nil, noHub: Bool = false) { text = t; self.foreign = foreign; self.noHub = noHub }
     }
 
     // MARK: IORegistry
@@ -267,19 +301,93 @@ public enum UsbSwitch {
             for port in hub.ports {
                 let below = "\(hub.location).\(port.number)"
                 if let s = seen.first(where: { ($0.location == below || $0.location.hasPrefix(below + ".")) && !$0.isHub && !devices.contains($0.id) }) {
-                    return UsbForeign(hub: hub.location, port: port.number, id: s.id)
+                    return UsbForeign(hub: hub.location, port: port.number, id: s.id, name: s.name)
                 }
                 if let d = port.device, !port.deviceIsHub, !devices.contains(d) {
-                    return UsbForeign(hub: hub.location, port: port.number, id: d)
+                    return UsbForeign(hub: hub.location, port: port.number, id: d, name: seen.first { $0.id == d }?.name)
                 }
                 for h in all where h.location == below || h.location.hasPrefix(below + ".") {
                     if let d = h.ports.first(where: { $0.device != nil && !$0.deviceIsHub && !devices.contains($0.device!) })?.device {
-                        return UsbForeign(hub: hub.location, port: port.number, id: d)
+                        return UsbForeign(hub: hub.location, port: port.number, id: d, name: seen.first { $0.id == d }?.name)
                     }
                 }
             }
         }
         return nil
+    }
+
+    // MARK: network adapters
+
+    /// Whether a device is a network adapter: macOS gave it an Ethernet or Wi-Fi interface, one of its interfaces is a CDC
+    /// ethernet-style class (ECM 6, EEM 12, NCM 13, MBIM 14 of class 2), or a driver below it is a known NIC driver.
+    public static func isNetworkAdapter(_ s: UsbNetworkSignals) -> Bool {
+        if s.classNames.contains(where: { ["IOEthernetInterface", "IO80211Interface", "IONetworkInterface"].contains($0) }) { return true }
+        if s.interfaces.contains(where: { $0.count == 2 && $0[0] == 2 && [6, 12, 13, 14].contains($0[1]) }) { return true }
+        let drivers = ["ethernet", ".cdc.ecm", ".cdc.ncm", ".cdc.eem", "ax88", "rtl81", "smsc95", "lan78", "mcs78", "dm96"]
+        return s.bundles.contains { b in let l = b.lowercased(); return drivers.contains { l.contains($0) } }
+    }
+
+    /// A product name that says it is a network adapter, for when IORegistry's second read gave nothing.
+    public static func nameLooksLikeNetwork(_ name: String?) -> Bool {
+        let l = (name ?? "").lowercased()
+        return ["ethernet", "gigabit", "network adapter", "lan adapter", "wi-fi", "wifi", "wireless lan"].contains { l.contains($0) }
+    }
+
+    /// The locations (`1-2.3.4`) of the network adapters in `ioreg -r -c IOUSBHostDevice -l -a` (the IOService view: it has the
+    /// interfaces and the drivers below each device, which the IOUSB view lacks). nil when the text is not a property list.
+    public static func parseNetworkLocations(_ data: Data) -> Set<String>? {
+        guard let root = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil), root is [Any] || root is [String: Any] else { return nil }
+        var out = Set<String>()
+        func collect(_ x: Any, into s: inout UsbNetworkSignals) {
+            if let list = x as? [Any] { for i in list { collect(i, into: &s) }; return }
+            guard let d = x as? [String: Any] else { return }
+            if d["idVendor"] != nil, d["locationID"] != nil { return }   // another device (behind a hub): its own turn
+            if let c = d["bInterfaceClass"] as? Int { s.interfaces.append([c, (d["bInterfaceSubClass"] as? Int) ?? -1]) }
+            if let n = d["IOObjectClass"] as? String { s.classNames.append(n) }
+            if let b = d["CFBundleIdentifier"] as? String { s.bundles.append(b) }
+            if let kids = d["IORegistryEntryChildren"] { collect(kids, into: &s) }
+        }
+        func walk(_ x: Any) {
+            if let list = x as? [Any] { list.forEach(walk); return }
+            guard let d = x as? [String: Any] else { return }
+            if d["idVendor"] != nil, let l = d["locationID"] as? Int, (0...Int(UInt32.max)).contains(l), let loc = location(ofLocationID: UInt32(l)) {
+                var s = UsbNetworkSignals()
+                if let kids = d["IORegistryEntryChildren"] { collect(kids, into: &s) }
+                if isNetworkAdapter(s) { out.insert(loc) }
+            }
+            if let kids = d["IORegistryEntryChildren"] { walk(kids) }
+        }
+        walk(root)
+        return out
+    }
+
+    /// The devices with `network` set: at one of these locations, or named like a network adapter.
+    public static func markNetwork(_ seen: [UsbSeen], locations: Set<String>) -> [UsbSeen] {
+        seen.map { var s = $0; s.network = !s.isHub && (locations.contains(s.location) || nameLooksLikeNetwork(s.name)); return s }
+    }
+
+    /// The network adapters on these hubs' ports or below them, each once: what would lose power (give it uhubctl's dry run, which
+    /// lists the companion USB3 hub's same-numbered ports as well).
+    public static func networkAdapters(in affected: [UsbHub], seen: [UsbSeen]) -> [UsbNetworkAdapter] {
+        var out: [UsbNetworkAdapter] = []
+        for hub in affected {
+            for port in hub.ports {
+                let below = "\(hub.location).\(port.number)"
+                for s in seen where s.network && !s.isHub && (s.location == below || s.location.hasPrefix(below + ".")) && !out.contains(where: { $0.id == s.id && $0.hub == hub.location && $0.port == port.number }) {
+                    out.append(UsbNetworkAdapter(name: s.name ?? s.id, id: s.id, hub: hub.location, port: port.number))
+                }
+            }
+        }
+        return out
+    }
+
+    /// The warning for a selection that takes a network adapter down; nil when none would go.
+    public static func networkWarning(_ adapters: [UsbNetworkAdapter]) -> String? {
+        var names: [String] = []
+        for a in adapters where !names.contains(a.name) { names.append(a.name) }
+        guard !names.isEmpty else { return nil }
+        let list = names.count == 1 ? names[0] : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+        return "This also turns off \(list): your network connection will drop while the devices are off."
     }
 
     /// The same check on the target's own hub only (the full status lists no other half), for planning.
@@ -328,7 +436,9 @@ public enum UsbSwitch {
         if !missing.isEmpty { return .notSeen(missing) }
         let targets = ports.keys.sorted().map { UsbTarget(hub: $0, ports: ports[$0]!.sorted()) }
         for t in targets {
-            if let why = foreignDevice(on: t, devices: wanted, seen: seen, hubs: hubs) { return .refused("not switching: " + why) }
+            guard let h = hubs.first(where: { $0.location == t.hub }) else { continue }
+            let own = [UsbHub(location: h.location, ports: h.ports.filter { t.ports.contains($0.number) })]
+            if let f = foreignMatch(in: own, devices: wanted, seen: seen, all: hubs) { return .refusedShared("not switching: " + f.text, f) }
         }
         return .targets(targets)
     }
@@ -346,6 +456,8 @@ public enum UsbSwitch {
         switch resolve(devices: devices, seen: visible, hubs: hubs) {
         case .refused(let why):
             return .failure(UsbProblem(why))
+        case .refusedShared(let why, let f):
+            return .failure(UsbProblem(why, foreign: f))
         case .targets(let t):
             let r = UsbRemembered(devices: key(devices), targets: t)
             return .success((t, saved == r ? nil : r))
@@ -357,6 +469,22 @@ public enum UsbSwitch {
             return .success((r.targets, nil))
         }
     }
+
+    /// The ports to turn back ON when normal planning refuses (a device on one hub vanished after its port went off, so only part of the
+    /// selection is visible): the explicit hub and ports, or the remembered ones for exactly these devices, when uhubctl can still read them.
+    /// Never used to turn anything off: a stale mapping must not choose ports to power down.
+    public static func planForRestore(_ c: UsbSwitchConfig, hubs: [UsbHub], saved: UsbRemembered?) -> Result<[UsbTarget], UsbProblem> {
+        let devices = deviceIDs(c)
+        let targets: [UsbTarget]
+        if let t = explicitTarget(c) { targets = [t] }
+        else if let r = saved, r.devices == key(devices) { targets = r.targets }
+        else { return .failure(UsbProblem("Daylit has no remembered ports for these devices")) }
+        if case .failure(let f) = state(of: targets, in: hubs) { return .failure(f) }
+        return .success(targets)
+    }
+
+    /// When uhubctl's dry run could not be read, nothing is known about what else is on the ports: say so rather than say nothing.
+    public static let networkUnknownWarning = "Daylit could not check whether a network adapter is on these ports. If one is, your network connection will drop while the devices are off."
 
     /// IORegistry keeps listing a device for a while after its port went off (and not one behind a downstream hub), at its old
     /// location. When uhubctl reports every saved port off, a configured device listed under one of them is that leftover, not a
@@ -393,12 +521,22 @@ public enum UsbSwitch {
 
     // MARK: menu and command line
 
-    public static func menuTitle(name: String, state: UsbState?) -> String {
-        (turnsOn(from: state) ? "Turn On " : "Turn Off ") + name
+    /// The menu item's text. While the state is not known it says so instead of offering an action it cannot vouch for: "checking"
+    /// until the first read answers, "unavailable" when the read failed.
+    public static func menuTitle(name: String, state: UsbState?, readFailed: Bool = false) -> String {
+        guard state != nil else { return readFailed ? "\(name): USB power unavailable" : "Checking \(name)…" }
+        return (turnsOn(from: state) ? "Turn On " : "Turn Off ") + name
     }
     /// The one decision behind the menu item's label and the shortcut: off or mixed turns on (mixed: the label says so),
-    /// on turns off. Unknown (not read yet) is labelled "Turn Off".
+    /// on turns off. Unknown (not read yet) turns nothing on: the menu shows no action then, and the shortcut reads the real state first.
     public static func turnsOn(from state: UsbState?) -> Bool { state == .off || state == .mixed }
+
+    /// What clicking the menu item does for this state: nothing to switch yet (look again), or switch to on or off.
+    public enum MenuAction: Equatable { case lookAgain, openSettings, turnOn, turnOff }
+    public static func menuAction(state: UsbState?, readFailed: Bool) -> MenuAction {
+        guard state != nil else { return readFailed ? .openSettings : .lookAgain }
+        return turnsOn(from: state) ? .turnOn : .turnOff
+    }
 
     public enum Action: Equatable { case status, off, on }
 

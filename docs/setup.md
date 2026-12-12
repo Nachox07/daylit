@@ -14,7 +14,7 @@ This page covers everything else: automatic mode, Home Assistant, permissions an
    if enabled) and click **Save**. This clears your saved choices. If you plan to keep your config,
    use step 4. On Windows, Daylit hides the profile picker and skips profile restoration while the
    monitor is in HDR. Use step 4 for those monitors too.
-3. If Daylit's USB switch has ports off on macOS, choose **Turn On** for that switch in the gear menu.
+3. If Daylit's USB Power has ports off on macOS, choose **Turn On** for that switch in the gear menu.
    Wait until you confirm all its ports are on and the devices are back. Keep
    `~/Library/Application Support/Daylit/usb-switch.json` until then. Choose **Quit Daylit** from
    the gear menu (or **Quit** from the Windows tray menu).
@@ -196,7 +196,7 @@ in the same place. On macOS Daylit also notices the change within a few seconds.
 | `ddcTool` | macOS only: path to `m1ddc` (Apple silicon only). Only Homebrew's `m1ddc` is run: `/opt/homebrew/bin/m1ddc` or `/usr/local/bin/m1ddc`, or the place one of those links points to under the Homebrew `Cellar`. Any other value (a bare `m1ddc` too: the app started at login has a shorter `PATH` than a terminal) is ignored, with a note in the panel, in `--check-config` and in the log. |
 | `builtIn` | macOS only: `false` hides the built-in screen's slider (shown while the lid is open; manual only, automatic mode never changes it). |
 | `sleepScreens` | `delay`: seconds *Sleep Screens* waits before sleeping the screens, 0 to 60 (default `5`); `wakeOnDevices`: `false` stops a keyboard or mouse that comes back from waking the screens (default `true`). Also Settings → General, [details](#sleeping-the-screens). |
-| `usbSwitch` | macOS only: the USB devices the gear menu, `⌃⌥⌘U` and `Daylit --usb` switch off and on together ([USB switch](#usb-switch-macos)). Windows ignores it. |
+| `usbSwitch` | macOS only: the USB devices the gear menu, `⌃⌥⌘U` and `Daylit --usb` switch off and on together ([USB Power](#usb-power-macos)). Windows ignores it. The key keeps its old name so existing files keep working. |
 | `tv` | macOS only: the TV mode screen size, refresh rate, dimming and grace time ([TV mode](#changing-the-screen-the-dimming-and-the-grace-time)). |
 
 Find the `match` text for your monitors with the built-in commands:
@@ -252,6 +252,13 @@ Home Assistant URL.
   `light` (how clear the sky is, 0–1, with a daylight sensor), `blind`, `lights`, `source` attributes), so you can graph it.
 - `set` is optional: changing that helper sets the monitor right away, even when the computer is
   idle or Automatic is off (dim it from your phone). It then counts as a level set by hand.
+  A `set` the monitor does not take (the write fails) changes nothing Daylit remembers: the level and
+  hand-set offset stay as they were and the next check tries it again.
+- `autoSwitch`: Home Assistant's switch decides Automatic. When you turn Automatic on or off in Daylit,
+  Daylit keeps your choice until Home Assistant shows it, and sends it to the switch (again, after an
+  outage). It is kept for that server and switch only. An answer that was already on its way when you chose
+  never undoes the choice. So turning Automatic off while Home Assistant is unreachable stays off when it comes back with
+  its older "on". Only a change made in Home Assistant after Daylit's value arrived there is taken as a new choice.
 
 With an `http://` URL the token travels unencrypted on your local network; use your `https://`
 address if you have one. On macOS, plain `http://` works for local addresses only (an IP, `*.local`
@@ -331,11 +338,11 @@ The Settings window's *Home Assistant* pane has the field and shows what the sen
 - Both: `⌃⌥⌘D` (macOS) / `Ctrl+Alt+D` (Windows) switch between light and dark mode, as the gear menu item does.
 - macOS's default is the key in the D position of a US keyboard, so on other layouts it may print another letter.
   On Windows, `Ctrl+Alt+D` is the same as AltGr+D on some layouts: change it if AltGr+D types a character you use.
-- Both: gear menu → *Keyboard shortcuts…* (or Settings → *Keyboard shortcuts*) to change them; a new combination applies and is saved at once. The same pane lists every fixed shortcut below under *Fixed shortcuts*, one row each with its keys; *Switch input* is greyed with "Set up input switching to use this" until a monitor has `inputs` and `switchTo`, and the USB switch row (macOS) appears only with a `usbSwitch` block, under its configured name.
+- Both: gear menu → *Keyboard shortcuts…* (or Settings → *Keyboard shortcuts*) to change them; a new combination applies and is saved at once. The same pane lists every fixed shortcut below under *Fixed shortcuts*, one row each with its keys; *Switch input* is greyed with "Set up input switching to use this" until a monitor has `inputs` and `switchTo`, and the USB Power row (macOS) appears only with a `usbSwitch` block, under its configured name.
 - The gear menu shows a shortcut beside the item it acts on, so you can see it without opening the window: light/dark mode, *Sleep Screens*, the `usbSwitch` item, and, for the screen that holds the active window when the menu opens, its *Turn Off (Keep USB)* and the *Switch to* item for its `switchTo` input. The labels are only a hint: the global shortcut does the work, and an item never shows a key that is not registered (taken by another app, or with nothing to act on).
 - Fixed shortcuts (they cannot be changed; registered only while they can do something): `⌃⌥⌘I` / `Ctrl+Alt+I` switch input,
   `⌃⌥⌘→` / `⌃⌥⌘←` (Windows `Ctrl+Alt+Right/Left`) monitor volume up and down, `⌃⌥⌘O` / `Ctrl+Alt+O` turn a screen's
-  picture off or back on, `⌃⌥⌘S` / `Ctrl+Alt+S` put every screen to sleep (always on), `⌃⌥⌘U` (macOS only, with a `usbSwitch` block) turns the [USB switch](#usb-switch-macos) off or on. Details under [volume](#monitor-volume) and [turning a screen off](#turning-a-monitors-picture-off-and-keeping-its-usb-on).
+  picture off or back on, `⌃⌥⌘S` / `Ctrl+Alt+S` put every screen to sleep (always on), `⌃⌥⌘U` (macOS only, with a `usbSwitch` block) turns [USB Power](#usb-power-macos) off or on. Details under [volume](#monitor-volume) and [turning a screen off](#turning-a-monitors-picture-off-and-keeping-its-usb-on).
 
 ## Sync monitors
 
@@ -357,8 +364,10 @@ When you turn it on, Daylit remembers how far apart they are (say the Dell at 40
   monitor that hits 0 or 100 % stops there and lines up again when you come back.
 - In automatic mode the first monitor's own target drives the group, and the others follow with
   their offsets. Their own day / blind closed / night levels are not used while sync is on.
-- A monitor plugged in later joins at its current offset. A Home Assistant `set` helper still
-  applies to its own monitor only. The built-in Mac screen is never part of the group.
+- A monitor plugged in later joins at its current offset. A Home Assistant `set` helper on the
+  first (lead) monitor moves the whole group, but only while Automatic is on and this computer is
+  active (not idle); otherwise it moves only that monitor. On another linked monitor it moves only that
+  monitor, and its place in the group changes to the new level. The built-in Mac screen is never part of the group.
 
 Turn the switch off and on again to capture new offsets.
 
@@ -624,39 +633,58 @@ off the screen holding the focused window, unless you choose the screen it acts 
   monitor dark. A screen is either mirrored or off, never both.
 - Log lines start with `display off:`.
 
-## USB switch (macOS)
+## USB Power (macOS)
 
 <p align="center">
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../mac/Tests/Snapshots/settings-usb-dark.png"><img src="../mac/Tests/Snapshots/settings-usb-light.png" width="440" alt="Settings, USB Switch pane: devices to tick behind each hub on macOS"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../mac/Tests/Snapshots/settings-usb-dark.png"><img src="../mac/Tests/Snapshots/settings-usb-light.png" width="440" alt="Settings, USB Power pane: devices to select behind each hub on macOS"></picture>
 </p>
 
 Switches the USB power of a few devices off and back on together, for example a microphone and a webcam that hang off a
-monitor's USB hub, without touching the rest of that hub (Ethernet on it stays up). It uses [`uhubctl`](https://github.com/mvp/uhubctl)
+monitor's USB hub. Turning off a USB port disconnects everything it powers, so Daylit checks for other devices before it switches
+and refuses a port that also carries a device you did not select. Network adapters are different: they can be selected on purpose,
+with a warning (below). The feature used to be called "USB switch"; the config key `usbSwitch` and the command-line flag `--usb` keep
+those names so existing files and scripts keep working. It uses [`uhubctl`](https://github.com/mvp/uhubctl)
 (`brew install uhubctl`; Daylit looks in `/opt/homebrew/bin` and `/usr/local/bin`). Without it the menu item and the shortcut are not offered
 (`--usb` says it is missing). It needs a hub that can switch each port's power on its own; `uhubctl` lists the ones it can. It ran without
 `sudo` on the Mac this was built on; another Mac may differ.
 
 ### Setting it up from Settings
 
-Settings → **USB Switch** (in the *Screens* group) does the config for you. It lists the USB devices behind each hub whose ports
+Settings → **USB Power** (in the *Screens* group) does the config for you. It lists the USB devices behind each hub whose ports
 `uhubctl` can switch, one group per hub, titled with the monitor's name when Daylit can match it (otherwise `Hub 1-1.3`), one
-checkbox per device with its product name and `vendor:product` under it. Tick the devices to switch, check the name (default: the
-ticked product names joined with ` & `, at most 40 characters; it is the menu text, shown under the field with the shortcut), and
-choose **Save USB Switch**. Ethernet adapters and hubs are in the list too, so you can see what stays on.
+checkbox per device with its product name (the `vendor:product` IDs and the hub and port are under *Technical details*). Under *Devices to turn off
+and on together*, tick the devices to switch, check the menu name (default: the ticked product names joined with ` & `, at most
+40 characters; shown under the field with the shortcut), and choose **Save** in the window's footer. Network adapters are listed too and labelled.
 
 - Saving writes only `usbSwitch.devices` and `name`; a `hub` and `ports` you set by hand are kept. With nothing ticked the button
-  (now *Remove USB Switch*) removes `devices` and `name`, and the block when nothing else is in it (keys of your own and a hand-set `hub`/`ports` stay).
+  (now *Remove USB Power*) removes `devices` and `name`, and the block when nothing else is in it (keys of your own and a hand-set `hub`/`ports` stay).
   **Saving never switches a port.** Like every Settings write it refuses a file with comments.
 - Whether a selection can be saved is decided by the switch's own planning and last check, run on the config Save would write (read-only:
   `uhubctl` without `-a`): the same targets (hand-set `hub` and `ports` included), the same refusal for a port that also carries a
   device that is not ticked, on either USB half or behind a hub on that port, and a refusal when `uhubctl` cannot list what it would
-  switch. The reason is shown under the name; a ticked device sharing a port with an unticked one says `Shares a port with <device>`.
-  Save stays off until you tick that device too or untick this one. A ticked device that is unplugged stays in the list, ticked.
+  switch. The reason is shown under the name in plain words, with both device names ("Webcam and Desk Lamp share a power port. Move
+  the webcam to another port, or select the lamp too to switch them together."); the raw text is under *Technical details*. A ticked
+  device sharing a port with an unticked one says `Shares a power port with <device>`. Save stays off until you tick that device too or untick this one. A ticked device that is unplugged stays in the list, ticked.
 - Saving edits only those lines of the file: other values keep their exact text. It refuses when the file changed while the window was
   open or while saving (an edit from another Mac is never overwritten), and the write runs off the main thread.
 - Devices are matched by vendor:product only, so two connected devices with the same ID cannot be told apart: ticking one ticks both,
   and the pane says so. A configured device that is not plugged in stays listed under *Not connected now*.
-- Without `uhubctl` the pane shows `brew install uhubctl` with *Copy* and *Check Again*, and the gear-menu item and `⌃⌥⌘U` are not
+- **Network adapters are warned about, not blocked.** A device counts as a network adapter when macOS gave it an Ethernet or
+  Wi-Fi interface, it has a network-class USB interface (CDC ECM, NCM, EEM, MBIM) or a known NIC driver, or its product name says
+  so (read from `ioreg -r -c IOUSBHostDevice -l -a`). If the selection would switch one off, including one on the companion
+  USB3 hub that `uhubctl` switches with the same port number, the pane says "This also turns off <adapter>: your network connection
+  will drop while the devices are off." before Save, and Save asks you to confirm. The menu item and `⌃⌥⌘U` never block; the first
+  turn-off after such a save shows the same note once. `Daylit --usb off` prints it to stderr and goes ahead; when uhubctl's dry run
+  cannot be read, it warns that a network adapter may be on the ports.
+- Changing or removing the selection (*Save*, or nothing ticked and *Remove USB Power*) while the saved devices' ports are off, partly off or
+  unreadable asks first: *Turn On and Save/Remove*, *Save/Remove Anyway* or Cancel, so devices are not left without power and without a way to
+  turn them on. Turn On acts on the config the window showed; if the file changed since, nothing is switched and you are asked to reopen
+  Settings. The network confirmation is asked for what is actually saved, after that. The rows are locked while a save is working.
+- When the devices cannot be listed, the pane says whether uhubctl or ioreg failed or timed out (Try Again) or no hub can switch ports.
+- With only one *Save* in the footer: when other Settings pages have unsaved edits, it writes the USB selection first and then those edits.
+- While Daylit has not read the ports' state, the menu item says `Checking <name>…` and does nothing but look again; if the read
+  failed it says `<name>: USB power unavailable` and opens this pane.
+- Without `uhubctl` the pane explains what it needs, shows `brew install uhubctl` with *Copy*, *Open Terminal*, *Get Homebrew* and *Check Again*, and the gear-menu item and `⌃⌥⌘U` are not
   offered, even when `usbSwitch` is configured; Daylit looks again when it comes to the front and every 30 s.
 
 ### By hand
@@ -668,13 +696,13 @@ choose **Save USB Switch**. Ethernet adapters and hubs are in the list too, so y
 - `devices`: vendor:product IDs (`ioreg -p IOUSB -l` or System Information → USB show them). Daylit finds the hub and port each
   one sits behind. A device behind a hub that cannot switch ports is switched through the port above it, on the nearest hub that can.
   Daylit **refuses** (and says why in the log and in the message) when that port also carries a device that is not in `devices`:
-  that is what keeps Ethernet and everything else on the hub up. `uhubctl -l HUB -p PORTS` also switches the same-numbered ports of
+  that is what keeps everything else on the hub up. `uhubctl -l HUB -p PORTS` also switches the same-numbered ports of
   the companion USB3 hub, so right before every write Daylit runs that command without `-a` (it only lists what it would act on) and
   checks every hub and port in the answer, both halves, against `devices`, again with what IORegistry shows below them.
 - `hub` and `ports` (instead of `devices`, and they win if both are given): `{ "hub": "1-1.3", "ports": [2, 3] }`, the hub's
   location as `uhubctl` prints it. Use it when the devices cannot be seen. It goes through the same check as `devices`, so
-  also list the devices in `devices`: they are what may sit on those ports, and anything else visible there (Ethernet, say) makes
-  Daylit refuse.
+  also list the devices in `devices`: they are what may sit on those ports, and anything else visible there (a network adapter, say)
+  makes Daylit refuse.
 - `name` (default "USB devices"): the menu text, `Turn Off <name>` / `Turn On <name>`.
 
 Use: gear menu → `Turn Off <name>` / `Turn On <name>` (below *Sleep Screens*), the fixed shortcut `⌃⌥⌘U`, and
@@ -688,7 +716,8 @@ built; a device that IORegistry still lists is not proof it is working. After *o
   while it is off is seen only through IORegistry, and not at all if that does not list it either.
 - If the mic is on and the webcam off (or the other way round), the item says `Turn On <name>` and turns everything on.
 - The app and `--usb` take turns through a lock file (`usb-switch.lock` next to the saved mapping); every hub is read back after
-  a switch, including after a failure part-way.
+  a switch, including after a failure part-way; the message then names the ports that did switch. If devices on two hubs left the
+  second hub unswitched and the first one's device vanished, *Turn On* still works from the remembered ports (it never uses them to turn off).
 - `uhubctl` runs off the main thread with a deadline. Each action and its result is a `usb switch:` line in the log.
 - **Quitting Daylit leaves the ports as they are**: if you turned the devices off, they stay off until you turn them on
   (menu, shortcut or `Daylit --usb on`). Daylit never turns them back on by itself.
@@ -963,7 +992,7 @@ Daylit does not have; building from source is the way to trust only what you hav
 </p>
 
 Settings → *Resolution* has, for each external monitor: a slider over the sizes macOS offers for it
-(*Looks like 2560 × 1440*), a *Sharp text* switch (double-density modes, where macOS lists any), and
+(*Looks like 2560 × 1440*), a *Sharp text* switch for double-density modes, and
 the refresh rates that size offers. The slider applies when you let go.
 VoiceOver reads the monitor name and the selected size in points.
 
@@ -974,9 +1003,8 @@ VoiceOver reads the monitor name and the selected size in points.
   *Undo Last Change* steps back through the kept ones (10 per monitor, until Daylit quits). Only one monitor
   can wait for *Keep* at a time, because keeping one saves the whole layout. If a monitor drops out during
   the countdown, the trial goes on; a revert that macOS refuses stays queued and is retried every second and at each screen change until it works, you choose something else on that monitor, or Daylit quits. If the monitor is gone the queued revert is dropped (the change was for Daylit only, so macOS restores it itself). A change is refused when the monitor's current mode is not one macOS lists, because it could not be undone. *Go Back*, not *Keep*, answers Return. Other monitors cannot change meanwhile. Going back and *Undo* only use the exact saved mode, never a near one.
-- Only modes macOS lists are offered. A monitor with no double-density mode shows the switch off: making
-  one needs a virtual screen, which Daylit does not create for a real monitor. Rotation is not offered
-  (macOS has no public API for it). The built-in screen is not listed.
+- The *Sharp text* switch shows the current density. It is disabled when macOS offers no usable mode
+  at the other density. Set rotation in System Settings → Displays. The pane lists external monitors.
 - Nothing is written to `config.json`; macOS remembers the mode itself.
 
 The trial moves keyboard and VoiceOver focus to *Go Back*. Return goes back; to keep, Tab to Keep and press Space.
@@ -997,7 +1025,7 @@ stays right when cables move. It is kept on this Mac in `~/Library/Application S
 
 - A layout applies only when it can be applied in full: every screen in it is connected, every connected
   screen is in it, each screen still lists the exact saved mode, the mirrors make sense, one unmirrored
-  screen is main, no two screens overlap (rotated screens are measured as they sit) and every screen touches another. Otherwise the pane says why and **nothing changes**. The
+  screen is main, every independent screen has its saved orientation, no two screens overlap (rotated screens are measured as they sit) and every screen touches another. Otherwise the pane says why and **nothing changes**. The
   change itself is one CoreGraphics configuration; a refusal at any step cancels all of it.
 - Applying works like a resolution change: it is applied for Daylit only, the pane shows *Keep* and
   *Go Back* with the same VoiceOver announcements. Return goes back; to keep, Tab to Keep and press Space. With no answer in 15 seconds the screens go back to how they were. *Keep* closes the trial before saving, so it cannot revert mid-save; after applying, Daylit reads the screens back, and if macOS moved any, *Keep* saves what it did. If the screens change again during the countdown (a move in System Settings, a plug), *Keep* is refused and everything goes back. A screen whose original resolution is not listed is never unmirrored or put back at the wrong one: it stays turned off, or the rollback stays pending, and Daylit tries again. If a monitor is plugged or unplugged during the trial, the screens still connected are put back and the pane says the rest stays until Daylit quits. macOS also undoes it
@@ -1025,13 +1053,18 @@ Two prep commands in the streaming host turn it on before a stream and off after
 ```
 
 - `on` starts Daylit if it is not running, then adds a virtual screen named "Daylit TV" (1920x1080,
-  HiDPI, 60 Hz unless the `tv` block below says otherwise), makes it the main screen and mirrors every
-  other screen onto it, so every window shows on the TV. The monitors go to brightness 0 first (or the
-  `dim` level), and automatic brightness pauses (the panel
-  says *TV mode*). It answers within 10 seconds; on any failure it undoes everything and exits 1, so
-  the host does not start a broken stream.
-- `off` puts the screens back as they were and each monitor at its level from before; automatic
-  brightness then carries on as usual.
+  HiDPI, 60 Hz unless the `tv` block below says otherwise), makes it the main screen and mirrors the
+  physical screens onto it. Extra virtual screens stay unmirrored. The monitors go to brightness 0 first (or the
+  `dim` level), and automatic brightness pauses (the panel says *TV mode*). Daylit stops startup
+  before mirroring if it cannot confirm a monitor's original brightness or dim it. The command answers
+  within 10 seconds. On timeout it asks Daylit to undo the session started by that request.
+- `off` restores the layout and each screen's resolution, HiDPI setting and refresh rate. If a mode is
+  temporarily unavailable, Daylit keeps the layout and retries on screen changes. The command reports when
+  recovery is still pending. Daylit keeps each saved hardware brightness level until the monitor accepts the
+  restore write, including after a reconnect, wake or restart. Automatic brightness resumes for each monitor
+  once its level is restored.
+- Finish any resolution or layout trial, including its rollback, before turning on TV mode. Resolution
+  and layout trials wait until TV mode has finished restoring the screens.
 - TV mode also ends by itself when the program that ran `on` exits (the streaming host, found by
   skipping the shells above the command), when the virtual screen goes away, or from the gear menu
   (*Turn Off TV Mode*). The same menu item says *Turn On TV Mode* while it is off: that starts TV mode
@@ -1048,8 +1081,7 @@ Two prep commands in the streaming host turn it on before a stream and off after
   macOS without it, `on` fails with "this macOS has no virtual screen support" and changes nothing.
 - Sunshine needs version 2026.1202 or later: older versions lose the pointer on a virtual screen
   whose display id changes on each connect.
-- Nothing runs while TV mode is off. Any program running as you can turn it on or off, the same way
-  it could run the command.
+- Any program running as you can turn TV mode on or off, the same way it could run the command.
 
 ### Changing the screen, the dimming and the grace time
 
@@ -1097,11 +1129,11 @@ The command line asks the running app (starting it for `add`), like `--tv`:
 ~/Applications/Daylit.app/Contents/MacOS/Daylit --screen remove 1
 ```
 
-With no monitor plugged in (every online display is a virtual one), `add` refuses with "No monitor is plugged in. macOS may keep
+With no physical display online, `add` refuses with "No monitor is plugged in. macOS may keep
 this screen until you restart, even after you remove it or quit Daylit." and exit 1 unless you pass `--force`; Settings → Virtual Screens & TV Mode
 asks the same with *Add Anyway* / *Cancel*. With a monitor attached nothing changes. Daylit tells a real monitor from a virtual one
-by the vendor it reports (none or "unknown" means virtual, and so does a Daylit screen), so a monitor without EDID data can trigger the
-warning too; `--force` or *Add Anyway* gets past it.
+by the vendor and model it reports. The macOS placeholder and Daylit's virtual screens do not count as monitors.
+A monitor without EDID data can trigger the warning too. `--force` or *Add Anyway* gets past it.
 
 `add` prints the new screen's line and exits 1 with the reason if macOS refuses (size out of range, no virtual
 screen support, the screen did not come up). Starting Daylit has its own wait; after that it waits up to 15 seconds for the

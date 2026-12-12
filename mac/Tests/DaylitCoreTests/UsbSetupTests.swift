@@ -77,7 +77,7 @@ final class UsbSetupTests: XCTestCase {
     func testAnIdenticalSecondDeviceBehindAnUnswitchableHubIsSeenByThePlan() {
         var s = seen; s.append(UsbSeen(id: Self.mic, location: "1-1.3.2.1", isHub: false, name: "Elgato Wave:3"))
         // Both mics are switched: the second one is behind port 2, which also carries the webcam and the lamp.
-        guard case .refused = UsbSwitch.resolve(devices: [Self.mic], seen: s, hubs: hubs) else { return XCTFail("expected a refusal") }
+        guard case .refusedShared = UsbSwitch.resolve(devices: [Self.mic], seen: s, hubs: hubs) else { return XCTFail("expected a refusal") }
         guard case .failure = UsbSwitch.plan(UsbSwitchConfig(devices: [Self.mic]), hubs: hubs, seen: s, saved: nil) else { return XCTFail("expected a refusal") }
     }
 
@@ -202,5 +202,123 @@ final class UsbSetupTests: XCTestCase {
         let plist: [String: Any] = ["IORegistryEntryChildren": [["idVendor": 4057, "idProduct": 112, "locationID": 0x0113_3000, "bDeviceClass": 0, "USB Product Name": "Elgato Wave:3"]]]
         let d = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
         XCTAssertEqual(UsbSwitch.parseIORegistry(d)?.first?.name, "Elgato Wave:3")
+    }
+
+    // MARK: network adapters
+
+    /// IOService view of two devices: an ethernet adapter (interface class 2/13 and a network interface below it) and a microphone.
+    func ioService(ethernet: [String: Any]) throws -> Data {
+        let mic: [String: Any] = ["idVendor": 0x0fd9, "idProduct": 0x70, "locationID": 0x0113_3000,
+                                  "IORegistryEntryChildren": [["IOObjectClass": "IOUSBHostInterface", "bInterfaceClass": 1, "bInterfaceSubClass": 1]]]
+        let hub: [String: Any] = ["idVendor": 0x05e3, "idProduct": 0x625, "locationID": 0x0123_0000, "IORegistryEntryChildren": [ethernet]]
+        return try PropertyListSerialization.data(fromPropertyList: [["IORegistryEntryChildren": [hub, mic]]], format: .xml, options: 0)
+    }
+
+    func testANetworkInterfaceBelowADeviceMakesItANetworkAdapter() throws {
+        let eth: [String: Any] = ["idVendor": 0x0b95, "idProduct": 0x1790, "locationID": 0x0123_4000,
+            "IORegistryEntryChildren": [["IOObjectClass": "IOUSBHostInterface", "bInterfaceClass": 2, "bInterfaceSubClass": 13,
+                "IORegistryEntryChildren": [["IOObjectClass": "IOEthernetInterface"]]]]]
+        XCTAssertEqual(UsbSwitch.parseNetworkLocations(try ioService(ethernet: eth)), ["1-2.3.4"], "the microphone and the hub are not network adapters")
+    }
+
+    func testAKnownNicDriverOrCdcEthernetInterfaceCounts() {
+        XCTAssertTrue(UsbSwitch.isNetworkAdapter(UsbNetworkSignals(interfaces: [[2, 6]])))
+        XCTAssertTrue(UsbSwitch.isNetworkAdapter(UsbNetworkSignals(bundles: ["com.apple.driver.usb.cdc.ncm"])))
+        XCTAssertTrue(UsbSwitch.isNetworkAdapter(UsbNetworkSignals(bundles: ["com.asix.driver.AX88179"])))
+        XCTAssertTrue(UsbSwitch.isNetworkAdapter(UsbNetworkSignals(classNames: ["IO80211Interface"])))
+        XCTAssertFalse(UsbSwitch.isNetworkAdapter(UsbNetworkSignals(interfaces: [[1, 1], [2, 2], [255, 240]], bundles: ["com.apple.driver.AppleUSBAudio"])), "audio and a modem are not networks")
+    }
+
+    func testAnAdapterWithNoInterfacesReadIsStillCaughtByItsName() {
+        let s = UsbSwitch.markNetwork([UsbSeen(id: "0b95:1790", location: "1-2.3.4", isHub: false, name: "USB Gigabit Ethernet"),
+                                       UsbSeen(id: "0fd9:0070", location: "1-1.3.3", isHub: false, name: "Elgato Wave:3")], locations: [])
+        XCTAssertEqual(s.map(\.network), [true, false])
+    }
+
+    /// The Ethernet adapter on the USB3 half is on the same-numbered port the mic's selection also switches.
+    func testTheDryRunsCompanionHubBringsItsNetworkAdapterIntoTheWarning() {
+        let s = UsbSwitch.markNetwork(seen, locations: ["1-2.3.4"])
+        let dry = UsbSwitch.parseStatus(UsbSwitchTests.status).filter { $0.location == "1-2.3" }.map { UsbHub(location: $0.location, ports: $0.ports.filter { $0.number == 4 }) }
+        let found = UsbSwitch.networkAdapters(in: dry, seen: s)
+        XCTAssertEqual(found.map(\.name), ["AX88179B"])
+        XCTAssertEqual(UsbSwitch.networkWarning(found), "This also turns off AX88179B: your network connection will drop while the devices are off.")
+        XCTAssertNil(UsbSwitch.networkWarning([]))
+    }
+
+    func testTwoAdaptersAreNamedTogetherAndOnceEach() {
+        let a = UsbNetworkAdapter(name: "Dock Ethernet", id: "1:1", hub: "1-1", port: 1), b = UsbNetworkAdapter(name: "Phone Tethering", id: "2:2", hub: "1-1", port: 2)
+        XCTAssertEqual(UsbSwitch.networkWarning([a, a, b]), "This also turns off Dock Ethernet and Phone Tethering: your network connection will drop while the devices are off.")
+    }
+
+    func testASelectedAdapterRowWarnsBeforeTheDryRunAnswers() {
+        let s = UsbSwitch.markNetwork(seen, locations: ["1-2.3.4"])
+        let m = UsbSetup.model(UsbInventory(hubs: hubs, seen: s), configured: [], monitors: [])
+        XCTAssertNotNil(UsbSetup.networkWarning(rows: m.rows, ticked: [Self.eth], verdict: nil))
+        XCTAssertNil(UsbSetup.networkWarning(rows: m.rows, ticked: [Self.mic], verdict: .ok))
+        let v = UsbSaveVerdict(networkAdapters: [UsbNetworkAdapter(name: "AX88179B", id: Self.eth, hub: "1-2.3", port: 4)])
+        XCTAssertEqual(UsbSetup.networkWarning(rows: m.rows, ticked: [Self.eth], verdict: v)?.components(separatedBy: "AX88179B").count, 2, "named once, not twice")
+    }
+
+    // MARK: plain refusal and removal
+
+    func testASharedPortRefusalNamesBothDevicesAndKeepsTheRawTextForDetails() {
+        let m = UsbSetup.model(inv, configured: [], monitors: [])
+        let v = UsbSaveVerdict(reason: "not switching: port 2 of hub 1-1.3 also carries 1111:2222, which is not in usbSwitch.devices",
+                               foreign: UsbForeign(hub: "1-1.3", port: 2, id: "1111:2222", name: "Desk Lamp"))
+        let say = UsbSetup.explain(v, rows: m.rows, ticked: [Self.webcam], seen: seen)
+        XCTAssertEqual(say?.summary, "C922 Pro Stream Webcam and Desk Lamp share a power port. Move C922 Pro Stream Webcam to another port, or select Desk Lamp too to switch them together.")
+        XCTAssertEqual(say?.detail, v.reason)
+        XCTAssertFalse(say!.summary.contains("1111") || say!.summary.contains("usbSwitch"))
+        XCTAssertNil(UsbSetup.explain(.ok, rows: m.rows, ticked: [], seen: seen))
+        XCTAssertEqual(UsbSetup.explain(UsbSaveVerdict(reason: "Plug it in once"), rows: m.rows, ticked: [], seen: seen)?.summary, "Plug it in once")
+    }
+
+    func testRemovingASwitchWhosePortsAreOffAsksFirst() {
+        XCTAssertNil(UsbSetup.removalPrompt(name: "Webcam & Mic", state: .on))
+        XCTAssertEqual(UsbSetup.removalPrompt(name: "Webcam & Mic", state: .off)?.title, "Webcam & Mic is off")
+        XCTAssertEqual(UsbSetup.removalPrompt(name: "Webcam & Mic", state: .mixed)?.title, "Webcam & Mic is partly off")
+        XCTAssertEqual(UsbSetup.removalPrompt(name: "Webcam & Mic", state: nil)?.title, "Daylit could not check Webcam & Mic")
+    }
+
+    // MARK: review fixes
+
+    func testChangingTheSelectionAsksLikeRemovingDoes() {
+        let p = UsbSetup.removalPrompt(name: "Webcam & Mic", state: .off, removing: false)
+        XCTAssertEqual(p?.removing, false)
+        XCTAssertTrue(p!.message.contains("changing the selection"))
+        XCTAssertNil(UsbSetup.removalPrompt(name: "Webcam & Mic", state: .on, removing: false))
+        XCTAssertNotNil(UsbSetup.removalPrompt(name: "Webcam & Mic", state: nil, removing: false), "unknown is asked about too")
+    }
+
+    func testAPlanningRefusalKeepsTheDeviceItBlames() {
+        // The webcam shares its port with the lamp, which is not selected: the failure carries the lamp, so the pane can name it.
+        let r = UsbSwitch.plan(UsbSwitchConfig(devices: [Self.webcam]), hubs: hubs, seen: seen, saved: nil)
+        guard case .failure(let f) = r else { return XCTFail("expected a refusal") }
+        XCTAssertEqual(f.foreign?.id, "1111:2222")
+        XCTAssertEqual(f.foreign?.name, "Desk Lamp")
+        let m = UsbSetup.model(inv, configured: [], monitors: [])
+        let say = UsbSetup.explain(UsbSaveVerdict(reason: f.text, foreign: f.foreign), rows: m.rows, ticked: [Self.webcam], seen: seen)
+        XCTAssertTrue(say!.summary.contains("Desk Lamp"))
+    }
+
+    /// Two hubs: the webcam's port went off and the device vanished, the mic is still listed. Normal planning refuses; restoring uses the memory.
+    func testTurningBackOnUsesTheRememberedPortsWhenPlanningRefuses() {
+        let saved = UsbRemembered(devices: UsbSwitch.key([Self.webcam, Self.mic]), targets: [UsbTarget(hub: "1-1.3", ports: [2, 3])])
+        let c = UsbSwitchConfig(devices: [Self.webcam, Self.mic])
+        let visible = seen.filter { $0.id != Self.webcam }
+        if case .success = UsbSwitch.plan(c, hubs: hubs, seen: visible, saved: saved) { XCTFail("normal planning should refuse a partly visible selection") }
+        XCTAssertEqual(try? UsbSwitch.planForRestore(c, hubs: hubs, saved: saved).get(), saved.targets)
+        XCTAssertNotNil({ if case .failure = UsbSwitch.planForRestore(c, hubs: hubs, saved: nil) { return 1 } else { return nil } }() as Int?, "nothing remembered: nothing to restore")
+        XCTAssertNotNil({ if case .failure = UsbSwitch.planForRestore(UsbSwitchConfig(devices: [Self.mic]), hubs: hubs, saved: saved) { return 1 } else { return nil } }() as Int?, "the memory is for other devices")
+    }
+
+    func testReadFailureAndNoHubAreToldApart() {
+        XCTAssertTrue(UsbSetup.failureSummary(noHub: true).hasPrefix("No compatible USB hub"))
+        XCTAssertTrue(UsbSetup.failureSummary(noHub: false).contains("could not read"))
+        XCTAssertFalse(UsbSetup.failureSummary(noHub: false).contains("No compatible"))
+    }
+
+    func testAnUnreadableDryRunStillWarnsAboutTheNetwork() {
+        XCTAssertTrue(UsbSwitch.networkUnknownWarning.contains("network connection will drop"))
     }
 }
