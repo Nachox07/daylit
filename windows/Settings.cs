@@ -46,6 +46,8 @@ sealed class SettingsWindow : Window {
     readonly List<(Mon mon, TextBox label, Slider day, Slider blind, Slider night, TextBlock now, TextBlock caption, bool haLevels, TextBox? contrast,
                    TextBox nightLights, FrameworkElement nightLightsRow, string contrastLoaded, string nightLightsLoaded, TextBox? dim, string dimLoaded, CheckBox? soft, bool softLoaded)> rows = new();
     string? opened;
+    /// The evening warmth controls of each monitor shown, by Mon.Key: the strength box, the "only after sunset" switch, and what each held on load.
+    readonly Dictionary<string, (Slider slider, double loaded, CheckBox night, bool nightLoaded)> warm = new();   // loaded: the slider's own position at load, so an untouched one keeps the file's value
     /// The color pickers of each monitor shown, by Mon.Key.
     readonly Dictionary<string, ColorBoxes> colors = new();
 
@@ -301,7 +303,8 @@ sealed class SettingsWindow : Window {
     /// Everything typed in the window, as one text: it differs from what Load left when there is something to save.
     string DraftSignature() => string.Join("|", new[] { SourceTag, lat.Text, lon.Text, haUrl.Text, cover.Text, lights.Text, autoSwitch.Text, sun.Text, daylightSensor.Text,
         roomBox.IsChecked.ToString(), string.Join(",", tuneRows.OrderBy(r => r.Key).Select(r => r.Key + "=" + r.Value.box.Text)),
-        string.Join(";", rows.Select(r => string.Join("/", r.label.Text, r.day.Value, r.blind.Value, r.night.Value, r.contrast?.Text, r.nightLights.Text, r.dim?.Text, r.soft?.IsChecked))),
+        string.Join(";", rows.Select(r => string.Join("/", r.label.Text, r.day.Value, r.blind.Value, r.night.Value, r.contrast?.Text, r.nightLights.Text, r.dim?.Text, r.soft?.IsChecked,
+            warm.TryGetValue(r.mon.Key, out var w) ? w.slider.Value + "/" + w.night.IsChecked : ""))),
         // the color pickers too: Save writes them, so a change there is an unsaved edit
         string.Join(";", colors.OrderBy(c => c.Key).Select(c => string.Join("/", Pick(c.Value.Profile), Pick(c.Value.ProfileDark), Pick(c.Value.Preset), Pick(c.Value.PresetDark), c.Value.ByAppearance.IsChecked))) });
 
@@ -469,7 +472,7 @@ sealed class SettingsWindow : Window {
         reset.Click += (_, _) => { app.BeginShortcutEdit(); Try(Shortcut.DefaultUp, Shortcut.DefaultDown, Shortcut.DefaultTheme); app.EndShortcutEdit(); };
 
         // One row per fixed shortcut: what it does on the left, its keys on the right; a row that has nothing to act on yet is greyed.
-        var rows = ShortcutList.Rows(app.InputSwitchingSetUp, app.Mons.Any(x => x.Volume != null), usbName: null);
+        var rows = ShortcutList.Rows(app.InputSwitchingSetUp, app.Mons.Any(x => x.Volume != null), usbName: null, turnOffName: app.TurnOffTargetNow(ScreenOff.Off).Name);
         var list = new Grid { Margin = new Thickness(0, 4, 0, 0) };
         list.ColumnDefinitions.Add(new ColumnDefinition());
         list.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -479,6 +482,7 @@ sealed class SettingsWindow : Window {
             var what = new StackPanel { Margin = new Thickness(0, 4, 12, 4), Opacity = r.Available ? 1 : 0.5 };
             what.Children.Add(new TextBlock { Text = r.Title, TextWrapping = TextWrapping.Wrap });
             what.Children.Add(new TextBlock { Text = r.Note ?? r.Detail, TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.75 });
+            if (r.Shortcut == FixedShortcut.TurnOff) what.Children.Add(BuildTurnOffPicker());
             var keys = new TextBlock { Text = Shortcut.Of(r.Shortcut).ToString(), FontFamily = new FontFamily("Consolas"), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 4, 0, 0), Opacity = r.Available ? 1 : 0.5 };
             Grid.SetRow(what, n); Grid.SetRow(keys, n); Grid.SetColumn(keys, 1);
             list.Children.Add(what); list.Children.Add(keys);
@@ -488,6 +492,72 @@ sealed class SettingsWindow : Window {
                 Hint("Click a box and press the new combination; it takes effect at once. Brighter and Dimmer change the screen with the active window; hold Shift as well for fine steps of 1 instead of 6. The third one switches light and dark mode."),
                 Field("Brighter", upBox), Field("Dimmer", downBox), Field("Light / dark mode", themeBox), reset, error),
             Card("Fixed shortcuts", Hint("These cannot be changed."), list));
+    }
+
+    /// "Turn off shortcut acts on": the screen with the active window, or one chosen monitor (it is then toggled on its own).
+    /// Lists the connected monitors that may be turned off and the ones Daylit holds off now (still connected).
+    FrameworkElement BuildTurnOffPicker() {
+        var off = ScreenOff.Off;
+        var active = ScreenOff.Active(app.LastFound);
+        var offKeys = off.Select(e => e.Key).ToList();
+        var choices = new List<(string Value, string Label)>();
+        foreach (var m in app.Mons)
+            if (DisplayOff.Action(m.Key, m.D.Internal, active, offKeys) != TurnOffAction.Refused)
+                choices.Add((TurnOffTarget.Value(MonitorMatchEntry(m.D.Friendly), m.D.Friendly), m.Label));
+        foreach (var e in off) choices.Add((TurnOffTarget.Value(MonitorMatchEntry(e.Name), e.Name), e.Name));
+        var distinct = choices.GroupBy(c => c.Value, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList();
+        string? now = app.Cfg.TurnOffTarget?.Trim();
+        if (string.IsNullOrEmpty(now)) now = null;
+        var box = new ComboBox { Margin = new Thickness(0, 4, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 260 };
+        box.Items.Add(new ComboBoxItem { Content = "Screen with the active window", Tag = "" });
+        foreach (var c in distinct) box.Items.Add(new ComboBoxItem { Content = c.Label, Tag = c.Value });
+        var current = now == null ? null : distinct.FirstOrDefault(c => string.Equals(c.Value, now, StringComparison.OrdinalIgnoreCase)).Value ?? now;
+        if (current != null && !distinct.Any(c => c.Value == current)) box.Items.Add(new ComboBoxItem { Content = $"{current} (not connected)", Tag = current });
+        void Select(string? v) { foreach (ComboBoxItem i in box.Items) if ((string)i.Tag == (v ?? "")) { box.SelectedItem = i; return; } }
+        Select(current);
+        System.Windows.Automation.AutomationProperties.SetName(box, "Turn off shortcut acts on");
+        bool reverting = false;
+        box.SelectionChanged += (_, _) => {
+            if (reverting || box.SelectedItem is not ComboBoxItem { Tag: string v }) return;
+            string? chosen = v == "" ? null : v;
+            if (!ApplyTurnOffTarget(chosen)) { reverting = true; Select(current); reverting = false; }
+            else current = chosen;
+        };
+        var hint = new TextBlock { Text = "A chosen monitor is turned off, or back on, whichever screen has the active window. If it is not connected, the screen with the active window is used.", TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.75, Margin = new Thickness(0, 4, 0, 0) };
+        var panel = new StackPanel { Margin = new Thickness(0, 6, 0, 2) };
+        panel.Children.Add(new TextBlock { Text = "Turn off shortcut acts on", TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(box);
+        panel.Children.Add(hint);
+        return panel;
+    }
+
+    /// The config entry's `match` for a screen name (null when it has no entry), as the picker keeps it.
+    string? MonitorMatchEntry(string name) => app.Cfg.Monitors is { } l && MonitorMatch.Best(name, l.Select(m => m.Match)) is int i ? l[i].Match : null;
+
+    /// Writes only `turnOffTarget` (the same care as ApplyCheckUpdates); null clears it. False when nothing was written.
+    bool ApplyTurnOffTarget(string? target) {
+        try {
+            string? now = File.Exists(path) ? File.ReadAllText(path) : null;
+            if (now != opened) { Say("config.json changed while this window was open. Reload config shows the new file.", true); return false; }
+            if (now != null && ConfigPatch.HasComments(now)) {
+                Say("config.json has comments, which this change would remove. Set \"turnOffTarget\" with Open config file instead, or remove the comments.", true);
+                return false;
+            }
+            var text = ConfigPatch.SetTurnOffTarget(target, now);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            string tmp = path + ".tmp";
+            File.WriteAllText(tmp, text);
+            File.Move(tmp, path, overwrite: true);
+            opened = text;
+            Log.Write($"settings: turnOffTarget {(target == null ? "cleared" : "set")}");
+            Say("", false);
+            app.Reload(askToken: false);
+            UpdateFooter();
+            return true;
+        } catch (Exception e) {
+            Say(e is InvalidDataException ? e.Message : "config.json could not be read or saved: " + e.Message, true);
+            return false;
+        }
     }
 
     static FrameworkElement Pane(params UIElement[] children) {
@@ -709,6 +779,12 @@ sealed class SettingsWindow : Window {
     /// The dim below minimum box: empty is off.
     static FrameworkElement DimBelowBox(TextBox box) => OptionalNumber("Dim below minimum", box, "0 to 90: how far the picture may go darker than the monitor's own lowest level; empty is off");
 
+    /// Two monitors with no entry yet whose names differ but where one contains the other's suggested match: Save could give both the same entry.
+    static bool NamesOverlap(string a, string b) {
+        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return false;   // the same name shares an entry on purpose
+        return a.Contains(ConfigPatch.SuggestMatch(b), StringComparison.OrdinalIgnoreCase) || b.Contains(ConfigPatch.SuggestMatch(a), StringComparison.OrdinalIgnoreCase);
+    }
+    const string WarmthHelp = "How much warmer (less blue) the picture gets in the evening, following the sun. Far left is off. Off in HDR. Use this or Windows Night light for this monitor, not both.";
     const string NightLightsHelp = "After sunset with the room lights on. Empty keeps Night plus the room-lights boost.";
     /// The "Lights on" row shows only with a lights entity: without one the lights count as off.
     bool ShowsNightLights => SourceTag == "homeAssistant" && lights.Text.Trim() != "";
@@ -759,7 +835,7 @@ sealed class SettingsWindow : Window {
         foreach (var (id, r) in tuneRows) r.box.Text = set.TryGetValue(id, out var v) ? Fmt(v) : "";
         roomBox.IsChecked = c.Tuning?.Theme?.Room ?? true;
 
-        monitors.Children.Clear(); rows.Clear(); colors.Clear();
+        monitors.Children.Clear(); rows.Clear(); colors.Clear(); warm.Clear();
         var external = app.Mons.Where(m => !m.D.Internal).ToList();
         if (external.Count == 0) monitors.Children.Add(Card("Monitors", new TextBlock { Text = "No external monitor connected. Plug one in to set its levels.", TextWrapping = TextWrapping.Wrap, Opacity = 0.75 }));
         profileNames = ColorProfiles.FixedNames != null ? Task.FromResult(ColorProfiles.FixedNames) : Task.Run(ColorProfiles.Names);
@@ -799,6 +875,33 @@ sealed class SettingsWindow : Window {
             if (contrast != null) more.Add(Contrast(contrast));
             if (dim != null) more.Add(DimBelowBox(dim));
             bool sharedEntry = !entryKeys.Add(MonitorMatch.Best(m.D.Friendly, matches) is int mi ? $"entry {mi}" : "new " + ConfigPatch.SuggestMatch(m.D.Friendly).ToLowerInvariant());
+            // Another connected monitor whose name contains this one's match (or the other way round) could take the same entry when
+            // Save creates them: the warmth box would then change the wrong monitor or nothing, so it is not offered (the colour
+            // pickers keep the rule they had); set `warmth` in config.json for such monitors.
+            bool overlaps = MonitorMatch.Best(m.D.Friendly, matches) == null
+                && external.Any(o => o != m && MonitorMatch.Best(o.D.Friendly, matches) == null && NamesOverlap(m.D.Friendly, o.D.Friendly));
+            if (sharedEntry || overlaps) more.Add(Hint(sharedEntry ? "Evening warmth is set on the first monitor that uses this entry in config.json." : "This monitor's name overlaps another monitor's, so evening warmth is set in config.json."));
+            else {
+            var warmSlider = new Slider { Minimum = 0, Maximum = 100, SmallChange = 1, LargeChange = 10, IsSnapToTickEnabled = true, TickFrequency = 1,
+                                          Value = spec?.Warmth is double wv && double.IsFinite(wv) ? Math.Clamp(wv, 0, 100) : 0,
+                                          VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), ToolTip = WarmthHelp };
+            System.Windows.Automation.AutomationProperties.SetName(warmSlider, "Evening warmth");
+            var warmPct = new TextBlock { MinWidth = 44, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Opacity = 0.75 };
+            var warmNight = new CheckBox { Content = "Only after sunset", IsChecked = spec?.WarmthNightOnly == true, Margin = new Thickness(0, 4, 0, 4),
+                ToolTip = "Warm only once the sun has set, instead of from just before sunset." };
+            warm[m.Key] = (warmSlider, warmSlider.Value, warmNight, spec?.WarmthNightOnly == true);
+            void ShowWarm() { warmPct.Text = warmSlider.Value == 0 ? "Off" : $"{Whole(warmSlider.Value)}%"; warmNight.Visibility = warmSlider.Value > 0 ? Visibility.Visible : Visibility.Collapsed; }
+            warmSlider.ValueChanged += (_, _) => ShowWarm();
+            ShowWarm();
+            var warmRow = new Grid { Margin = new Thickness(0, 4, 0, 4) };
+            warmRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+            warmRow.ColumnDefinitions.Add(new ColumnDefinition());
+            warmRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var warmLabel = new TextBlock { Text = "Evening warmth", VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(warmSlider, 1); Grid.SetColumn(warmPct, 2);
+            warmRow.Children.Add(warmLabel); warmRow.Children.Add(warmSlider); warmRow.Children.Add(warmPct);
+            more.Add(warmRow); more.Add(Hint(WarmthHelp)); more.Add(warmNight);
+            }
             string? blocked = m.D.SharedGdi ? "Color settings are off while another display has the same screen name (Duplicate mode)."
                 : m.D.Hdr ? "Color profiles and presets are off while the display is in HDR."
                 : sharedEntry ? "Another monitor with the same name uses the same entry in config.json, so color choices are saved for the first one only."
@@ -806,7 +909,7 @@ sealed class SettingsWindow : Window {
             more.Add(BuildColor(m, spec, blocked).Panel);
             // Open from the start when one of its values is set, so a set value is never hidden.
             bool moreSet = !string.IsNullOrEmpty(contrast?.Text) || !string.IsNullOrEmpty(dim?.Text) || spec?.ColorProfile != null || spec?.ColorProfileDark != null
-                || spec?.ColorPreset != null || spec?.ColorPresetDark != null || spec?.ColorByAppearance == true;
+                || spec?.ColorPreset != null || spec?.ColorPresetDark != null || spec?.ColorByAppearance == true || spec?.Warmth > 0;
             var moreStack = new StackPanel();
             foreach (var u in more) moreStack.Children.Add(u);
             card.Add(new Expander { Header = "More", IsExpanded = moreSet, Margin = new Thickness(0, 6, 0, 0), Content = moreStack });
@@ -895,6 +998,13 @@ sealed class SettingsWindow : Window {
                 if (!dimOk) { Say($"Dim below minimum for {r.label.Text} is 0 to {(int)DimBelow.MaxDim}, or empty for off.", true); return; }
                 dimBelow = dimValue; dimKeep = keepDim;
             }
+            int? warmth = null; bool warmEditable = false, warmNight = false, warmNightEditable = false;
+            if (warm.TryGetValue(r.mon.Key, out var wb)) {
+                warmNight = wb.night.IsChecked == true;
+                warmEditable = wb.slider.Value != wb.loaded;   // an untouched slider keeps the file's number, a decimal included
+                warmth = wb.slider.Value > 0 ? (int)Math.Round(wb.slider.Value, MidpointRounding.AwayFromZero) : null;   // far left is off: both keys go
+                warmNightEditable = warmNight != wb.nightLoaded;
+            }
             int? lit = null;
             if (ShowsNightLights) {
                 // The same rule as contrast: 0 to 100, or empty for none.
@@ -905,7 +1015,7 @@ sealed class SettingsWindow : Window {
             mons.Add(new SettingsEdit.Monitor(r.mon.D.Friendly, ConfigPatch.SuggestMatch(r.mon.D.Friendly), r.label.Text,
                                               Whole(r.day.Value), Whole(r.blind.Value), Whole(r.night.Value), contrast, r.contrast != null && !contrastKeep,
                                               lit, ShowsNightLights && !litKeep, dimBelow, r.dim != null && !dimKeep,
-                                              r.soft?.IsChecked == true, r.soft != null && (r.soft.IsChecked == true) != r.softLoaded) {
+                                              r.soft?.IsChecked == true, r.soft != null && (r.soft.IsChecked == true) != r.softLoaded, warmth, warmEditable, warmNight, warmNightEditable) {
                 ColorEditable = colors.TryGetValue(r.mon.Key, out var cs) && cs.Shown,
                 ColorProfile = colors.TryGetValue(r.mon.Key, out var c1) ? ProfileOf(c1.Profile, c1.ProfileShown, c1.LoadedProfile) : null,
                 ColorProfileDark = colors.TryGetValue(r.mon.Key, out var c2) ? ProfileOf(c2.ProfileDark, c2.ProfileShown, c2.LoadedProfileDark) : null,
