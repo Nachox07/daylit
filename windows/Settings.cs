@@ -954,7 +954,7 @@ sealed class SettingsWindow : Window {
             """;
         string answer;
         try {
-            using var p = Process.Start(new ProcessStartInfo("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]) {
+            using var p = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", script]) {
                 RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true })!;
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));   // one limit for the whole request
             try {

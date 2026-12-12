@@ -165,7 +165,8 @@ Find the `match` text for your monitors with the built-in commands:
 ```
 
 `--check-config` lists problems to fix, notes (for example a configured monitor that is plugged
-into another computer right now) and which config entry matched which monitor.
+into another computer right now) and which config entry matched which monitor. It redacts the
+Home Assistant URL.
 
 ## Home Assistant
 
@@ -1021,8 +1022,8 @@ so keep one around only while you need it. Virtual screens never get a brightnes
 **A screen in a window.** *Open in Window* next to any screen shows it live in a resizable window that stays above
 other windows. It uses ScreenCaptureKit, so macOS needs the **Screen Recording** permission: Daylit explains this and
 asks only when you open the first window. After you allow it in System Settings → Privacy & Security → Screen
-Recording, open the window again (macOS may ask you to quit and reopen Daylit first). Every Daylit window (each preview and the
-Settings window) is left out of the picture, so a window on the screen it shows does not repeat itself. Frames are never saved or sent anywhere.
+Recording, open the window again (macOS may ask you to quit and reopen Daylit first). Daylit leaves all its own
+windows out of the picture, including windows opened during capture. Frames are never saved or sent anywhere.
 
 Nothing runs while there is no virtual screen and no window: no timers, no capture. Closing a window stops its
 capture; removing a screen closes the windows showing it.
@@ -1064,4 +1065,4 @@ set.
   and are expected to keep this one too (maintainers: [release-signing.md](release-signing.md)).
 - **Logs:** `~/Library/Logs/Daylit/daylit.log` (macOS) and `%LOCALAPPDATA%\Daylit\daylit.log`
   (Windows) record automatic changes, publishes, idle/back, battery pause, theme switches and Home
-  Assistant errors.
+  Assistant errors. On macOS, Daylit sets mode `0700` on the log folder and `0600` on both log files.
