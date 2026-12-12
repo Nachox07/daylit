@@ -198,11 +198,12 @@ and when night starts, and shows each step with the numbers right now
   (or the program that asked quitting, or 90 s with no streaming client) puts everything back ([details](docs/setup.md#tv-mode-for-streaming-macos)).
 - **Extra virtual screens and picture in picture (macOS)**: Settings → Screens (gear menu → *Screens…*) and Settings → Virtual Screens & TV Mode, or `Daylit --screen add 1920x1080 [--hidpi]`,
   `--screen list`, `--screen remove <number>`. They use the same virtual screen code as TV mode, vanish when Daylit quits and
-  cost nothing while none exists. A screen can be shown in a floating, resizable window (ScreenCaptureKit); macOS
+  cost nothing while none exists. Adding one with only the macOS placeholder online requires confirmation.
+  A screen can be shown in a floating, resizable window (ScreenCaptureKit); macOS
   asks for the Screen Recording permission only when the first window is opened, and the capture stops when it is closed
   ([details](docs/setup.md#extra-screens-and-picture-in-picture-macos)).
-- **Resolution, sharp text and refresh rate (macOS)** per monitor in Settings → Resolution. A change goes back by itself after 15 seconds unless you press *Keep* ([details](docs/setup.md#resolution-sharp-text-and-refresh-rate-macos)).
-- **Display layouts and turning a screen off (macOS)** in Settings → Screens and Settings → Layouts: save which screen is main, where each sits, what mirrors what and each screen's resolution, and apply it later with the same 15-second *Keep* / *Go Back*. A layout that cannot be applied in full changes nothing. *Mirror* mirrors a screen into the main one, for Daylit only; *Turn Off (Keep USB)* turns its picture off with the USB hub kept on ([details](docs/setup.md#display-layouts-and-turning-a-display-off-macos)).
+- **Resolution, sharp text and refresh rate (macOS)** per monitor in Settings → Resolution. *Sharp text* can switch when macOS offers a usable mode at the other pixel density. A change goes back by itself after 15 seconds unless you press *Keep* ([details](docs/setup.md#resolution-sharp-text-and-refresh-rate-macos)).
+- **Display layouts and turning a screen off (macOS)** in Settings → Screens and Settings → Layouts: save which screen is main, where each sits, what mirrors what and each screen's resolution, and apply it later with the same 15-second *Keep* / *Go Back*. Independent screens must have the same orientation as when saved. A layout that cannot be applied in full changes nothing. *Mirror* mirrors a screen into the main one, for Daylit only; *Turn Off (Keep USB)* turns its picture off with the USB hub kept on ([details](docs/setup.md#display-layouts-and-turning-a-display-off-macos)).
 
 ## Settings on more than one Mac
 

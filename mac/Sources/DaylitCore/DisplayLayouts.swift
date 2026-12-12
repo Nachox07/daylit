@@ -221,7 +221,7 @@ public enum DisplayLayouts {
         for d in layout.displays {
             guard let c = current.display(d.uuid), c.mirrorOf == d.mirrorOf else { return false }
             if !c.mode.same(as: d.mode) { return false }
-            if d.mirrorOf == nil && (c.x != d.x || c.y != d.y || c.main != d.main) { return false }
+            if d.mirrorOf == nil && (c.x != d.x || c.y != d.y || c.main != d.main || c.rotated != d.rotated) { return false }
         }
         return true
     }

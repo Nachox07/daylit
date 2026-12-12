@@ -131,6 +131,19 @@ final class DisplayLayoutsTests: XCTestCase {
         XCTAssertFalse(DisplayLayouts.isSame(two, as: otherMain))
     }
 
+    func testAQuarterTurnChangesTheLayoutOfAnIndependentScreen() {
+        var rotated = two
+        rotated.displays[1].rotated = true
+        XCTAssertFalse(DisplayLayouts.isSame(two, as: rotated))
+    }
+
+    func testAMirroredScreenHasNoIndependentRotationInTheLayout() {
+        let mirrored = DisplayLayout(name: "desk", displays: [d("A", main: true), d("B", mirrorOf: "A")])
+        var rotated = mirrored
+        rotated.displays[1].rotated = true
+        XCTAssertTrue(DisplayLayouts.isSame(mirrored, as: rotated))
+    }
+
     // MARK: the saved list
 
     func testNamesAreTrimmedCollapsedAndCut() {

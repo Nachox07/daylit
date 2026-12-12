@@ -42,9 +42,10 @@ public enum DisplayModes {
         modes.filter { $0.usable && $0.width > 0 && $0.height > 0 && $0.refresh.isFinite }
     }
 
-    /// True when macOS lists any double-density mode. Without one the switch is off: making such modes
-    /// needs a virtual screen, which Daylit does not do for a real monitor.
-    public static func hasHiDPI(_ modes: [DisplayMode]) -> Bool { usable(modes).contains { $0.hiDPI } }
+    /// Sharp text can switch when macOS lists a usable mode at the other density.
+    public static func canSwitchDensity(_ modes: [DisplayMode], fromHiDPI: Bool) -> Bool {
+        usable(modes).contains { $0.hiDPI != fromHiDPI }
+    }
 
     /// The panel's own shape. The largest mode usually shows it, but one outlier (a 4096×2160 mode on a
     /// 16:9 TV) would hide it, so of the three largest sizes the shape most modes share wins; a tie goes
