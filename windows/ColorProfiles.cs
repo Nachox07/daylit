@@ -170,6 +170,7 @@ static class ColorProfiles {
         if (!next.HasProfileWork) next.DefaultWas = def.Name;   // the first profile change: what was there before it
         if (!perUserWas) next.PerUserTurnedOn = true;
         next.Pending = file;
+        next.ProfileDone = false;
         if (willAssociate && !next.Added.Contains(file, StringComparer.OrdinalIgnoreCase)) next.Added.Add(file);
         if (!Keep(d, next)) {   // no record, no write
             Keep(d, previous ?? new ColorUndoRecord());
@@ -213,30 +214,26 @@ static class ColorProfiles {
 
     /// Remembers the monitor's color preset before Daylit first sends one. `was` is what the monitor shows now and must have
     /// been read (the caller does not send when it could not be). Call with `LockFor(d)` held, and report the write with
-    /// `PresetWritten`. False when the record could not be saved: then nothing is sent.
-    public static bool RememberPreset(Display d, int was, int sending) {
-        if (d.DevicePath == "") return false;
+    /// `PresetWritten`. Ok is false when the record could not be saved: then nothing is sent. AlreadyPending: this value was
+    /// sent before and not yet seen to show.
+    public static (bool Ok, bool AlreadyPending) RememberPreset(Display d, int was, int sending) {
+        if (d.DevicePath == "") return (false, false);
         var previous = Peek(d, out bool known, 5000);
-        if (!known) return false;
+        if (!known) return (false, false);
         var next = previous?.Clone() ?? new ColorUndoRecord();
         next.Name = d.Friendly;
-        if (!next.HasPresetWork) next.PresetWas = was;
-        next.PresetPending = sending;   // before the write: a crash in between still leaves a record
-        if (Keep(d, next)) return true;
+        bool already = next.BeforePresetSend(was, sending);   // pending before the write: a crash in between still leaves a record
+        if (Keep(d, next)) return (true, already);
         Keep(d, previous ?? new ColorUndoRecord());
-        return false;
+        return (false, already);
     }
 
-    /// After the send: the preset counts as Daylit's only when the monitor shows exactly what was sent. A refused write, or one
-    /// that shows something else, leaves what Daylit installed before untouched. (A failed save here is harmless: the record
-    /// still says "pending", which only ever reads as Daylit's own.) `shown` null (no answer) leaves it pending.
-    public static void PresetWritten(Display d, bool wrote, int? shown, int sent) {
+    /// After the send (ColorUndoRecord.AfterPresetSend has the rules: an unchanged or unreadable monitor is "unknown", never "refused").
+    /// A failed save here is harmless: the record still says "pending", which only ever reads as Daylit's own.
+    public static void PresetWritten(Display d, bool wrote, int? shown, int sent, int original, bool alreadyPending) {
         var u = Peek(d, out _, 5000);
         if (u == null) return;
-        if (!wrote || shown != null) {
-            u.PresetPending = null;
-            if (wrote && shown == sent) u.PresetLast = sent;
-        }
+        u.AfterPresetSend(wrote, shown, sent, original, alreadyPending);
         Keep(d, u);
     }
 
@@ -298,7 +295,7 @@ static class ColorProfiles {
             if (!task.IsCompleted) left.Add($"{label}: not finished in time");
             else if (task.Result is string why) left.Add($"{label}: {why}");
         }
-        var present = new HashSet<string>(list.Select(m => m.D.DevicePath), StringComparer.OrdinalIgnoreCase);
+        var present = new HashSet<string>(list.Select(m => m.D.DevicePath).Where(p => p != ""), StringComparer.OrdinalIgnoreCase);
         if (Monitor.TryEnter(recLock, 500)) {
             try { foreach (var (path, r) in Records) if (!present.Contains(path) && !r.IsEmpty) left.Add($"{(string.IsNullOrEmpty(r.Name) ? "a monitor" : r.Name)}: not connected"); }
             finally { Monitor.Exit(recLock); }

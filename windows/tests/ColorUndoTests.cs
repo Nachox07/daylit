@@ -124,7 +124,7 @@ public class ColorUndoTests {
 
     [Fact] public void ARefusedPresetSendThatLeftTheEarlierOneInPlaceStillRestoresIt() {
         // 5 -> 8 worked; 11 was sent and refused, so the monitor still shows 8, and the record still has 8 as Daylit's.
-        var u = Rec(); u.PresetPending = 11; var os = Os();
+        var u = Rec(); u.PresetPendings.Add(11); var os = Os();
         Assert.Null(ColorRestorer.Run(u, os));
         Assert.Equal(5, os.Preset);
     }
@@ -174,18 +174,26 @@ public class ColorUndoTests {
         Assert.Equal(["mine.icm"], u.Added);
     }
 
-    [Fact] public void PerUserProfilesAreTurnedOffAgainWhateverTheProfileShows() {
-        // Daylit turned per-user on; the user has since picked their own default. The switch is still Daylit's to undo.
-        var u = new ColorUndoRecord { PerUserTurnedOn = true, Last = "mine.icm" }; var os = Os(); os.Default = "theirs.icm";
+    [Fact] public void PerUserProfilesAreTurnedOffAgainAfterDaylitsProfileIsGone() {
+        var u = new ColorUndoRecord { PerUserTurnedOn = true, Last = "mine.icm" }; var os = Os();
         Assert.Null(ColorRestorer.Run(u, os));
         Assert.False(os.PerUser);
+        Assert.True(u.IsEmpty);
+    }
+
+    [Fact] public void PerUserProfilesStayOnWhenTheUserPickedTheirOwnProfile() {
+        // Daylit turned per-user on and installed mine.icm; the user then picked theirs.icm. Turning per-user off would hide it.
+        var u = new ColorUndoRecord { PerUserTurnedOn = true, Last = "mine.icm" }; var os = Os(); os.Default = "theirs.icm";
+        Assert.Null(ColorRestorer.Run(u, os));
+        Assert.True(os.PerUser);
+        Assert.DoesNotContain(os.Calls, c => c.StartsWith("peruser"));
         Assert.True(u.IsEmpty);
     }
 
     [Fact] public void AFailedPerUserResetIsStillOwedOnTheNextTry() {
         var u = new ColorUndoRecord { PerUserTurnedOn = true, Last = "mine.icm" }; var os = Os(); os.PerUserStuck = true;
         Assert.Equal(RestoreKind.Failed, ColorRestorer.RunKind(u, os).Kind);
-        os.Default = "system.icm";   // removing Daylit's profile exposed another one: not a "manual change"
+        os.Default = "system.icm";   // removing Daylit's profile exposed another one: not a choice by the user, Daylit's own profile was already taken off
         Assert.True(u.PerUserTurnedOn);
         os.PerUserStuck = false;
         Assert.Null(ColorRestorer.Run(u, os));
@@ -194,7 +202,7 @@ public class ColorUndoTests {
     }
 
     [Fact] public void ThePerUserQueryFailingKeepsTheRecord() {
-        var u = new ColorUndoRecord { PerUserTurnedOn = true }; var os = Os(); os.PerUserAnswers = false;
+        var u = new ColorUndoRecord { PerUserTurnedOn = true, Last = "mine.icm" }; var os = Os(); os.PerUserAnswers = false;
         Assert.Equal(RestoreKind.RetryLater, ColorRestorer.RunKind(u, os).Kind);
         Assert.True(u.PerUserTurnedOn);
     }
@@ -216,16 +224,90 @@ public class ColorUndoTests {
     [Fact] public void ARecordWithAllFieldsSurvivesAFileRoundTrip() {
         var dir = Directory.CreateTempSubdirectory().FullName;
         var path = Path.Combine(dir, "color-undo.json");
-        var r = Rec(); r.Pending = "p.icm"; r.PresetPending = 9; r.PerUserTurnedOn = true; r.Name = "Desk";
+        var r = Rec(); r.Pending = "p.icm"; r.PresetPendings.Add(9); r.PerUserTurnedOn = true; r.Name = "Desk";
         Assert.True(ColorUndoStore.Save(path, new() { ["x"] = r }));
         var back = ColorUndoStore.Load(path)["x"];
         Assert.Equal(5, back.PresetWas);
         Assert.Equal(8, back.PresetLast);
-        Assert.Equal(9, back.PresetPending);
+        Assert.Equal([9], back.PresetPendings);
         Assert.Equal("p.icm", back.Pending);
         Assert.True(back.PerUserTurnedOn);
         Assert.Equal("Desk", back.Name);
         Directory.Delete(dir, true);
+    }
+
+    [Fact] public void ASlowMonitorStillShowingTheOldPresetIsUnknownNotRefused() {
+        var u = new ColorUndoRecord();
+        bool already = u.BeforePresetSend(5, 8);
+        u.AfterPresetSend(wrote: true, shown: 5, sent: 8, original: 5, alreadyPending: already);   // both reads still show 5
+        Assert.Equal(5, u.PresetWas);
+        Assert.Equal([8], u.PresetPendings);
+        Assert.False(u.IsEmpty);
+        var os = Os(); os.Preset = 8;   // the monitor got there later
+        Assert.Null(ColorRestorer.Run(u, os));
+        Assert.Equal(5, os.Preset);
+    }
+
+    [Fact] public void ARefusalNeverClearsAnEarlierUnconfirmedPreset() {
+        var u = new ColorUndoRecord();
+        u.AfterPresetSend(true, null, 8, 5, u.BeforePresetSend(5, 8));   // 5 -> 8: no answer afterwards
+        bool already = u.BeforePresetSend(8, 11);                          // dark mode reads 8 and sends 11
+        u.AfterPresetSend(wrote: false, shown: null, sent: 11, original: 8, alreadyPending: already);
+        Assert.Equal(5, u.PresetWas);                                      // the original stays
+        Assert.Equal([8], u.PresetPendings);
+        Assert.False(u.IsEmpty);
+        var os = Os(); os.Preset = 8;
+        Assert.Null(ColorRestorer.Run(u, os));
+        Assert.Equal(5, os.Preset);
+    }
+
+    [Fact] public void ARefusalOfTheOnlyAttemptLeavesNothingBehind() {
+        var u = new ColorUndoRecord();
+        u.AfterPresetSend(false, null, 8, 5, u.BeforePresetSend(5, 8));
+        Assert.True(u.IsEmpty);
+    }
+
+    [Fact] public void AConfirmedPresetBecomesDaylitsAndThePendingListClears() {
+        var u = new ColorUndoRecord();
+        u.AfterPresetSend(true, null, 8, 5, u.BeforePresetSend(5, 8));
+        u.AfterPresetSend(true, 11, 11, 8, u.BeforePresetSend(8, 11));
+        Assert.Equal(11, u.PresetLast);
+        Assert.Empty(u.PresetPendings);
+        Assert.Equal(5, u.PresetWas);
+    }
+
+    [Fact] public void APresetThatShowsAnotherValueIsNotDaylits() {
+        var u = new ColorUndoRecord();
+        u.AfterPresetSend(true, 2, 8, 5, u.BeforePresetSend(5, 8));   // the user's own choice, 2, is showing
+        Assert.True(u.IsEmpty);
+    }
+
+    [Fact] public void AnOldRecordWhereDaylitTurnedPerUserOnIsMigrated() {
+        var dir = Directory.CreateTempSubdirectory().FullName;
+        var path = Path.Combine(dir, "color-undo.json");
+        File.WriteAllText(path, "{\"dev\":{\"PerUserWas\":false,\"DefaultWas\":\"orig.icm\",\"Last\":\"mine.icm\",\"Added\":[\"mine.icm\"]},\"dev2\":{\"PerUserWas\":true,\"DefaultWas\":\"a.icm\",\"Last\":\"b.icm\",\"Added\":[]}}");
+        var back = ColorUndoStore.Load(path);
+        Assert.True(back["dev"].PerUserTurnedOn);
+        Assert.Null(back["dev"].PerUserWas);
+        Assert.False(back["dev2"].PerUserTurnedOn);
+        var os = Os(); os.Assoc = ["orig.icm", "mine.icm"];
+        Assert.Null(ColorRestorer.Run(back["dev"], os));
+        Assert.False(os.PerUser);   // the migrated flag turned it off again
+        Directory.Delete(dir, true);
+    }
+
+    [Fact] public void TwoDisplaysWithTheSameKeyNeverMakeQuitThrow() {
+        var labels = QuitHelp.LabelsByKey([("", "One"), ("", "Two"), ("a", "Three")]);
+        Assert.Equal("One", labels[""]);
+        Assert.Equal("Three", labels["a"]);
+    }
+
+    [Fact] public void TheProcessExitWaitSharesQuitsDeadline() {
+        var now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(10, QuitHelp.WaitSeconds(10, null, now));
+        Assert.Equal(3, QuitHelp.WaitSeconds(10, now.AddSeconds(3), now));
+        Assert.Equal(0, QuitHelp.WaitSeconds(10, now.AddSeconds(-1), now));   // the quit already used it all
+        Assert.Equal(2, QuitHelp.WaitSeconds(2, now.AddSeconds(5), now));
     }
 
     [Fact] public void OneMonitorsLockDoesNotHoldUpAnother() {

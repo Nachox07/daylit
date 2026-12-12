@@ -1165,10 +1165,13 @@ static class ScreenOff {
 
     /// Every screen on the list is wanted back and attached now. Waits at most `waitSeconds` (10 by default) for a change under way (at exit
     /// this runs on the UI thread, which that change may be broadcasting to). Returns how many Windows did not take.
+    /// Set by Quit: the one deadline the quit's restore and the process exit's restore share.
+    public static DateTime? QuitBy;
+
     public static int RestoreAll(string why, int waitSeconds = 10) {
         List<string> keys; lock (gate) keys = list.Keys;
         if (keys.Count == 0) return 0;
-        if (!Monitor.TryEnter(op, TimeSpan.FromSeconds(waitSeconds))) { Log.Write($"display off: another change is still under way; nothing brought back ({why})"); return keys.Count; }
+        if (!Monitor.TryEnter(op, TimeSpan.FromSeconds(QuitHelp.WaitSeconds(waitSeconds, QuitBy, DateTime.UtcNow)))) { Log.Write($"display off: another change is still under way; nothing brought back ({why})"); return keys.Count; }
         try { return keys.Count(k => !Attach(k, why, force: true)); } finally { Monitor.Exit(op); }
     }
 

@@ -252,16 +252,18 @@ sealed partial class Controller {
         // be put back too, then every monitor's colors within what is left. What does not fit keeps its record for the next start.
         // The installer's quit (not the tray's) is an update: the next start writes the saved choice again, so the colors stay as they are.
         var budget = System.Diagnostics.Stopwatch.StartNew();
-        ColorProfiles.Closing = true;
-        ScreenOff.RestoreAll("quit", waitSeconds: 4);   // on the UI thread: the display change it broadcasts reaches our own windows directly
-        if (userQuit) {
-            var named = Mons.ToDictionary(m => m.D.DevicePath, m => m.Label, StringComparer.OrdinalIgnoreCase);
-            var now = Native.ActiveDisplays().Select(d => (D: d, Label: named.TryGetValue(d.DevicePath, out var l) ? l : d.Friendly != "" ? d.Friendly : d.Gdi.Replace(@"\\.\", ""))).ToList();
-            foreach (var m in Mons) if (!now.Any(x => string.Equals(x.D.DevicePath, m.D.DevicePath, StringComparison.OrdinalIgnoreCase))) now.Add((m.D, m.Label));
-            foreach (var left in ColorProfiles.RestoreAtQuit(now, TimeSpan.FromSeconds(Math.Max(1, 8 - budget.Elapsed.TotalSeconds)))) Log.Write($"color: not put back at quit, kept for the next launch: {left}");
-        }
-        tray.Visible = false; tray.Dispose();
-        app.Shutdown();
+        ScreenOff.QuitBy = DateTime.UtcNow.AddSeconds(8);   // one deadline for the screens, here and again at process exit
+        try {
+            ColorProfiles.Closing = true;
+            ScreenOff.RestoreAll("quit", waitSeconds: 4);   // on the UI thread: the display change it broadcasts reaches our own windows directly
+            if (userQuit) {
+                var named = QuitHelp.LabelsByKey(Mons.Select(m => (m.D.Key, m.Label)));
+                var now = Native.ActiveDisplays().Select(d => (D: d, Label: named.TryGetValue(d.Key, out var l) ? l : d.Friendly != "" ? d.Friendly : d.Gdi.Replace(@"\\.\", ""))).ToList();
+                foreach (var m in Mons) if (!now.Any(x => x.D.Key == m.D.Key)) now.Add((m.D, m.Label));
+                foreach (var left in ColorProfiles.RestoreAtQuit(now, TimeSpan.FromSeconds(Math.Max(1, 8 - budget.Elapsed.TotalSeconds)))) Log.Write($"color: not put back at quit, kept for the next launch: {left}");
+            }
+        } catch (Exception e) { Log.Write("quit: " + e); }   // nothing here may keep the app from closing
+        finally { tray.Visible = false; tray.Dispose(); app.Shutdown(); }
     }
 
     // MARK: timing
@@ -1152,7 +1154,7 @@ sealed partial class Controller {
             bool profileCleared = ColorRule.ProfileCleared(spec?.ColorProfile, spec?.ColorProfileDark, by);
             bool presetClearedNow = spec?.ColorPreset == null && (!by || spec?.ColorPresetDark == null);
             bool presetCleared = presetClearedNow && !idle;
-            if (presetClearedNow && idle && ColorProfiles.NeedsRestore(d, false, true)) idleWatch.Start();   // recovery runs when the user is back
+            if (presetClearedNow && idle && ColorProfiles.NeedsRestore(d, false, true)) { if (!wasIdle) { recorder.DropAll(); wasIdle = true; } idleWatch.Start(); }   // recovery runs when the user is back, even before the watcher's first tick
             if (!m.RestoreFailed && (profileCleared || presetCleared) && ColorProfiles.AnyChanges && ColorProfiles.NeedsRestore(d, profileCleared, presetCleared)) {
                 m.ColorWriting = true;
                 var (undone, wrote) = await Task.Run(() => {
@@ -1193,6 +1195,7 @@ sealed partial class Controller {
                 if (Equals(m.FailedPreset, settled)) continue;
                 if (idle) {   // the idle watcher ticks when the user is back; the new stretch still starts afresh now
                     mem.Preset = ColorRule.EnteredStretch(mem.Preset, period);
+                    if (!wasIdle) { recorder.DropAll(); wasIdle = true; }   // the user's return must start a tick even before the watcher's first one
                     idleWatch.Start();
                     continue;
                 }
@@ -1210,7 +1213,8 @@ sealed partial class Controller {
                             var a = ColorRule.Decide(send.ToString(), was?.ToString(), seen, period);
                             if (a != ColorRule.Action.Write) return (a, true, "");
                             if (was is not int original) return (a, false, "could not read the monitor's current preset, so it is left alone this time");   // no guessed original
-                            if (!ColorProfiles.RememberPreset(d, original, send)) return (a, false, "could not save the preset the monitor has now, so nothing was changed");   // no record, no write
+                            var (remembered, alreadyPending) = ColorProfiles.RememberPreset(d, original, send);
+                            if (!remembered) return (a, false, "could not save the preset the monitor has now, so nothing was changed");   // no record, no write
                             bool wrote = false; int? shown = null;
                             try {
                                 wrote = Ddc.SetRaw(key, Ddc.ColorPreset, send);
@@ -1218,7 +1222,7 @@ sealed partial class Controller {
                                     shown = Ddc.GetRaw(key, Ddc.ColorPreset);
                                     if (shown == original && original != send) { Thread.Sleep(250); shown = Ddc.GetRaw(key, Ddc.ColorPreset); }   // one short retry while it still shows the old value
                                 }
-                            } finally { ColorProfiles.PresetWritten(d, wrote, shown, send); }
+                            } finally { ColorProfiles.PresetWritten(d, wrote, shown, send, original, alreadyPending); }
                             return (a, wrote, "the monitor refused it");
                         } finally { Monitor.Exit(gate); }
                     } catch { return (ColorRule.Action.Write, false, "the monitor did not answer"); }

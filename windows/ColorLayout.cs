@@ -3,6 +3,7 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Daylit;
 
@@ -24,18 +25,44 @@ struct EnumType {
 sealed class ColorUndoRecord {
     public string? Name { get; set; }          // the monitor's name, for the log when it is not connected
     public bool PerUserTurnedOn { get; set; }  // Daylit turned per-user profiles on, so it turns them off again (checked on its own, whatever the profile shows)
+    public bool ProfileDone { get; set; }      // Daylit's own profile has been taken off the monitor; only then is turning per-user off safe whatever profile shows now
+    /// Only in records written by older versions (true: per-user profiles were on before Daylit). `Migrate` turns it into PerUserTurnedOn.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? PerUserWas { get; set; }
     public string? DefaultWas { get; set; }    // the default profile (file name) before Daylit first set one
     public string? Last { get; set; }          // the profile Daylit installed (read back)
     public string? Pending { get; set; }       // the profile Daylit is writing, not confirmed yet
     public List<string> Added { get; set; } = new();   // associations Daylit made
-    public int? PresetWas { get; set; }        // the DDC color preset (VCP 0x14) the monitor had before Daylit first sent one (always read, never guessed)
+    public int? PresetWas { get; set; }        // the DDC color preset (VCP 0x14) the monitor had before Daylit first sent one (always read, never guessed); kept until a confirmed restore or a confirmed change by the user
     public int? PresetLast { get; set; }       // the preset Daylit installed (read back)
-    public int? PresetPending { get; set; }    // the preset Daylit is sending, not confirmed yet
+    public List<int> PresetPendings { get; set; } = new();   // presets Daylit sent that the monitor has not been seen to show yet (a slow monitor takes a while): each still reads as Daylit's
     public bool HasProfileWork => Last != null || Pending != null || Added.Count > 0 || PerUserTurnedOn;
-    public bool HasPresetWork => PresetLast != null || PresetPending != null;
+    public bool HasPresetWork => PresetLast != null || PresetPendings.Count > 0;
     public bool IsEmpty => !HasProfileWork && !HasPresetWork;
+    /// An old record (PerUserWas) says per-user profiles were off before Daylit when it is false: Daylit turned them on.
+    public void Migrate() { if (PerUserWas == false) PerUserTurnedOn = true; PerUserWas = null; }
+
+    /// Before Daylit sends preset `sending` while the monitor shows `was`: the first change remembers `was` as the original;
+    /// the sent value is pending until the monitor is seen to show it. True when it was already pending (an earlier attempt).
+    public bool BeforePresetSend(int was, int sending) {
+        if (!HasPresetWork) PresetWas = was;
+        bool already = PresetPendings.Contains(sending);
+        if (!already) PresetPendings.Add(sending);
+        return already;
+    }
+
+    /// After the send, with what the monitor shows now (`shown`, null: no answer) and what it showed before (`original`).
+    /// Only exactly `sent` is Daylit's. The old value, or no answer, is unknown (a slow monitor), never a refusal: everything stays
+    /// pending and is confirmed by a later read. A refusal drops `sent` from the pending list only when it was not already
+    /// pending from an earlier attempt, and never touches PresetWas.
+    public void AfterPresetSend(bool wrote, int? shown, int sent, int original, bool alreadyPending) {
+        if (!wrote) { if (!alreadyPending) PresetPendings.Remove(sent); return; }
+        if (shown == sent) { PresetLast = sent; PresetPendings.Clear(); return; }
+        if (shown == null || shown == original) return;   // unknown
+        PresetPendings.Remove(sent);                      // it shows something else: that is not Daylit's
+    }
+
     public ColorUndoRecord Clone() => new() { Name = Name, PerUserTurnedOn = PerUserTurnedOn, DefaultWas = DefaultWas, Last = Last, Pending = Pending, Added = [.. Added],
-        PresetWas = PresetWas, PresetLast = PresetLast, PresetPending = PresetPending };
+        PresetWas = PresetWas, PresetLast = PresetLast, PresetPendings = [.. PresetPendings], ProfileDone = ProfileDone };
 }
 
 /// One lock per key (a monitor's device path), so a slow monitor never holds up another.
@@ -80,11 +107,11 @@ static class ColorRestorer {
         RestoreResult? bad = null;
         if (withProfile && u.HasProfileWork) {
             var r = Profile(u, os);
-            if (r.Kind == RestoreKind.Done) { u.Last = null; u.Pending = null; } else bad = r;   // done: a retry for the preset alone must not look at it again
+            if (r.Kind == RestoreKind.Done) { u.Last = null; u.Pending = null; u.ProfileDone = false; } else bad = r;   // done: a retry for the preset alone must not look at it again
         }
         if (withPreset && u.HasPresetWork) {
             var r = Preset(u, os);
-            if (r.Kind == RestoreKind.Done) { u.PresetLast = null; u.PresetPending = null; } else bad ??= r;
+            if (r.Kind == RestoreKind.Done) { u.PresetLast = null; u.PresetPendings.Clear(); } else bad ??= r;
         }
         return bad ?? new(RestoreKind.Done);
     }
@@ -112,8 +139,10 @@ static class ColorRestorer {
             if (left.Contains(file, StringComparer.OrdinalIgnoreCase)) problem ??= new(RestoreKind.Failed, $"\"{file}\" was still associated afterwards");
             else u.Added.Remove(file);
         }
-        if (u.PerUserTurnedOn) {   // its own record field: never decided from what the profile shows
-            if (os.PerUserOn() is not bool on) problem ??= new(RestoreKind.RetryLater, "Windows did not say whether per-user profiles are on");
+        if (mine) u.ProfileDone = true;   // Daylit's profile is off the monitor now: what shows next is not a change by the user
+        if (u.PerUserTurnedOn) {   // its own record field
+            if (!mine && !u.ProfileDone) u.PerUserTurnedOn = false;   // the user chose their own profile (C): turning per-user off would hide it, so that part of the record is dropped
+            else if (os.PerUserOn() is not bool on) problem ??= new(RestoreKind.RetryLater, "Windows did not say whether per-user profiles are on");
             else if (on && !os.SetPerUser(false)) problem ??= new(RestoreKind.Failed, "Windows would not turn per-user profiles back off");
             else if (on && os.PerUserOn() is not false) problem ??= new(RestoreKind.Failed, "per-user profiles were not off afterwards");
             else u.PerUserTurnedOn = false;
@@ -123,7 +152,7 @@ static class ColorRestorer {
 
     static RestoreResult Preset(ColorUndoRecord u, IColorOs os) {
         if (os.ReadPreset() is not int now) return new(RestoreKind.RetryLater, "the monitor did not answer for its color preset (the record stays, to be tried again)");
-        bool mine = now == u.PresetLast || now == u.PresetPending;
+        bool mine = now == u.PresetLast || u.PresetPendings.Contains(now);
         if (mine && u.PresetWas is int was && was != now) {   // still what Daylit installed: put the original back
             if (!os.WritePreset(was)) return new(RestoreKind.Failed, "the monitor would not take its original color preset back");
             if (os.ReadPreset() is not int back) return new(RestoreKind.RetryLater, "the monitor did not answer after taking its original color preset back");
@@ -141,7 +170,9 @@ static class ColorUndoStore {
         try {
             if (!File.Exists(path)) return new(StringComparer.OrdinalIgnoreCase);
             var d = JsonSerializer.Deserialize<Dictionary<string, ColorUndoRecord>>(File.ReadAllText(path));
-            return d == null ? new(StringComparer.OrdinalIgnoreCase) : new(d, StringComparer.OrdinalIgnoreCase);
+            if (d == null) return new(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in d.Values) r.Migrate();
+            return new(d, StringComparer.OrdinalIgnoreCase);
         } catch { return new(StringComparer.OrdinalIgnoreCase); }
     }
 
@@ -156,4 +187,19 @@ static class ColorUndoStore {
             return true;
         } catch { return false; }
     }
+}
+
+/// Small pure helpers for Quit.
+static class QuitHelp {
+    /// Label by display identity (`Display.Key`: device path, or adapter and target ids when there is none). The first one wins,
+    /// so two displays that share a key can never make Quit throw.
+    public static Dictionary<string, string> LabelsByKey(IEnumerable<(string Key, string Label)> items) {
+        var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (k, l) in items) d.TryAdd(k, l);
+        return d;
+    }
+
+    /// How long a wait may last: what was asked, but never past the one deadline Quit and the process exit share.
+    public static double WaitSeconds(double asked, DateTime? by, DateTime now) =>
+        by is { } t ? Math.Min(asked, Math.Max(0, (t - now).TotalSeconds)) : asked;
 }
