@@ -23,6 +23,7 @@ public class ParityTests {
         ["display-off.json"] = DisplayOffCases,
         ["dim-below.json"] = DimBelowCases,
         ["soft-dim.json"] = SoftDimCases,
+        ["warmth.json"] = WarmthCases,
         ["motion.json"] = MotionCases,
         ["shortcuts.json"] = ShortcutCases,
         ["sleep-screens.json"] = SleepScreensCases,
@@ -125,6 +126,34 @@ public class ParityTests {
             case "parseField":
                 var (ok, value) = DimBelow.ParseField(Str(i["text"]));
                 return new JsonObject { ["ok"] = ok, ["value"] = value };
+            default: throw new UnknownFunction(fn);
+        }
+    }
+
+    static JsonNode? WarmthCases(string fn, JsonObject i) {
+        static JsonNode Rgb((double r, double g, double b) f) => new JsonObject { ["r"] = f.r, ["g"] = f.g, ["b"] = f.b };
+        switch (fn) {
+            case "retryDue": return Warmth.RetryDue(OptNum(i["failedAt"]), Num(i["now"]));
+            case "shouldWrite": return Warmth.ShouldWrite(Num(i["next"]), Num(i["written"]), Bool(i["held"]), Bool(i["tintHeld"]), Bool(i["eased"]));
+            case "elevation": return Warmth.Elevation(OptNum(i["location"]), OptNum(i["home"]), OptNum(i["homeAge"]));
+            case "effective": return Warmth.Effective(OptNum(i["v"]));
+            case "amount": return Warmth.Amount(Num(i["elevation"]), Bool(i["nightOnly"]));
+            case "degree": return Warmth.Degree(OptNum(i["strength"]), Num(i["amount"]));
+            case "factors": return Rgb(Warmth.Factors(Num(i["degree"])));
+            case "step": return Warmth.Step(Num(i["current"]), Num(i["target"]), Num(i["seconds"]));
+            case "changed": return Warmth.Changed(Num(i["applied"]), Num(i["next"]));
+            case "tableFactors": return Rgb(Warmth.TableFactors(Num(i["dim"]), Num(i["degree"])));
+            case "monotonic":
+                return i["nightOnly"]!.AsArray().All(n => {
+                    bool night = (bool)n!;
+                    double last = 0;
+                    for (int k = 0; k <= 120; k++) {
+                        double a = Warmth.Amount(30 - k * 0.5, night);
+                        if (a < last) return false;
+                        last = a;
+                    }
+                    return last == 1;
+                });
             default: throw new UnknownFunction(fn);
         }
     }
@@ -232,8 +261,18 @@ public class ParityTests {
                 return new JsonArray(ShortcutList.Rows(Bool(i["inputSwitching"]), Bool(i["volume"]), OptStr(i["usbName"]))
                     .Select(r => (JsonNode)new JsonArray(r.Title, ShortcutList.Key(r.Shortcut), r.Available, r.Note)).ToArray());
             case "powerTarget":
-                var t = ShortcutList.PowerTarget(Int(i["heldOff"]), i["candidates"]!.AsArray().Select(Int).ToList(), OptInt(i["focused"]));
-                return t is null ? null : t == ShortcutList.Restore ? "restore" : t;
+                var t = ShortcutList.PowerTarget(Int(i["heldOff"]), i["candidates"]!.AsArray().Select(Int).ToList(), OptInt(i["focused"]), OptInt(i["targetShown"]), OptInt(i["targetHeld"]));
+                return t is null ? null : t < 0 ? new JsonObject { ["restore"] = -t - 1 } : (JsonNode)t.Value;
+            case "keyAction":
+                var a = ShortcutList.KeyActionFor(Int(i["heldOff"]), OptInt(i["targetShown"]), OptInt(i["targetHeld"]));
+                return a.Kind switch {
+                    ShortcutList.KeyKind.RestoreAll => "restoreAll", ShortcutList.KeyKind.ByFocus => "byFocus",
+                    ShortcutList.KeyKind.Restore => new JsonObject { ["restore"] = a.Index }, _ => new JsonObject { ["turnOff"] = a.Index },
+                };
+            case "turnOffDetail": return ShortcutList.TurnOffDetail(OptStr(i["name"]));
+            case "targetIndex":
+                return TurnOffTarget.Index(OptStr(i["target"]), OptStr(i["label"]), i["others"]!.AsArray().Select(Str).ToList(), i["names"]!.AsArray().Select(Str).ToList());
+            case "targetValue": return TurnOffTarget.Value(OptStr(i["match"]), Str(i["name"]));
             default: throw new UnknownFunction(fn);
         }
     }
@@ -353,6 +392,8 @@ public class ParityTests {
                 return Saved(() => ConfigPatch.SetLevels(levels, Str(i["display"]), Str(i["suggestedMatch"]), original));
             case "setCheckUpdates":
                 return Saved(() => ConfigPatch.SetCheckUpdates(Bool(i["on"]), original));
+            case "setTurnOffTarget":
+                return Saved(() => ConfigPatch.SetTurnOffTarget(OptStr(i["target"]), original));
             case "setSleepScreens":
                 return Saved(() => ConfigPatch.SetSleepScreens(Int(i["delay"]), Bool(i["wakeOnDevices"]), original));
             case "apply":
@@ -361,6 +402,7 @@ public class ParityTests {
                     new SettingsEdit.Monitor(Str(m["name"]), Str(m["suggestedMatch"]), Str(m["label"]), Int(m["day"]), Int(m["blindDown"]), Int(m["night"])) {
                         ColorEditable = Bool(m["colorEditable"]), ColorProfile = OptStr(m["colorProfile"]), ColorProfileDark = OptStr(m["colorProfileDark"]),
                         ColorPreset = OptInt(m["colorPreset"]), ColorPresetDark = OptInt(m["colorPresetDark"]), ColorByAppearance = Bool(m["colorByAppearance"]),
+                        Warmth = OptInt(m["warmth"]), WarmthEditable = Bool(m["warmthEditable"]), WarmthNightOnly = Bool(m["warmthNightOnly"]), WarmthNightOnlyEditable = Bool(m["warmthNightOnlyEditable"]),
                     }).ToList();
                 var edit = new SettingsEdit(Str(e["source"]), OptNum(e["latitude"]), OptNum(e["longitude"]), monitors, OptStr(e["haURL"]) ?? "",
                                             OptStr(e["autoSwitch"]) ?? "", OptStr(e["sun"]) ?? "", OptStr(e["cover"]) ?? "", OptStr(e["lights"]) ?? "");

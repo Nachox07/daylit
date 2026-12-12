@@ -170,7 +170,7 @@ and when night starts, and shows each step with the numbers right now
 - **Monitor volume**: a speaker slider in the monitor's card and `⌃⌥⌘→/←` (Windows `Ctrl+Alt+Right/Left`) keys, over DDC/CI, only
   for monitors that report a volume ([details](docs/setup.md#monitor-volume)).
 - **Turn a monitor's picture off and keep its USB on**: the monitor's power button also kills its USB hub (webcam, Ethernet).
-  *Turn Off (Keep USB)* in the gear menu (under the monitor's name when there are several), `⌃⌥⌘O` / `Ctrl+Alt+O` and on macOS `Daylit --display off <screen>` take the screen out
+  *Turn Off (Keep USB)* in the gear menu (under the monitor's name when there are several), `⌃⌥⌘O` / `Ctrl+Alt+O` (on the screen with the active window, or on a monitor you choose in Settings → Keyboard Shortcuts) and on macOS `Daylit --display off <screen>` take the screen out
   of the desktop instead, so it goes to standby with USB on. Macs use a private call, Windows detaches the display; the last
   active screen is never turned off (a closed laptop lid leaves the Mac asleep and offline with no screen), so asking for it
   puts the screens to sleep instead, which keeps the computer awake, the same as *Sleep Screens* in the gear menu,
@@ -188,6 +188,12 @@ and when night starts, and shows each step with the numbers right now
   (Settings → Brightness shows the box only for such a monitor) lets the slider, the keys and automatic mode dim the
   picture itself: 100 is the full picture, 0 keeps 10 % of its light. It never turns the picture black, is off
   while the display is in HDR, and does nothing without the key ([details](docs/setup.md#software-brightness)).
+- **Warmer colours in the evening**, optional: a per-monitor `warmth` (0–100, Settings → Brightness → More → *Evening warmth*, or
+  `"warmth": 60` in the config, with `"warmthNightOnly": true` to wait until the sun has set) takes blue, and a little green, out
+  of the picture as the sun goes down, and puts it back through dawn. It follows the sun's elevation only (not the blind or the
+  room lights), glides slowly, adds to the monitor's dimming in the same colour table (so it also works with *Dim below
+  minimum* and *Software brightness*), and is off while a display is in HDR, with the key missing, or in daylight. Use it or the
+  system's own night mode (macOS Night Shift, Windows Night light) for a monitor, not both ([details](docs/setup.md#evening-warmth)).
 - **USB switch (macOS)**, optional (`usbSwitch` in the config): one gear-menu item (`Turn Off <name>` / `Turn On <name>`), `⌃⌥⌘U` and
   `Daylit --usb status|off|on` switch the USB power of chosen devices (say a mic and a webcam on a monitor's hub) off and on
   together through `uhubctl`, leaving the rest of the hub (Ethernet) up and refusing a port that also carries anything else. Daylit
