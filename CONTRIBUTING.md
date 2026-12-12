@@ -89,7 +89,7 @@ monitors, two and three linked, one set by hand, none; no hardware and no Home A
 pull request that changes the UI shows the before and after in GitHub's image diff (side by side,
 swipe, onion skin).
 
-CI renders them on every push, and again in the release jobs, and compares with the baselines
+CI renders them in each platform's build and release jobs and compares with the baselines
 (`mac/snapshots.sh` and `windows/snapshots.ps1`, the same scripts for both workflows): an image fails when more than 0.5%
 of its pixels change (anti-aliasing noise stays well below). The `snapshots-mac` /
 `snapshots-windows` artifacts of the run hold the new renders and, for a failure, `diff-*.png`
@@ -105,16 +105,20 @@ gh run download <run-id> -n snapshots-windows -D windows/tests/Snapshots
 git add mac/Tests/Snapshots windows/tests/Snapshots && git commit -m "UI snapshots: <what changed>"
 ```
 
+To record one platform, add `-f platform=macos` or `-f platform=windows` and download only that
+platform's artifact. In the Actions form, choose the platform and keep `record` checked. Clear
+`record` to compare snapshots on both platforms.
+
 Locally: `Daylit --render-snapshots <dir>` and `Daylit --compare-snapshots <baseline> <dir>`
 (Windows: pipe to `Out-String`). The Mac's Liquid Glass is not part of the snapshots: they draw a
 plain background so they look the same on every macOS version.
 
 ## Rules for every change
 
-- **Tests pass and 0 errors before you push**, and on macOS 0 warnings too. CI tests and builds both apps on every push
-  (`.github/workflows/build.yml`). The macOS job runs on `macos-15`, which can have an older Swift than a
-  current Mac, and it is stricter about the main actor: don't give a SwiftUI `@State` a default
-  value that reads `@MainActor` state; pass it in from the caller instead.
+- **Tests pass and 0 errors before you push**, and on macOS 0 warnings too. The build workflow runs both apps
+  on pushes to `main` and selects the affected platforms on pull requests. The macOS job runs on
+  `macos-15`, which can have an older Swift than a current Mac, and it is stricter about the main actor:
+  don't give a SwiftUI `@State` a default value that reads `@MainActor` state; pass it in from the caller instead.
 - **Keep the two apps in step.** A behaviour change lands in both, or the README says why not
   (for example, `control` is macOS only).
 - **Never handle a Home Assistant token** in code, logs, tests, screenshots or commits. The token
@@ -133,9 +137,9 @@ or when the checks themselves rewrite a committed file; the `parity` workflow re
 pull request. `--quick` skips the builds. It finds `dotnet` on the `PATH` or in `~/.dotnet`. On Windows, run the
 two `dotnet` commands above.
 
-CI on the pull request adds what a Mac cannot check locally: the UI snapshot comparison (baselines come
-from CI's machines), the universal Mac build and the Windows build on Windows, all with 0 warnings. A change
-is done when `scripts/check.sh` passes and the pull request's checks are green.
+For each affected platform, pull request CI compares UI snapshots and checks the universal Mac build or the
+Windows build on Windows, with 0 warnings. Shared build inputs run both jobs. Documentation-only changes
+skip both app jobs. A change is done when `scripts/check.sh` passes and the pull request's checks are green.
 
 ### Parity guard
 

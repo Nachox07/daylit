@@ -20,15 +20,31 @@ enum Log {
         let line = fmt.string(from: Date()) + " " + msg + "\n"
         q.async {
             let fm = FileManager.default
-            try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? Int, size > 512 * 1024 {
-                let old = url.appendingPathExtension("old")
-                try? fm.removeItem(at: old); try? fm.moveItem(at: url, to: old)
-            }
-            if let h = try? FileHandle(forWritingTo: url) {
-                h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
-            } else {
-                try? Data(line.utf8).write(to: url)
+            let folder = url.deletingLastPathComponent()
+            let old = url.appendingPathExtension("old")
+            let folderMode: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+            let fileMode: [FileAttributeKey: Any] = [.posixPermissions: 0o600]
+            do {
+                try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: folderMode)
+                // Tighten permissions on logs made by earlier versions before appending or rotating.
+                try fm.setAttributes(folderMode, ofItemAtPath: folder.path)
+                // A locked rotated log must not stop appends to the current log.
+                if fm.fileExists(atPath: old.path) { try? fm.setAttributes(fileMode, ofItemAtPath: old.path) }
+                if fm.fileExists(atPath: url.path) {
+                    try fm.setAttributes(fileMode, ofItemAtPath: url.path)
+                    if let size = (try fm.attributesOfItem(atPath: url.path))[.size] as? Int, size > 512 * 1024 {
+                        try? fm.removeItem(at: old); try? fm.moveItem(at: url, to: old)
+                    }
+                }
+                if !fm.fileExists(atPath: url.path) {
+                    guard fm.createFile(atPath: url.path, contents: nil, attributes: fileMode) else { return }
+                }
+                let h = try FileHandle(forWritingTo: url)
+                defer { try? h.close() }
+                try h.seekToEnd()
+                try h.write(contentsOf: Data(line.utf8))
+            } catch {
+                // Skip the line if the log cannot be kept private or written.
             }
         }
     }

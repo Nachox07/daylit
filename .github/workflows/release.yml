@@ -74,6 +74,8 @@ jobs:
             exit 1
           fi
           codesign -dv "$RUNNER_TEMP/Daylit.app" 2>&1 | grep -E 'Authority|Identifier' || true
+      - name: Test snapshot comparison without baselines
+        run: python3 -I scripts/test_snapshot_compare.py "$RUNNER_TEMP/Daylit.app/Contents/MacOS/Daylit"
       - name: UI snapshots
         run: mac/snapshots.sh "$RUNNER_TEMP/Daylit.app" "$RUNNER_TEMP/snapshots"
       - name: Upload UI snapshots (renders, and diff-*.png when they differ)
@@ -83,6 +85,9 @@ jobs:
           name: snapshots-mac
           path: ${{ runner.temp }}/snapshots
           if-no-files-found: ignore
+      - name: Check that the build left tracked files unchanged
+        if: ${{ !cancelled() }}
+        run: git diff --exit-code --name-status HEAD --
       - name: Zip (ditto keeps the signature)
         env:
           VERSION: ${{ needs.version.outputs.version }}
@@ -113,6 +118,8 @@ jobs:
         run: |
           dotnet publish windows/Daylit.csproj -c Release -o out --nologo "-p:Version=$env:VERSION" -p:DebugType=none
           Remove-Item out/*.pdb -ErrorAction SilentlyContinue
+      - name: Test snapshot comparison without baselines
+        run: python -I scripts/test_snapshot_compare.py ./out/Daylit.exe
       - name: UI snapshots
         shell: pwsh
         run: ./windows/snapshots.ps1 ./out/Daylit.exe (Join-Path $env:RUNNER_TEMP 'snapshots')
@@ -123,6 +130,9 @@ jobs:
           name: snapshots-windows
           path: ${{ runner.temp }}/snapshots
           if-no-files-found: ignore
+      - name: Check that the build left tracked files unchanged
+        if: ${{ !cancelled() }}
+        run: git diff --exit-code --name-status HEAD --
       - name: Zip
         shell: pwsh
         env:

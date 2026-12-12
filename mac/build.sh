@@ -3,6 +3,7 @@
 # Output: ~/Applications/Daylit.app, or the folder given as the first argument. Tests: swift test.
 # DAYLIT_VERSION sets the app version (releases pass the tag); DAYLIT_UNIVERSAL=1 builds for both
 # Apple silicon and Intel (release downloads), otherwise only for this Mac's architecture.
+# DAYLIT_SCRATCH selects the SwiftPM scratch directory (the local check uses a fresh one).
 set -e
 cd "$(dirname "$0")"
 OUT="${1:-$HOME/Applications}"
@@ -10,14 +11,16 @@ APP="$OUT/Daylit.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # Package.swift sets macOS 14 as the minimum, so the binary runs there whatever SDK builds it.
 VERSION="${DAYLIT_VERSION:-0.0.0}"   # 0.0.0 = a local build; the log calls it "dev"
-ARCHS=""
-[ "${DAYLIT_UNIVERSAL:-0}" = 1 ] && ARCHS="--arch arm64 --arch x86_64"
-swift build -c release --product Daylit $ARCHS
+set -- -c release
+if [ "${DAYLIT_UNIVERSAL:-0}" = 1 ]; then set -- "$@" --arch arm64 --arch x86_64; fi
+if [ -n "${DAYLIT_SCRATCH:-}" ]; then set -- "$@" --scratch-path "$DAYLIT_SCRATCH"; fi
+swift build "$@" --product Daylit
+BIN_DIR=$(swift build "$@" --show-bin-path)
 # A copy of this app that is running when its files are replaced loses its Local Network access
 # (every Home Assistant call fails as "offline" until it restarts), so quit it now and reopen it below.
 RUNNING=$(pgrep -f "$APP/Contents/MacOS/Daylit" || true)
 if [ -n "$RUNNING" ]; then kill $RUNNING; while pgrep -f "$APP/Contents/MacOS/Daylit" >/dev/null; do sleep 0.2; done; fi
-cp "$(swift build -c release --show-bin-path $ARCHS)/Daylit" "$APP/Contents/MacOS/Daylit"
+cp "$BIN_DIR/Daylit" "$APP/Contents/MacOS/Daylit"
 cp AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"   # made by packaging/icon/make.sh
 cat > "$APP/Contents/Info.plist" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
