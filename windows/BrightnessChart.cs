@@ -215,11 +215,15 @@ sealed class BrightnessChart : StackPanel {
         internal (double Minimum, double Maximum, bool CanEdit) ActiveRange {
             get {
                 var t = c.tuning();
+                double current = ActiveDay ? t.SunDay : t.SunNight;
                 double other = ActiveDay ? t.SunNight : t.SunDay;
                 double low = Chart.Lowest, high = Chart.Highest(ActiveDay);
                 double min = Chart.KeepClear(low, ActiveDay, other), max = Chart.KeepClear(high, ActiveDay, other);
-                // Exact values can temporarily leave no room for this handle.
-                return min >= low && max <= high ? (min, max, true) : (low, high, false);
+                if (min > high || max < low) return (current, current, false);
+                // Use reachable half-degree bounds, but include a current value typed in Exact values.
+                min = Math.Ceiling(min / Chart.SmallStep) * Chart.SmallStep;
+                max = Math.Floor(max / Chart.SmallStep) * Chart.SmallStep;
+                return (Math.Min(min, current), Math.Max(max, current), true);
             }
         }
         /// Its sun height and what it means today: "12 degrees, Full brightness today 06:52 – 21:14".
@@ -458,6 +462,7 @@ sealed class BrightnessChart : StackPanel {
             var range = plot.ActiveRange;
             if (!range.CanEdit) throw new InvalidOperationException("The other threshold leaves no room for this handle.");
             if (!double.IsFinite(value) || value < range.Minimum || value > range.Maximum) throw new ArgumentOutOfRangeException(nameof(value));
+            if (value == plot.ActiveValue) return;   // Keep the precision of a value typed in Exact values.
             plot.SetActive(value);
         }
 
