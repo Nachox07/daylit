@@ -414,7 +414,7 @@ extension HUD {
         p.contentView = NSHostingView(rootView: HUDMessageView(text: text).frame(width: size.width, height: size.height))
         if let cv = p.contentView { roundCorners(cv, 18) }
         let f = screen.frame
-        p.setFrame(NSRect(x: f.midX - size.width / 2, y: f.minY + f.height * 0.12, width: size.width, height: size.height), display: true)
+        p.setFrame(NSRect(x: f.midX - size.width / 2, y: f.minY + f.height * 0.12 + 84, width: size.width, height: size.height), display: true)   // above the level indicator (70 high), which a held key shows at the same time
         p.orderFrontRegardless()
         let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         NSAnimationContext.runAnimationGroup { $0.duration = reduce ? 0 : Motion.fadeInSeconds; $0.timingFunction = Glide.timing; p.animator().alphaValue = 1 }

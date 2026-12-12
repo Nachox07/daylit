@@ -7,6 +7,11 @@
     {"name": "a failed turn on with no specific reason suggests the cable", "fn": "pictureFailed", "in": {"turningOn": true, "monitor": "Dell U2723QE", "reason": null}, "out": "Dell U2723QE didn't turn back on. Try again, or unplug and replug its cable."},
     {"name": "a specific reason from the check is shown as it is", "fn": "pictureFailed", "in": {"turningOn": false, "monitor": "Dell U2723QE", "reason": "TV mode is on. Turn it off first."}, "out": "TV mode is on. Turn it off first."},
     {"name": "a blank reason counts as none", "fn": "pictureFailed", "in": {"turningOn": true, "monitor": "Dell U2723QE", "reason": "  "}, "out": "Dell U2723QE didn't turn back on. Try again, or unplug and replug its cable."},
+    {"name": "two displays sharing one screen get their own explanation, not DDC/CI advice", "fn": "duplicateScreen", "in": {"monitor": "Dell U2723QE"}, "out": "Dell U2723QE is in Duplicate mode, so Daylit can't control it. Switch to Extend mode and try again."},
+    {"name": "a shortcut that cannot tell which screen to turn off says so", "fn": "screenUnclear", "in": {}, "out": "Daylit can't tell which screen to turn off. Click a window on a single screen and try again."},
+    {"name": "a first failure is always told", "fn": "canTellAgain", "in": {"secondsSinceLast": null, "length": 80}, "out": true},
+    {"name": "a failure right after the last message is not repeated on top of it", "fn": "canTellAgain", "in": {"secondsSinceLast": 1, "length": 80}, "out": false},
+    {"name": "a failure after the last message could be read is told again", "fn": "canTellAgain", "in": {"secondsSinceLast": 5, "length": 80}, "out": true},
     {"name": "a short message stays at least 3 seconds", "fn": "holdSeconds", "in": {"length": 10}, "out": 3},
     {"name": "a long message stays 8 seconds at most", "fn": "holdSeconds", "in": {"length": 400}, "out": 8},
     {"name": "a message of 100 characters stays 6 seconds", "fn": "holdSeconds", "in": {"length": 100}, "out": 6}

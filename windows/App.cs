@@ -446,12 +446,12 @@ sealed partial class Controller {
     /// to another monitor since the click, or one that is gone or shares its name, gets nothing.
     public void SwitchInput(Mon m, int value) {
         if (m.Inputs.FirstOrDefault(c => c.Value == value) is not { Name: { } name }) return;
-        var key = m.Key; var label = m.Label;
+        var key = m.Key; var label = m.Label; var gdi = m.D.Gdi;
         var ui = SynchronizationContext.Current;
         _ = Task.Run(() => {
             bool ok; try { ok = Ddc.SetInput(key, value); } catch { ok = false; }
             Log.Write(ok ? $"input: {label} switched to {name} ({value})" : $"input: {label} did not take {name} ({value}), or it is not the same single monitor any more");
-            if (!ok) Tell(ui, ActionFeedback.InputFailed(label, name));
+            if (!ok) Tell(ui, () => SharesScreen(gdi) ? ActionFeedback.DuplicateScreen(label) : ActionFeedback.InputFailed(label, name));
         });
     }
 
@@ -480,16 +480,24 @@ sealed partial class Controller {
         m.WriteVolumeSoon(Math.Clamp(v, 0, 100), ok => {
             if (panel.IsVisible) panel.Sync();
             // Once per run of failures (a held key would repeat it); a write that works re-arms it.
-            if (ok) volumeToldFor.Remove(m.Key);
-            else if (volumeToldFor.Add(m.Key)) osd.Message(ActionFeedback.VolumeFailed(m.Label), m.D.Gdi);
+            if (ok) return;
+            var text = SharesScreen(m.D.Gdi) ? ActionFeedback.DuplicateScreen(m.Label) : ActionFeedback.VolumeFailed(m.Label);
+            // Not again on top of a message still being read (a held key fails on every press).
+            double? since = volumeToldAt.TryGetValue(m.Key, out var at) ? (DateTime.UtcNow - at).TotalSeconds : null;
+            if (!ActionFeedback.CanTellAgain(since, text)) return;
+            volumeToldAt[m.Key] = DateTime.UtcNow;
+            osd.Message(text, m.D.Gdi);
         });
     }
 
-    readonly HashSet<string> volumeToldFor = [];   // monitors whose volume failure the user was told about
+    readonly Dictionary<string, DateTime> volumeToldAt = [];   // monitor -> when its volume failure was last shown
 
-    /// Says `text` on the indicator from any thread (`ui`: the UI thread's context, null when there is none).
-    void Tell(SynchronizationContext? ui, string text) {
-        if (ui != null) ui.Post(_ => osd.Message(text, ""), null); else osd.Message(text, "");
+    /// True when another display shares this screen (Duplicate mode): Daylit sends such a monitor nothing (Ddc.WithIdentity).
+    bool SharesScreen(string gdi) => lastFound.Count(x => x.Gdi == gdi) > 1;
+
+    /// Says what `text` returns on the indicator, on the UI thread (`ui`: its context, null when there is none).
+    void Tell(SynchronizationContext? ui, Func<string> text) {
+        if (ui != null) ui.Post(_ => osd.Message(text(), ""), null); else osd.Message(text(), "");
     }
 
     /// Ctrl+Alt+→ / ←: the volume of the monitor with the active window (else the first with a volume), one step.
@@ -532,7 +540,7 @@ sealed partial class Controller {
         if (ScreenOff.AnyOff) { RunPicture("turn on", "The screen", true, () => ScreenOff.RestoreAll("shortcut") == 0 ? null : ""); return; }
         var gdi = Win.ForegroundScreen();
         var here = lastFound.Where(x => x.Gdi == gdi).ToList();
-        if (here.Count != 1) { Log.Write("display off: the active window's screen is not a single display; nothing turned off"); return; }
+        if (here.Count != 1) { Log.Write("display off: the active window's screen is not a single display; nothing turned off"); osd.Message(ActionFeedback.ScreenUnclear, ""); return; }
         var d = here[0];
         TurnOffPicture(d.Key, Mons.FirstOrDefault(x => x.Key == d.Key)?.Label ?? (d.Friendly != "" ? d.Friendly : d.Gdi));
     }

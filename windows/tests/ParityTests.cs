@@ -158,6 +158,9 @@ public class ParityTests {
         "inputFailed" => ActionFeedback.InputFailed(Str(i["monitor"]), Str(i["input"])),
         "volumeFailed" => ActionFeedback.VolumeFailed(Str(i["monitor"])),
         "pictureFailed" => ActionFeedback.PictureFailed(Bool(i["turningOn"]), Str(i["monitor"]), OptStr(i["reason"])),
+        "duplicateScreen" => ActionFeedback.DuplicateScreen(Str(i["monitor"])),
+        "screenUnclear" => ActionFeedback.ScreenUnclear,
+        "canTellAgain" => ActionFeedback.CanTellAgain(i["secondsSinceLast"] is null ? null : Num(i["secondsSinceLast"]), new string('x', Int(i["length"]))),
         "holdSeconds" => ActionFeedback.HoldSeconds(new string('x', Int(i["length"]))),
         _ => throw new UnknownFunction(fn),
     };

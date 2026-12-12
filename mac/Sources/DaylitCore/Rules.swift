@@ -1027,6 +1027,21 @@ public enum ActionFeedback {
                          : "\(monitor) didn't turn off. Try again in a moment."
     }
 
+    /// Windows only in practice (macOS has no Duplicate mode that hides the monitor): two displays share one screen, so the
+    /// monitor cannot be told apart and Daylit sends it nothing. DDC/CI is not the cause, so it is not named.
+    public static func duplicateScreen(monitor: String) -> String {
+        "\(monitor) is in Duplicate mode, so Daylit can't control it. Switch to Extend mode and try again."
+    }
+
+    /// The shortcut cannot tell which screen to turn off (the active window's screen is a mirrored pair, or unknown).
+    public static let screenUnclear = "Daylit can't tell which screen to turn off. Click a window on a single screen and try again."
+
+    /// A failure message may show again once the last one had time to be read: `secondsSinceLast` nil is never shown.
+    public static func canTellAgain(secondsSinceLast: Double?, text: String) -> Bool {
+        guard let s = secondsSinceLast else { return true }
+        return s >= holdSeconds(text)
+    }
+
     /// How long the message stays: time to read it, 3 to 8 seconds.
     public static func holdSeconds(_ text: String) -> Double { min(8, max(3, Double(text.count) * 0.06)) }
 }

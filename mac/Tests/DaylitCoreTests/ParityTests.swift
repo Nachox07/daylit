@@ -147,6 +147,9 @@ final class ParityTests: XCTestCase {
         case "inputFailed": return ActionFeedback.inputFailed(monitor: str(i["monitor"]), input: str(i["input"]))
         case "volumeFailed": return ActionFeedback.volumeFailed(monitor: str(i["monitor"]))
         case "pictureFailed": return ActionFeedback.pictureFailed(turningOn: bool(i["turningOn"]), monitor: str(i["monitor"]), reason: optStr(i["reason"]))
+        case "duplicateScreen": return ActionFeedback.duplicateScreen(monitor: str(i["monitor"]))
+        case "screenUnclear": return ActionFeedback.screenUnclear
+        case "canTellAgain": return ActionFeedback.canTellAgain(secondsSinceLast: (i["secondsSinceLast"] as? NSNumber)?.doubleValue, text: String(repeating: "x", count: int(i["length"])))
         case "holdSeconds": return ActionFeedback.holdSeconds(String(repeating: "x", count: int(i["length"])))
         default: throw UnknownFunction(fn: fn)
         }
