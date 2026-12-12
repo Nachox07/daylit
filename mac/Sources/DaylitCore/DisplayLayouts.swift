@@ -192,14 +192,14 @@ public enum DisplayLayouts {
     /// What a rollback could do when the screens changed under a trial (a monitor plugged in or out).
     public struct Partial: Equatable, Sendable {
         public let steps: [LayoutStep]
-        /// False while some display is still at a mode that is not its original (the exact mode is not listed
-        /// right now): the rollback must stay pending and be tried again.
+        /// False while a display's original mode or rotation is unavailable: the rollback must stay pending.
         public let complete: Bool
     }
 
     /// What can still be put back: the steps for displays that are in both `back` and `current`. A display
     /// whose exact mode is not listed is left entirely as it is (never unmirrored or moved with the wrong mode)
-    /// and makes the result incomplete. A mirror of a display that is gone cannot be restored and is skipped.
+    /// and makes the result incomplete. The same applies if its rotation changed. A mirror of a display
+    /// that is gone cannot be restored and is skipped.
     public static func partialRollback(_ back: DisplayLayout, present: [LiveDisplay], current: DisplayLayout) -> Partial {
         let live = Dictionary(present.map { ($0.uuid, $0) }, uniquingKeysWith: { a, _ in a })
         let here = Set(current.displays.map(\.uuid))
@@ -208,6 +208,7 @@ public enum DisplayLayouts {
         for d in back.displays {
             guard let was = current.display(d.uuid), let l = live[d.uuid] else { continue }
             if let t = d.mirrorOf, !here.contains(t) { continue }   // its target is gone: leave it as it is
+            if d.mirrorOf == nil, !d.matchesRotation(l.rotation) { complete = false; continue }
             guard let p = DisplayModes.exact(DisplayModes.usable(l.modes), d.mode) else {
                 if !was.mode.same(as: d.mode) || was.mirrorOf != d.mirrorOf { complete = false }
                 continue

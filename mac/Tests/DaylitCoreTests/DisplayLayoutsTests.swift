@@ -360,6 +360,24 @@ final class DisplayLayoutsTests: XCTestCase {
         XCTAssertEqual(problem(DisplayLayouts.plan(two, present: present, current: nil)), .rotationChanged("Screen B"))
     }
 
+    func testRollbackStaysPendingUntilTheOriginalRotationReturns() {
+        var saved = two
+        saved.displays[1].rotation = 90
+        var current = saved
+        current.displays[1].x += 1
+        current.displays[1].rotation = 270
+        let present = [LiveDisplay(uuid: "A", modes: [fhd]), LiveDisplay(uuid: "B", modes: [fhd], rotation: 270)]
+        let rollback = DisplayLayouts.partialRollback(saved, present: present, current: current)
+        XCTAssertFalse(rollback.complete)
+        XCTAssertEqual(rollback.steps, [])
+
+        current.displays[1].rotation = 90
+        let aligned = [present[0], LiveDisplay(uuid: "B", modes: [fhd], rotation: 90)]
+        let retry = DisplayLayouts.partialRollback(saved, present: aligned, current: current)
+        XCTAssertTrue(retry.complete)
+        XCTAssertEqual(retry.steps.map(\.uuid), ["B"])
+    }
+
     func testLegacyLayoutStillReadsItsSwappedAxes() throws {
         let data = try XCTUnwrap(DisplayLayouts.encode([two]))
         var file = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -373,6 +391,9 @@ final class DisplayLayoutsTests: XCTestCase {
         XCTAssertEqual(saved.displays[1].size().w, 1080)
         let present = [LiveDisplay(uuid: "A", modes: [fhd]), LiveDisplay(uuid: "B", modes: [fhd], rotation: 270)]
         XCTAssertNil(problem(DisplayLayouts.plan(saved, present: present, current: nil)))
+        var current = two
+        current.displays[1].rotation = 270
+        XCTAssertTrue(DisplayLayouts.isSame(saved, as: current))
     }
 
     func testRollbackAfterAScreenWasUnpluggedPutsBackWhatIsStillThere() {

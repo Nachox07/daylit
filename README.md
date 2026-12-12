@@ -203,12 +203,15 @@ and when night starts, and shows each step with the numbers right now
   leaves the ports as they are when it quits. Settings → USB Switch lists the devices behind each hub to tick instead of editing the file; the item and
   shortcut are not offered without `uhubctl` ([details](docs/setup.md#usb-switch-macos)). Windows ignores the key.
 - **TV mode (macOS)** for streaming the Mac to a 16:9 TV: `Daylit --tv on` adds a 16:9 virtual screen,
-  makes it the main screen, mirrors and dims the monitors and pauses automatic brightness; `--tv off`
-  (or the program that asked quitting, or 90 s with no streaming client) puts everything back ([details](docs/setup.md#tv-mode-for-streaming-macos)).
+  dims the monitors, then makes the TV screen main and mirrors the physical screens onto it. Extra virtual screens stay unmirrored.
+  Automatic brightness pauses. When TV mode ends, Daylit restores the previous layout, display modes and brightness.
+  It retries the layout on screen changes and brightness writes when monitors reconnect or wake
+  ([details](docs/setup.md#tv-mode-for-streaming-macos)).
 - **Extra virtual screens and picture in picture (macOS)**: Settings → Screens (gear menu → *Screens…*) and Settings → Virtual Screens & TV Mode, or `Daylit --screen add 1920x1080 [--hidpi]`,
-  `--screen list`, `--screen remove <number>`. They use the same virtual screen code as TV mode, vanish when Daylit quits and
-  cost nothing while none exists. Adding one with only the macOS placeholder online requires confirmation.
-  A screen can be shown in a floating, resizable window (ScreenCaptureKit); macOS
+  `--screen list`, `--screen remove <number>`. They use the same virtual screen code as TV mode and normally vanish when
+  Daylit quits, and they cost nothing while none exists. Adding one with only the macOS placeholder online requires confirmation. On a headless Mac that only had the macOS placeholder display,
+  you may need to log out or restart to remove a lingering virtual screen. A screen can be shown in a floating,
+  resizable window (ScreenCaptureKit); macOS
   asks for the Screen Recording permission only when the first window is opened. The capture leaves out all of
   Daylit's windows and stops when the preview is closed
   ([details](docs/setup.md#extra-screens-and-picture-in-picture-macos)).
