@@ -105,6 +105,8 @@ Then open the gear menu → **Settings…** for your location or Home Assistant 
 agent? Point it at [AGENTS.md](AGENTS.md); the same steps are an [Agent Skill](https://agentskills.io)
 in [`.agents/skills/configure-daylit`](.agents/skills/configure-daylit/SKILL.md).
 
+To remove Daylit, follow the [uninstall steps](docs/setup.md#uninstall).
+
 ## How it works
 
 ```mermaid
