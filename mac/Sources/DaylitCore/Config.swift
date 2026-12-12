@@ -50,6 +50,8 @@ public struct MonitorConfig: Decodable {
     public var switchTo: WholeNumber?  // the input the input hotkey sends this monitor to
     public var dimBelow: Double?        // 0–90: how far software dimming may go below hardware 0 (DimBelow); missing or 0 = off
     public var softwareDim: Bool?       // true: a monitor with no hardware control is dimmed in software (SoftDim); default off
+    public var warmth: Double?          // 0–100: how warm the picture gets in the evening (Warmth); missing or 0 = off
+    public var warmthNightOnly: Bool?   // true: warm only once the sun has set (Warmth.window); default off
     public var homeAssistant: MonitorHA?
 }
 
@@ -79,6 +81,7 @@ public struct Config: Decodable {
     public var tv: TV.Config?           // macOS only: the TV mode screen, dimming and grace (TV.swift); Windows ignores it
     public var usbSwitch: UsbSwitchConfig?   // macOS only: USB devices switched off and on together (UsbSwitch.swift); Windows ignores it
     public var sleepScreens: SleepScreensConfig?   // the wait before Sleep Screens, and waking on a keyboard or mouse coming back
+    public var turnOffTarget: String?   // the screen the Turn Off shortcut acts on, as a monitor's `match`; missing = the screen with the active window (TurnOffTarget)
     public var sleepDelay: Int { SleepScreensRule.delay(sleepScreens?.delay) }
     public var wakeOnDevices: Bool { sleepScreens?.wakeOnDevices ?? true }
 
@@ -120,7 +123,7 @@ public struct Config: Decodable {
         catch { return (nil, "config.json is not valid: \(Self.describe(error))") }
         if let err = c.validate() {
             var safe = Config(pauseOnBattery: c.pauseOnBattery, monitors: c.monitors)   // no ddcTool: it names a program to run
-            safe.builtIn = c.builtIn; safe.checkUpdates = c.checkUpdates; safe.tv = c.tv; safe.usbSwitch = c.usbSwitch; safe.sleepScreens = c.sleepScreens
+            safe.builtIn = c.builtIn; safe.checkUpdates = c.checkUpdates; safe.tv = c.tv; safe.usbSwitch = c.usbSwitch; safe.sleepScreens = c.sleepScreens; safe.turnOffTarget = c.turnOffTarget
             return (safe, err)
         }
         return (c, nil)
@@ -173,6 +176,9 @@ public struct Config: Decodable {
             }
             if let v = m.dimBelow, !(v.isFinite && (0...DimBelow.maxDim).contains(v)) {
                 return "config.json: monitor \"\(m.match)\" dimBelow is 0 to \(Int(DimBelow.maxDim))"
+            }
+            if let v = m.warmth, !(v.isFinite && (0...Warmth.maxStrength).contains(v)) {
+                return "config.json: monitor \"\(m.match)\" warmth is 0 to \(Int(Warmth.maxStrength))"
             }
         }
         for m in monitors ?? [] {

@@ -877,10 +877,11 @@ public enum ShortcutList {
     /// so Windows always passes nil and the row is left out.
     /// `volume`: some monitor reports a volume.
     static let volumeDetail = "The screen with the active window if it has a volume, else the first that does"
-    public static func rows(inputSwitching: Bool, volume: Bool, usbName: String?) -> [ShortcutRow] {
+    /// `turnOffName`: the screen the Turn Off key is set to act on (config `turnOffTarget`), nil for the screen with the active window.
+    public static func rows(inputSwitching: Bool, volume: Bool, usbName: String?, turnOffName: String? = nil) -> [ShortcutRow] {
         var r: [ShortcutRow] = [
             ShortcutRow(shortcut: .sleep, title: "Sleep screens", detail: "Every screen; move the mouse or press a key to wake them", available: true, note: nil),
-            ShortcutRow(shortcut: .turnOff, title: "Turn off (keep USB)", detail: "The screen with the active window; again to bring screens back", available: true, note: nil),
+            ShortcutRow(shortcut: .turnOff, title: "Turn off (keep USB)", detail: turnOffDetail(turnOffName), available: true, note: nil),
             ShortcutRow(shortcut: .switchInput, title: "Switch input", detail: "Sends a screen to its switchTo input: the one with the active window if it has one, else the first that does", available: inputSwitching, note: inputSwitching ? nil : inputNote),
             ShortcutRow(shortcut: .volumeUp, title: "Volume up", detail: volumeDetail, available: volume, note: volume ? nil : volumeNote),
             ShortcutRow(shortcut: .volumeDown, title: "Volume down", detail: volumeDetail, available: volume, note: volume ? nil : volumeNote),
@@ -889,17 +890,63 @@ public enum ShortcutList {
         return r
     }
 
+    /// What the Turn Off row says the key acts on.
+    public static func turnOffDetail(_ name: String?) -> String {
+        guard let name, !name.isEmpty else { return "The screen with the active window; again to bring screens back" }
+        return "\(name); again to bring it back"
+    }
+
+    /// What the Turn Off key does, given where `turnOffTarget` points (see TurnOffTarget). `targetShown`: index (into the caller's
+    /// monitor list) of the connected screen the target names; `targetHeld`: index into the screens Daylit holds off of the one
+    /// it names. A screen chosen as the target is toggled on its own, whatever else is held off. Without a target, or when the
+    /// target is neither connected nor held off, the key does what it always did: with a screen held off it brings every one back,
+    /// otherwise it turns off the screen with the active window.
+    public enum KeyAction: Equatable, Sendable { case restoreAll, restore(Int), turnOff(Int), byFocus }
+    public static func keyAction(heldOff: Int, targetShown: Int?, targetHeld: Int?) -> KeyAction {
+        if let h = targetHeld { return .restore(h) }
+        if let t = targetShown { return .turnOff(t) }
+        return heldOff > 0 ? .restoreAll : .byFocus
+    }
+
     /// What the hot key `turnOff` does now, so a menu item says it only where the key really acts on that item: with a screen
     /// held off it brings every one back (a "Turn On" item is the match only when exactly one is off); otherwise it turns off
     /// the screen with the active window. Where the window cannot be told (macOS also falls back to the only screen that shows
-    /// a picture, Windows does not) no item is said to match: a missing label is better than a wrong one.
-    public enum PowerTarget: Equatable, Sendable { case none, restore, screen(Int) }
+    /// a picture, Windows does not) no item is said to match: a missing label is better than a wrong one. With a chosen target
+    /// (`keyAction`) the key acts on that screen only.
+    public enum PowerTarget: Equatable, Sendable { case none, restore(Int), screen(Int) }
     /// `candidates`: indices (into the caller's monitor list) that may be turned off; `focused`: the index of the one with the
-    /// active window, if it is one of them; `heldOff`: how many screens Daylit holds off.
-    public static func powerTarget(heldOff: Int, candidates: [Int], focused: Int?) -> PowerTarget {
-        if heldOff > 0 { return heldOff == 1 ? .restore : .none }
-        if let f = focused, candidates.contains(f) { return .screen(f) }
-        return .none
+    /// active window, if it is one of them; `heldOff`: how many screens Daylit holds off. `targetShown` / `targetHeld`: see keyAction.
+    public static func powerTarget(heldOff: Int, candidates: [Int], focused: Int?, targetShown: Int? = nil, targetHeld: Int? = nil) -> PowerTarget {
+        switch keyAction(heldOff: heldOff, targetShown: targetShown, targetHeld: targetHeld) {
+        case .restore(let i): return .restore(i)
+        case .turnOff(let t): return candidates.contains(t) ? .screen(t) : .none
+        case .restoreAll: return heldOff == 1 ? .restore(0) : .none
+        case .byFocus:
+            if let f = focused, candidates.contains(f) { return .screen(f) }
+            return .none
+        }
+    }
+}
+
+/// `turnOffTarget` in config.json: the screen the Turn Off shortcut (⌃⌥⌘O / Ctrl+Alt+O) acts on, written as a monitor's `match`
+/// (its config entry's, or its name when it has none), so it survives a rename of the label. Missing or empty: the screen with
+/// the active window.
+public enum TurnOffTarget {
+    /// Which of `names` (the screens' names, in the caller's order) the target names: the first screen whose config entry the
+    /// target is, by the same longest-match rule as MonitorMatch (`others`: the other entries' matches, so "Dell" does not take
+    /// the screen that has its own "AW3821DW" entry). `label`: the target entry's label, which a screen turned off under that
+    /// label (Windows records it) also answers to. Nil when there is no target or no screen it names.
+    public static func index(target: String?, label: String? = nil, others: [String] = [], names: [String]) -> Int? {
+        guard let t = target?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+        let l = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let matches = [t] + others.filter { $0.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(t) != .orderedSame }
+        return names.firstIndex { n in MonitorMatch.best(name: n, matches: matches) == 0 || (!l.isEmpty && n.caseInsensitiveCompare(l) == .orderedSame) }
+    }
+
+    /// What the picker stores for a screen: its config entry's `match`, else its own name.
+    public static func value(match: String?, name: String) -> String {
+        let m = match?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return m.isEmpty ? name : m
     }
 }
 
@@ -1044,4 +1091,92 @@ public enum ActionFeedback {
 
     /// How long the message stays: time to read it, 3 to 8 seconds.
     public static func holdSeconds(_ text: String) -> Double { min(8, max(3, Double(text.count) * 0.06)) }
+}
+
+/// Warmer colours in the evening (config `warmth` 0–100 and `warmthNightOnly`, per monitor, default off). The colour
+/// tables are multiplied per channel, so the picture loses blue first, then a little green, and red stays.
+/// It follows the sun only (not the blind or the room lights): the amount is 0 in daylight, rises through dusk to the
+/// full strength and falls back through dawn.
+///   amount  = smoothstep of the sun's elevation from `start` (0) down to `end` (1); the window is 4° to −8° by default
+///             and 0° to −12° with `warmthNightOnly` (nothing until the sun has set)
+///   degree  = strength / 100 * amount                               (0 = untouched, 1 = the full warm white point)
+///   factor  = 1 + (full − 1) * degree, per channel                  full = red 1.00, green 0.75, blue 0.54 (≈ 3400 K against 6500 K)
+/// The table of a display is its own saved table times the dim factor (DimBelow, SoftDim) times that channel's factor:
+/// one owner of the table, one write.
+public enum Warmth {
+    /// The strongest `warmth`: 100 is the full warm white point.
+    public static let maxStrength: Double = 100
+    /// The channel factors at full strength (about 3400 K against 6500 K): red is never reduced.
+    public static let full: (r: Double, g: Double, b: Double) = (1.0, 0.75, 0.54)
+    /// Sun elevation, in degrees, where the warming starts and where it is complete.
+    public static func window(nightOnly: Bool) -> (start: Double, end: Double) { nightOnly ? (0, -12) : (4, -8) }
+    /// Seconds a change from nothing to full strength takes when it is not the sun's doing (a start, a wake, a reload).
+    public static let glideSeconds: Double = 120
+    /// A change in degree smaller than this is not written to the table.
+    public static let minChange: Double = 0.004
+    static func round4(_ x: Double) -> Double { (x * 10000).rounded(.toNearestOrAwayFromZero) / 10000 }
+
+    /// The configured strength as used: unset, not a number or 0 or less is off; above 100 is 100.
+    public static func effective(_ configured: Double?) -> Double {
+        guard let c = configured, c.isFinite, c > 0 else { return 0 }
+        return min(c, maxStrength)
+    }
+    /// How far the evening has come, 0 (daylight) to 1 (fully dark), by the sun's elevation.
+    public static func amount(elevation: Double, nightOnly: Bool) -> Double {
+        guard elevation.isFinite else { return 0 }
+        let w = window(nightOnly: nightOnly)
+        let t = min(1, max(0, (w.start - elevation) / (w.start - w.end)))
+        return round4(t * t * (3 - 2 * t))
+    }
+    /// The warming now, 0 to 1: the configured strength times how far the evening has come.
+    public static func degree(strength: Double?, amount: Double) -> Double {
+        round4(effective(strength) / maxStrength * min(1, max(0, amount.isFinite ? amount : 0)))
+    }
+    /// What each channel of the table is multiplied by at a degree (1 = untouched).
+    public static func factors(degree: Double) -> (r: Double, g: Double, b: Double) {
+        let d = degree.isFinite ? min(1, max(0, degree)) : 0
+        return (round4(1 + (full.r - 1) * d), round4(1 + (full.g - 1) * d), round4(1 + (full.b - 1) * d))
+    }
+    /// One glide step from `current` toward `target` over `seconds`: never faster than `glideSeconds` for the whole range.
+    public static func step(current: Double, target: Double, seconds: Double) -> Double {
+        guard current.isFinite, target.isFinite else { return 0 }
+        let most = max(0, seconds.isFinite ? seconds : 0) / glideSeconds
+        if abs(target - current) <= most { return target }
+        return round4(target > current ? current + most : current - most)
+    }
+    /// Whether the table needs writing: the degree moved by `minChange`, or it reached or left zero.
+    public static func changed(applied: Double, next: Double) -> Bool {
+        abs(next - applied) >= minChange || ((next == 0) != (applied == 0))
+    }
+    /// Seconds to wait after a table write was refused before trying the same write again.
+    public static let retrySeconds: Double = 60
+    /// Whether a refused write may be tried again: never failed, or `retrySeconds` ago.
+    public static func retryDue(failedAt: Double?, now: Double) -> Bool {
+        guard let t = failedAt, t.isFinite, now.isFinite else { return true }
+        return now - t >= retrySeconds || now < t
+    }
+    /// Whether the table needs a write: the degree moved enough, or Daylit no longer holds the display's table
+    /// (a wake, a display change or a refused re-apply put it back) while some warmth is wanted.
+    /// `tintHeld`: a warmth is still on the display though none is wanted (a refused restore): it is written away again.
+    /// `eased`: Windows took less warmth than asked (a ramp that is too dark): asked again, a minute apart.
+    public static func shouldWrite(next: Double, written: Double, held: Bool, tintHeld: Bool = false, eased: Bool = false) -> Bool {
+        (next > 0 && !held) || (next == 0 && tintHeld) || (next > 0 && eased) || changed(applied: written, next: next)
+    }
+    /// The sun's elevation for warmth: the configured location's, else Home Assistant's last real reading if it is less than
+    /// an hour old. nil = no signal: the warmth stays where it is. (A substitute Home Assistant's brightness uses for a missing
+    /// sun entity is not a reading: it must not be passed here.)
+    public static func elevation(location: Double?, home: Double?, homeAge: Double?) -> Double? {
+        if let l = location, l.isFinite { return l }
+        if let h = home, h.isFinite, let a = homeAge, a.isFinite, a >= 0, a < 3600 { return h }
+        return nil
+    }
+    /// What each channel of the display's own table is multiplied by: the dim factor and the warmth together.
+    public static func tableFactors(dim: Double, degree: Double) -> (r: Double, g: Double, b: Double) {
+        tableFactors(dim: dim, tint: factors(degree: degree))
+    }
+    /// The same for channel factors already worked out (what the colour table code holds).
+    public static func tableFactors(dim: Double, tint f: (r: Double, g: Double, b: Double)) -> (r: Double, g: Double, b: Double) {
+        let d = dim.isFinite ? min(1, max(0, dim)) : 1
+        return (round4(d * f.r), round4(d * f.g), round4(d * f.b))
+    }
 }

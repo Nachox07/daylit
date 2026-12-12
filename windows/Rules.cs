@@ -797,10 +797,11 @@ static class ShortcutList {
     /// The fixed rows in the window's order. `inputSwitching`: some monitor has an input it may be sent to (`inputs` and
     /// `switchTo` in its config). `volume`: some monitor reports a volume. `usbName`: the configured name of the USB switch, null when there is none; only macOS has one,
     /// so Windows always passes null and the row is left out.
-    public static List<ShortcutRow> Rows(bool inputSwitching, bool volume, string? usbName) {
+    /// `turnOffName`: the screen the Turn off key is set to act on (config `turnOffTarget`), null for the screen with the active window.
+    public static List<ShortcutRow> Rows(bool inputSwitching, bool volume, string? usbName, string? turnOffName = null) {
         var r = new List<ShortcutRow> {
             new(FixedShortcut.Sleep, "Sleep screens", "Every screen; move the mouse or press a key to wake them", true, null),
-            new(FixedShortcut.TurnOff, "Turn off (keep USB)", "The screen with the active window; again to bring screens back", true, null),
+            new(FixedShortcut.TurnOff, "Turn off (keep USB)", TurnOffDetail(turnOffName), true, null),
             new(FixedShortcut.SwitchInput, "Switch input", "Sends a screen to its switchTo input: the one with the active window if it has one, else the first that does", inputSwitching, inputSwitching ? null : InputNote),
             new(FixedShortcut.VolumeUp, "Volume up", VolumeDetail, volume, volume ? null : VolumeNote),
             new(FixedShortcut.VolumeDown, "Volume down", VolumeDetail, volume, volume ? null : VolumeNote),
@@ -809,18 +810,64 @@ static class ShortcutList {
         return r;
     }
 
+    /// What the Turn off row says the key acts on.
+    public static string TurnOffDetail(string? name) =>
+        string.IsNullOrEmpty(name) ? "The screen with the active window; again to bring screens back" : $"{name}; again to bring it back";
+
+    /// What the Turn off key does, given where `turnOffTarget` points (see TurnOffTarget). `targetShown`: index (into the caller's
+    /// monitor list) of the connected screen the target names; `targetHeld`: index into the screens Daylit holds off of the one
+    /// it names. A screen chosen as the target is toggled on its own, whatever else is held off. Without a target, or when the
+    /// target is neither connected nor held off, the key does what it always did: with a screen held off it brings every one back,
+    /// otherwise it turns off the screen with the active window.
+    public enum KeyKind { RestoreAll, Restore, TurnOff, ByFocus }
+    public readonly record struct KeyAction(KeyKind Kind, int Index = 0);
+    public static KeyAction KeyActionFor(int heldOff, int? targetShown, int? targetHeld) {
+        if (targetHeld is int h) return new(KeyKind.Restore, h);
+        if (targetShown is int t) return new(KeyKind.TurnOff, t);
+        return new(heldOff > 0 ? KeyKind.RestoreAll : KeyKind.ByFocus);
+    }
+
     /// What the turn-off key does now, so a menu item says it only where the key really acts on that item: with a screen
     /// held off it brings every one back (a "Turn on" item is the match only when exactly one is off); otherwise it turns off
     /// the screen with the active window. Where the window cannot be told (macOS also falls back to the only screen that shows
-    /// a picture, Windows does not) no item is said to match: a missing label is better than a wrong one. Null: no item matches; `Restore`: the single
-    /// "Turn on" item; else the index (into the caller's list) of the monitor.
+    /// a picture, Windows does not) no item is said to match: a missing label is better than a wrong one. With a chosen target
+    /// (`KeyActionFor`) the key acts on that screen only. Null: no item matches; a negative number: the "Turn on" item at index
+    /// `-n - 1` (`Restore` is the first, the single one); else the index (into the caller's list) of the monitor.
     public const int Restore = -1;
     /// `candidates`: indices that may be turned off; `focused`: the index of the one with the active window, if any;
-    /// `heldOff`: how many screens Daylit holds off.
-    public static int? PowerTarget(int heldOff, IReadOnlyList<int> candidates, int? focused) {
-        if (heldOff > 0) return heldOff == 1 ? Restore : null;
-        return focused is int f && candidates.Contains(f) ? f : null;
+    /// `heldOff`: how many screens Daylit holds off. `targetShown` / `targetHeld`: see KeyActionFor.
+    public static int? PowerTarget(int heldOff, IReadOnlyList<int> candidates, int? focused, int? targetShown = null, int? targetHeld = null) {
+        var a = KeyActionFor(heldOff, targetShown, targetHeld);
+        switch (a.Kind) {
+            case KeyKind.Restore: return -a.Index - 1;
+            case KeyKind.TurnOff: return candidates.Contains(a.Index) ? a.Index : null;
+            case KeyKind.RestoreAll: return heldOff == 1 ? Restore : null;
+            default: return focused is int f && candidates.Contains(f) ? f : null;
+        }
     }
+}
+
+/// `turnOffTarget` in config.json: the screen the Turn off shortcut (Ctrl+Alt+O) acts on, written as a monitor's `match`
+/// (its config entry's, or its name when it has none), so it survives a rename of the label. Missing or empty: the screen with
+/// the active window.
+static class TurnOffTarget {
+    /// Which of `names` (the screens' names, in the caller's order) the target names: the first screen whose config entry the
+    /// target is, by the same longest-match rule as MonitorMatch (`others`: the other entries' matches, so "Dell" does not take
+    /// the screen that has its own "AW3821DW" entry). `label`: the target entry's label, which a screen turned off under that
+    /// label (Windows records it) also answers to. Null when there is no target or no screen it names.
+    public static int? Index(string? target, string? label, IEnumerable<string?> others, IReadOnlyList<string> names) {
+        var t = target?.Trim();
+        if (string.IsNullOrEmpty(t)) return null;
+        var l = label?.Trim() ?? "";
+        var matches = new List<string?> { t };
+        matches.AddRange(others.Where(o => !string.Equals(o?.Trim(), t, StringComparison.OrdinalIgnoreCase)));
+        for (int i = 0; i < names.Count; i++)
+            if (MonitorMatch.Best(names[i], matches) == 0 || (l != "" && string.Equals(names[i], l, StringComparison.OrdinalIgnoreCase))) return i;
+        return null;
+    }
+
+    /// What the picker stores for a screen: its config entry's `match`, else its own name.
+    public static string Value(string? match, string name) => string.IsNullOrWhiteSpace(match) ? name : match.Trim();
 }
 
 /// The keyboard's own brightness keys: HID consumer usages 0x6F (Display Brightness Increment) and 0x70
@@ -1068,4 +1115,85 @@ static class ActionFeedback {
 
     /// How long the message stays: time to read it, 3 to 8 seconds.
     public static double HoldSeconds(string text) => Math.Min(8, Math.Max(3, text.Length * 0.06));
+}
+
+/// Warmer colours in the evening (config `warmth` 0–100 and `warmthNightOnly`, per monitor, default off). The colour
+/// tables are multiplied per channel, so the picture loses blue first, then a little green, and red stays.
+/// It follows the sun only (not the blind or the room lights): the amount is 0 in daylight, rises through dusk to the
+/// full strength and falls back through dawn.
+///   amount  = smoothstep of the sun's elevation from `start` (0) down to `end` (1); the window is 4° to −8° by default
+///             and 0° to −12° with `warmthNightOnly` (nothing until the sun has set)
+///   degree  = strength / 100 * amount                               (0 = untouched, 1 = the full warm white point)
+///   factor  = 1 + (full − 1) * degree, per channel                  full = red 1.00, green 0.75, blue 0.54 (≈ 3400 K against 6500 K)
+/// The table of a display is its own saved table times the dim factor (DimBelow, SoftDim) times that channel's factor:
+/// one owner of the table, one write.
+public static class Warmth {
+    /// The strongest `warmth`: 100 is the full warm white point.
+    public const double MaxStrength = 100;
+    /// The channel factors at full strength (about 3400 K against 6500 K): red is never reduced.
+    public const double FullR = 1.0, FullG = 0.75, FullB = 0.54;
+    /// Sun elevation, in degrees, where the warming starts and where it is complete.
+    public static (double start, double end) Window(bool nightOnly) => nightOnly ? (0, -12) : (4, -8);
+    /// Seconds a change from nothing to full strength takes when it is not the sun's doing (a start, a wake, a reload).
+    public const double GlideSeconds = 120;
+    /// A change in degree smaller than this is not written to the table.
+    public const double MinChange = 0.004;
+    static double Round4(double x) => Math.Round(x * 10000, MidpointRounding.AwayFromZero) / 10000;
+
+    /// The configured strength as used: unset, not a number or 0 or less is off; above 100 is 100.
+    public static double Effective(double? configured) =>
+        configured is double c && double.IsFinite(c) && c > 0 ? Math.Min(c, MaxStrength) : 0;
+    /// How far the evening has come, 0 (daylight) to 1 (fully dark), by the sun's elevation.
+    public static double Amount(double elevation, bool nightOnly) {
+        if (!double.IsFinite(elevation)) return 0;
+        var (start, end) = Window(nightOnly);
+        double t = Math.Min(1, Math.Max(0, (start - elevation) / (start - end)));
+        return Round4(t * t * (3 - 2 * t));
+    }
+    /// The warming now, 0 to 1: the configured strength times how far the evening has come.
+    public static double Degree(double? strength, double amount) =>
+        Round4(Effective(strength) / MaxStrength * Math.Min(1, Math.Max(0, double.IsFinite(amount) ? amount : 0)));
+    /// What each channel of the table is multiplied by at a degree (1 = untouched).
+    public static (double r, double g, double b) Factors(double degree) {
+        double d = double.IsFinite(degree) ? Math.Min(1, Math.Max(0, degree)) : 0;
+        return (Round4(1 + (FullR - 1) * d), Round4(1 + (FullG - 1) * d), Round4(1 + (FullB - 1) * d));
+    }
+    /// One glide step from `current` toward `target` over `seconds`: never faster than `GlideSeconds` for the whole range.
+    public static double Step(double current, double target, double seconds) {
+        if (!double.IsFinite(current) || !double.IsFinite(target)) return 0;
+        double most = Math.Max(0, double.IsFinite(seconds) ? seconds : 0) / GlideSeconds;
+        if (Math.Abs(target - current) <= most) return target;
+        return Round4(target > current ? current + most : current - most);
+    }
+    /// Whether the table needs writing: the degree moved by `MinChange`, or it reached or left zero.
+    public static bool Changed(double applied, double next) =>
+        Math.Abs(next - applied) >= MinChange || ((next == 0) != (applied == 0));
+    /// Seconds to wait after a table write was refused before trying the same write again.
+    public const double RetrySeconds = 60;
+    /// Whether a refused write may be tried again: never failed, or `RetrySeconds` ago.
+    public static bool RetryDue(double? failedAt, double now) {
+        if (failedAt is not double t || !double.IsFinite(t) || !double.IsFinite(now)) return true;
+        return now - t >= RetrySeconds || now < t;
+    }
+    /// Whether the table needs a write: the degree moved enough, or Daylit no longer holds the display's table
+    /// (a wake, a display change or a refused re-apply put it back) while some warmth is wanted.
+    /// `tintHeld`: a warmth is still on the display though none is wanted (a refused restore): it is written away again.
+    /// `eased`: Windows took less warmth than asked (a ramp that is too dark): asked again, a minute apart.
+    public static bool ShouldWrite(double next, double written, bool held, bool tintHeld = false, bool eased = false) =>
+        (next > 0 && !held) || (next == 0 && tintHeld) || (next > 0 && eased) || Changed(written, next);
+    /// The sun's elevation for warmth: the configured location's, else Home Assistant's last real reading if it is less than
+    /// an hour old. null = no signal: the warmth stays where it is. (A substitute Home Assistant's brightness uses for a missing
+    /// sun entity is not a reading: it must not be passed here.)
+    public static double? Elevation(double? location, double? home, double? homeAge) {
+        if (location is double l && double.IsFinite(l)) return l;
+        if (home is double h && double.IsFinite(h) && homeAge is double a && double.IsFinite(a) && a >= 0 && a < 3600) return h;
+        return null;
+    }
+    /// What each channel of the display's own table is multiplied by: the dim factor and the warmth together.
+    public static (double r, double g, double b) TableFactors(double dim, double degree) => TableFactors(dim, Factors(degree));
+    /// The same for channel factors already worked out (what the colour table code holds).
+    public static (double r, double g, double b) TableFactors(double dim, (double r, double g, double b) f) {
+        double d = double.IsFinite(dim) ? Math.Min(1, Math.Max(0, dim)) : 1;
+        return (Round4(d * f.r), Round4(d * f.g), Round4(d * f.b));
+    }
 }
