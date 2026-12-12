@@ -127,20 +127,70 @@ public enum DisplayOff {
 
     // MARK: the state file
 
-    private struct File: Codable { var off: [Entry] }
+    private struct File: Codable {
+        var off: [Entry]
+        /// Keys of the screens a Daylit that quit while every display was asleep was holding off on purpose and could not restore.
+        /// Absent in other files. Read leniently: anything that is not a list of text is ignored, and never costs the `off` entries.
+        var heldWhileAsleep: [String]?
+
+        init(off: [Entry], heldWhileAsleep: [String]?) { self.off = off; self.heldWhileAsleep = heldWhileAsleep }
+        enum CodingKeys: String, CodingKey { case off, heldWhileAsleep }
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: CodingKeys.self)
+            off = try c.decode([Entry].self, forKey: .off)
+            heldWhileAsleep = (try? c.decodeIfPresent([String].self, forKey: .heldWhileAsleep)) ?? nil
+        }
+    }
 
     /// The file for these entries. There is no boot or session stamp on purpose: after a restart or logout the system brings the
     /// screens back itself, and an entry is cleared only when that same monitor (by UUID) is seen active, so a stale entry is
-    /// harmless and one whose identity cannot be resolved is simply kept.
-    public static func encode(_ list: List) -> Data? {
+    /// harmless and one whose identity cannot be resolved is simply kept. `heldWhileAsleep` is written once, at quit, for the
+    /// screens held off on purpose when the displays were asleep and the restore could not run (see `launchPlan`).
+    public static func encode(_ list: List, heldWhileAsleep: [String] = []) -> Data? {
         let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return try? e.encode(File(off: list.entries))
+        return try? e.encode(File(off: list.entries, heldWhileAsleep: heldWhileAsleep.isEmpty ? nil : heldWhileAsleep))
     }
 
     /// The screens recorded; nil when the file cannot be read. A bad or repeated entry is dropped and the list is cut to `maxEntries`.
-    public static func decode(_ data: Data) -> [Entry]? {
+    public static func decode(_ data: Data) -> [Entry]? { decodeRecord(data)?.entries }
+
+    /// The screens recorded and which of them the earlier Daylit held off on purpose while the displays slept; nil when unreadable.
+    public static func decodeRecord(_ data: Data) -> (entries: [Entry], heldWhileAsleep: Set<String>)? {
         guard let f = try? JSONDecoder().decode(File.self, from: data) else { return nil }
         var seen = Set<String>()
-        return Array(f.off.filter { !$0.key.isEmpty && !$0.restore.isEmpty && seen.insert($0.key).inserted }.prefix(maxEntries))
+        let entries = Array(f.off.filter { !$0.key.isEmpty && !$0.restore.isEmpty && seen.insert($0.key).inserted }.prefix(maxEntries))
+        return (entries, Set(f.heldWhileAsleep ?? []))
+    }
+
+    // MARK: launch after a quit that could not restore
+
+    /// What the next launch does with the screens an earlier Daylit left in the file.
+    public struct LaunchPlan: Equatable, Sendable {
+        /// Taken over as held off, as if turned off in this run: listed, shown with "Turn On", restored at the next quit.
+        public var held: [Entry]
+        /// Brought back now, and retried until each is seen active (a crash, or a quit whose restore failed with the displays awake).
+        public var recover: [Entry]
+        /// Already seen active: back; only its main-screen move may still need undoing, then forget it.
+        public var back: [Entry]
+    }
+
+    /// Whether Turn On could later prove this saved screen is the monitor it names: its record carries a hardware identity
+    /// (vendor-model-serial). Without one `DisplayOffFlow.restoreStep` refuses to touch it, so it must not be taken over.
+    public static func canVerifyLater(_ e: Entry) -> Bool { RestorePayload.parse(e.restore).identity != nil }
+
+    /// A screen the user turned off stays off when Daylit was only restarted while the displays slept: the restore at quit could
+    /// not run (macOS refuses every change while all displays sleep), and bringing the screen back at the next launch would light
+    /// it up on wake. So a screen named in `held` (the file's `heldWhileAsleep`) that is not active yet and can be verified later
+    /// is taken over as `held`. Every other screen (a crash, an old file, a quit with the displays awake, a screen that was still
+    /// awaiting recovery, one without an identity) is `recover`ed as before. A held screen already `active` is `back`.
+    /// The safety rules do not change: `DisplayOffFlow.mustRestoreAll` still brings everything back when no screen shows a picture.
+    public static func launchPlan(_ entries: [Entry], held: Set<String>, active: [String]) -> LaunchPlan {
+        var plan = LaunchPlan(held: [], recover: [], back: [])
+        for e in entries {
+            if held.contains(e.key), active.contains(e.key) { plan.back.append(e) }
+            else if held.contains(e.key), canVerifyLater(e) { plan.held.append(e) }
+            else { plan.recover.append(e) }
+        }
+        return plan
     }
 }

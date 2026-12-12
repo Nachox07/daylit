@@ -548,6 +548,8 @@ off the screen holding the focused window); and on macOS `Daylit --display list 
   refuses to turn a screen off or on then and says why, writes no record, clears nothing and sends nothing; a turn-off whose
   last step fails because the displays fell asleep leaves no stale entry. Everything is looked at again 2 and 8 seconds after
   the displays wake. Windows keeps a monitor's display path active while it sleeps, so it needs no such rule (untested).
+  If Daylit quits (a restart, a reinstall) while every display sleeps, it cannot turn the screens back on, so it notes that in
+  `display-off.json`; the next launch then keeps those screens held off (*Turn On* in the menu, restored at the next quit) instead of lighting them when you wake the displays. After a crash, or a quit with the displays awake, it brings them back as above.
 - **If Daylit is killed hard and not started again** (a crash with no restart, `kill -9`) the screen stays off until you
   start Daylit again (it restores it at launch), restart or log out of the Mac, or unplug and replug the monitor. On Windows,
   Win+P → *Extend*, or Settings → System → Display, brings it back. Nothing needs the monitor's power button.
