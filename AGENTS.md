@@ -22,6 +22,8 @@ The short version of these steps is also an Agent Skill:
 (`.claude/skills/configure-daylit` points Claude Code to it). Agents without skill support can
 follow this section directly.
 
+To remove Daylit, follow the [uninstall steps in the configure-daylit skill](.agents/skills/configure-daylit/SKILL.md#uninstall).
+
 ### 1. Install
 
 Two ways. **Prefer the download**: no toolchain, a minute of work. Offer **building from source**

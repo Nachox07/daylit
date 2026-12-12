@@ -3,6 +3,42 @@
 Daylit runs with no setup: it finds your external monitors and gives you a slider and keys for each.
 This page covers everything else: automatic mode, Home Assistant, permissions and troubleshooting.
 
+## Uninstall
+
+1. In Daylit's Settings → General, turn off **Open at login** (macOS) or **Open at sign-in** (Windows).
+   If Daylit is gone, remove it from System Settings → General → **Login Items** (or **Login Items & Extensions**)
+   → **Open at Login** on macOS, if listed. On Windows, delete the `Daylit` value in Registry Editor under
+   `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`.
+2. To restore a profile Daylit selected, go to Settings → Brightness → **More**, choose **Don't change**
+   for the monitor's profile (both modes if enabled), and click **Save**. Daylit puts back the previous
+   profile if its choice is still active. If your config syncs to other Macs, use the manual reset below
+   to keep the shared profile settings.
+3. On macOS, if Daylit's USB switch has ports off, choose the **Turn On** item for your USB switch in its
+   gear menu first. Then choose **Quit Daylit** from the gear menu (or **Quit** from the Windows tray menu).
+   Quitting restores screens Daylit turned off and the color tables it changed for software dimming.
+   On macOS it also removes Daylit's virtual screens.
+4. If you used Home Assistant, remove the stored credential after quitting. Settings → Home Assistant →
+   **Token…** shows its name and can replace it. To delete it, use **Keychain Access** → **login** on macOS.
+   Delete the generic password `daylit-home-assistant` (usually account `homeassistant`). On Windows, open
+   **Credential Manager** → **Windows Credentials** → **Generic Credentials** and remove `daylit-home-assistant`.
+   If you set `homeAssistant.tokenName`, use that name. You can delete the item with its password hidden.
+   [Microsoft's Credential Manager guide](https://support.microsoft.com/en-us/windows/security/credential-manager-in-windows)
+5. Remove `Daylit.app` from its install location on macOS (usually `/Applications` or `~/Applications`).
+   Also remove `~/Library/Application Support/Daylit` and `~/Library/Logs/Daylit`. On Windows, remove the
+   install folder (usually `%LOCALAPPDATA%\Programs\Daylit`) and `%LOCALAPPDATA%\Daylit` for state and logs.
+6. Keep `~/.config/daylit/config.json` and any `~/.config/daylit/config.local-backup.json` unless you want
+   to erase those settings. If you set `DAYLIT_CONFIG`, it points to the config in use. Removing
+   `~/Library/Mobile Documents/com~apple~CloudDocs/Daylit/config.json` also removes the settings from
+   other Macs that sync it. On Windows, keep `%APPDATA%\Daylit` unless you want to delete
+   `%APPDATA%\Daylit\config.json`.
+
+If a monitor still uses a Daylit-chosen profile after quitting, select the monitor in macOS System Settings
+→ **Displays** → **Color profile** and choose its original or recommended profile. On Windows, open
+**Color Management** (`colorcpl`), select the monitor under **Devices**, and use **Set as Default Profile**
+on the original profile. To use the system default, clear **Use my settings for this device**.
+[Apple's display profile guide](https://support.apple.com/en-au/guide/mac-help/mchlf3ddc60d/mac) ·
+[Windows Color Management steps](https://learn.microsoft.com/en-us/answers/questions/3177255/windows-icc-profile-unable-to-persist-when-connect)
+
 ## Settings window
 
 <p align="center">
