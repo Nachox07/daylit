@@ -109,12 +109,32 @@ public enum TV {
     /// `--tv on` must answer within this: a prep command that hangs delays the stream.
     public static let deadline: TimeInterval = 10
 
-    public struct BrightnessRecovery: Equatable, Sendable {
-        public private(set) var levels: [String: Int]
-        public init(levels: [String: Int] = [:]) { self.levels = levels }
+    public struct BrightnessRecovery: Codable, Equatable, Sendable {
+        public enum Hardware: String, Codable, Sendable { case native, ddc }
+
+        public struct Level: Codable, Equatable, Sendable {
+            /// A hardware percentage, or a slider level in records from older versions.
+            public let value: Int
+            public let hardware: Hardware?
+            public let picture: Double?
+            public init(value: Int, hardware: Hardware? = nil, picture: Double? = nil) {
+                self.value = value; self.hardware = hardware; self.picture = picture
+            }
+
+            /// A newer record keeps its hardware path even if the monitor now uses software dimming.
+            public func restoreTarget(legacyHardware: Hardware?, dimBelow: Double) -> (via: Hardware, value: Int, picture: Double)? {
+                if let hardware { return (hardware, value, picture ?? 1) }
+                guard let legacyHardware else { return nil }
+                let (level, picture) = DimBelow.split(scale: Double(value), dimBelow: dimBelow)
+                return (legacyHardware, level, picture)
+            }
+        }
+
+        public private(set) var levels: [String: Level]
+        public init(levels: [String: Int] = [:]) { self.levels = levels.mapValues { Level(value: $0) } }
 
         /// A new session may find a monitor that still needs its level from the last one.
-        public mutating func save(_ monitor: String, level: Int) {
+        public mutating func save(_ monitor: String, level: Level) {
             if levels[monitor] == nil { levels[monitor] = level }
         }
 
@@ -133,10 +153,15 @@ public enum TV {
         return nil
     }
 
-    public static func restoreLayout(_ back: DisplayLayout, present: [LiveDisplay], current: DisplayLayout) -> [LayoutStep] {
-        if DisplayLayouts.isSame(back, as: current) { return [] }
-        if case .success(let steps) = DisplayLayouts.plan(back, present: present, current: nil) { return steps }
-        return DisplayLayouts.partialRollback(back, present: present, current: current).steps
+    public enum LayoutRecovery: Equatable, Sendable {
+        case restored
+        case pending([LayoutStep])
+    }
+
+    public static func restoreLayout(_ back: DisplayLayout, present: [LiveDisplay], current: DisplayLayout) -> LayoutRecovery {
+        if DisplayLayouts.isSame(back, as: current) { return .restored }
+        if case .success(let steps) = DisplayLayouts.plan(back, present: present, current: current) { return .pending(steps) }
+        return .pending(DisplayLayouts.partialRollback(back, present: present, current: current).steps)
     }
 
     /// What macOS reports after the change matches what was asked for. A rate of 0 means "not

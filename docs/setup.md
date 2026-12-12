@@ -917,14 +917,16 @@ Two prep commands in the streaming host turn it on before a stream and off after
 ```
 
 - `on` starts Daylit if it is not running, then adds a virtual screen named "Daylit TV" (1920x1080,
-  HiDPI, 60 Hz unless the `tv` block below says otherwise), makes it the main screen and mirrors every
-  other screen onto it, so every window shows on the TV. The monitors go to brightness 0 first (or the
+  HiDPI, 60 Hz unless the `tv` block below says otherwise), makes it the main screen and mirrors the
+  physical screens onto it. Extra virtual screens stay unmirrored. The monitors go to brightness 0 first (or the
   `dim` level), and automatic brightness pauses (the panel says *TV mode*). Daylit stops startup
   before mirroring if it cannot confirm a monitor's original brightness or dim it. The command answers
   within 10 seconds. On timeout it asks Daylit to undo the session started by that request.
-- `off` restores the layout and each screen's resolution, HiDPI setting and refresh rate. Daylit keeps
-  each saved brightness level until the monitor accepts the restore write, including after a reconnect,
-  wake or restart. Automatic brightness resumes for each monitor once its level is restored.
+- `off` restores the layout and each screen's resolution, HiDPI setting and refresh rate. If a mode is
+  temporarily unavailable, Daylit keeps the layout and retries on screen changes. The command reports when
+  recovery is still pending. Daylit keeps each saved hardware brightness level until the monitor accepts the
+  restore write, including after a reconnect, wake or restart. Automatic brightness resumes for each monitor
+  once its level is restored.
 - Finish any resolution or layout trial, including its rollback, before turning on TV mode. Resolution
   and layout trials wait until TV mode has finished restoring the screens.
 - TV mode also ends by itself when the program that ran `on` exits (the streaming host, found by

@@ -115,9 +115,10 @@ import DaylitCore
             if mirrored != kCGNullDirectDisplay && target == nil { return nil }
             let b = CGDisplayBounds(id)
             let rotated = target == nil && LayoutDisplay.isRotated(boundsWidth: Int(b.width), boundsHeight: Int(b.height), mode: cur)
+            let rotation = CGDisplayRotation(id)
             out.append(LayoutDisplay(uuid: u, name: names[u] ?? "Screen", x: target == nil ? Int(b.origin.x) : 0, y: target == nil ? Int(b.origin.y) : 0,
-                                     main: target == nil && CGDisplayIsMain(id) != 0, mirrorOf: target, mode: cur, rotated: rotated))
-            live.append(LiveDisplay(uuid: u, modes: ScreenModes.modes(id).map(\.info), rotated: rotated))
+                                     main: target == nil && CGDisplayIsMain(id) != 0, mirrorOf: target, mode: cur, rotated: rotated, rotation: rotation))
+            live.append(LiveDisplay(uuid: u, modes: ScreenModes.modes(id).map(\.info), rotated: rotated, rotation: rotation))
             ids[u] = id
         }
         guard allowEmpty || !out.isEmpty else { return nil }
@@ -147,17 +148,17 @@ import DaylitCore
         }
     }
 
-    func restoreLayoutAfterTV(_ back: DisplayLayout) {
-        guard !back.displays.isEmpty else { return }
-        guard let current = read() else { Log.write("tv: could not read the display layout after TV mode"); return }
-        if DisplayLayouts.isSame(back, as: current.layout) { return }
-        let steps = TV.restoreLayout(back, present: current.live, current: current.layout)
-        guard steps.isEmpty || Self.commit(steps, ids: current.ids, permanently: false) else {
+    func restoreLayoutAfterTV(_ back: DisplayLayout) -> Bool {
+        guard let current = read() else { return false }
+        switch TV.restoreLayout(back, present: current.live, current: current.layout) {
+        case .restored: return true
+        case .pending(let steps):
+            guard !steps.isEmpty else { return false }
+            if Self.commit(steps, ids: current.ids, permanently: false) {
+                return read().map { DisplayLayouts.isSame(back, as: $0.layout) } == true
+            }
             Log.write("tv: macOS refused to restore the previous display modes and layout")
-            return
-        }
-        if read().map({ DisplayLayouts.isSame(back, as: $0.layout) }) != true {
-            Log.write("tv: could not verify the full display layout after TV mode")
+            return false
         }
     }
 

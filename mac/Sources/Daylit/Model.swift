@@ -14,15 +14,22 @@ import DaylitCore
     @Published var detail = ""          // one line under the Automatic switch
     /// TV mode (TVMode.swift): no automatic work at all; the monitors are mirrored onto the TV's screen.
     @Published var tvOn = false
-    /// The levels from before TV mode dimmed the monitors, by monitor key, until a tick has put them back.
+    /// The hardware levels from before TV mode dimmed the monitors, by monitor key, until a tick puts them back.
     /// Saved, so a Daylit that quit or crashed during TV mode still puts them back when it starts again.
-    private var tvRecovery = TV.BrightnessRecovery(levels: UserDefaults.standard.dictionary(forKey: "tvSaved") as? [String: Int] ?? [:]) {
+    private var tvRecovery: TV.BrightnessRecovery = {
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: "tvSaved"), let saved = try? PropertyListDecoder().decode(TV.BrightnessRecovery.self, from: data) { return saved }
+        return TV.BrightnessRecovery(levels: defaults.dictionary(forKey: "tvSaved") as? [String: Int] ?? [:])
+    }() {
         didSet {
             guard tvRecovery != oldValue else { return }
             if tvRecovery.levels.isEmpty { UserDefaults.standard.removeObject(forKey: "tvSaved") }
-            else { UserDefaults.standard.set(tvRecovery.levels, forKey: "tvSaved") }
+            else if let data = try? PropertyListEncoder().encode(tvRecovery) { UserDefaults.standard.set(data, forKey: "tvSaved") }
         }
     }
+    /// Software-only dimming uses the colour tables, which macOS restores when Daylit exits.
+    private var tvSoftwareRecovery: [String: Double] = [:]
+    var hasTVBrightnessToRestore: Bool { !tvRecovery.levels.isEmpty || !tvSoftwareRecovery.isEmpty }
     @Published var lightStatus: String?  // the daylight sensor's state, for the Settings window
     @Published var problem: String? {   // config / connection problem, shown as a caption
         didSet { if problem != LocalNetworkBlock.message { localNetworkBlocked = false } }   // Open Settings only under its own message
@@ -466,7 +473,7 @@ import DaylitCore
         }
         syncPush()   // pause, Automatic (also from Home Assistant) and monitors can change between checks
         if paused { recorder.dropAll() }   // a change pending before the pause did not hold through it
-        if !tvOn, mons.contains(where: { tvRecovery.levels[$0.uuid] != nil }),
+        if !tvOn, mons.contains(where: { tvRecovery.levels[$0.uuid] != nil || tvSoftwareRecovery[$0.uuid] != nil }),
            tickDue(elapsed: Date().timeIntervalSince(lastTick), interval: 30) { refresh(); return }
         if paused || mons.isEmpty { return }   // nothing to do until power or a monitor comes back
         let here = idleSeconds() < config.tuned.idleSeconds
@@ -964,7 +971,8 @@ import DaylitCore
                    SoftDim.noHardware(failedReads: mons[i].readFails, readable: mons[i].readState == .readable,
                                       writeOnly: mons[i].readState == .writeOnly, writeFailing: mons[i].writeFailing, latched: mons[i].ddcGaveUp) {
                     mons[i].softwareCapable = true   // Settings offers the box after the same failed reads as on Windows
-                    if mons[i].softwareDimWanted {
+                    // A monitor with a pending hardware restore still needs its DDC path.
+                    if mons[i].softwareDimWanted, tvRecovery.levels[mons[i].uuid] == nil {
                         fallBackToSoftware(i)
                         cur[i] = SoftDim.scale(factor: mons[i].softFactor, depth: SoftDim.maxDepth)
                     }
@@ -981,7 +989,7 @@ import DaylitCore
                 cur[i] = levelToDecideOn(read: v, atRead: beforeRead[i], model: Int(mons[i].level), held: held)
                 if !held { mons[i].level = Double(cur[i]!) }
             }
-            if tvRecovery.levels[mons[i].uuid] != nil { cur[i] = nil }
+            if tvRecovery.levels[mons[i].uuid] != nil || tvSoftwareRecovery[mons[i].uuid] != nil { cur[i] = nil }
         }
 
         // What the model held right after the read: a level that differs after the Home Assistant wait was set by hand.
@@ -1171,14 +1179,26 @@ import DaylitCore
             if let why = cancellation() { return why }
             guard !ddcBusy.contains(m.id) else { return "a brightness change is in progress on \(m.label)" }
             let saved = tvRecovery.levels[m.uuid]
-            let reading = saved == nil ? await readBrightness(m) : nil
+            let raw = saved == nil ? await readHardwareBrightness(m) : nil
             if let why = cancellation() { return why }
             guard gen == generation else { return "the displays or settings changed while TV mode was starting" }
-            guard let before = saved ?? TV.brightnessBeforeDimming(reading: reading, state: m.readState, applied: m.applied) else {
-                return "could not read or confirm the brightness of \(m.label)"
+            if m.control == .software {
+                guard saved == nil else { return "Daylit is still restoring hardware brightness on \(m.label)" }
+                if tvSoftwareRecovery[m.uuid] == nil {
+                    if SoftDim.scale(factor: m.softFactor, depth: SoftDim.maxDepth) == level { continue }
+                    tvSoftwareRecovery[m.uuid] = m.softFactor
+                }
+            } else if saved == nil {
+                let reading = raw.map { scaleOf(m, hardware: $0) }
+                guard m.control == .native || m.control == .ddc,
+                      let before = TV.brightnessBeforeDimming(reading: reading, state: m.readState, applied: m.applied) else {
+                    return "could not read or confirm the brightness of \(m.label)"
+                }
+                if before == level { continue }
+                let (hardware, picture) = DimBelow.split(scale: Double(before), dimBelow: m.dimBelow)
+                tvRecovery.save(m.uuid, level: .init(value: raw ?? hardware, hardware: m.control == .ddc ? .ddc : .native,
+                                                    picture: raw == nil ? picture : m.softFactor))
             }
-            if saved == nil, before == level { continue }
-            tvRecovery.save(m.uuid, level: before)
             let ok = await write(m, level)
             if let why = cancellation() { return why }
             guard gen == generation else { return "the displays or settings changed while TV mode was starting" }
@@ -1197,31 +1217,64 @@ import DaylitCore
     }
 
     private func restoreTVBrightness() async {
-        guard !tvRecovery.levels.isEmpty, !mons.isEmpty else { return }
+        guard hasTVBrightnessToRestore else { return }
         let gen = generation
         for (i, m) in mons.enumerated() {
-            guard let level = tvRecovery.levels[m.uuid], !ddcBusy.contains(m.id), !dragging.contains(m.id),
+            let saved = tvRecovery.levels[m.uuid], software = tvSoftwareRecovery[m.uuid]
+            guard saved != nil || software != nil, !ddcBusy.contains(m.id), !dragging.contains(m.id),
                   externalScreens().contains(where: { $0.uuid == m.uuid && $0.id == m.id }) else { continue }
-            let ok = await write(m, level)
-            guard gen == generation else { return }
-            tvRecovery.didRestore(m.uuid, succeeded: ok)
-            guard ok else { Log.write("tv: could not put \(m.label) back at \(level)%"); continue }
-            mons[i].lastSet = nil   // the restored level is not a change made by hand
-            mons[i].level = Double(level)
-            if m.control == .ddc { mons[i].applied = level }
-            Log.write("tv: \(m.label) back at \(level)%")
+            if let saved {
+                // Old records used the slider scale. Even after a DDC fallback, that scale belongs to hardware.
+                let legacyHardware: TV.BrightnessRecovery.Hardware?
+                switch m.control {
+                case .native: legacyHardware = .native
+                case .ddc: legacyHardware = .ddc
+                case .software, .none: legacyHardware = m.ddcGaveUp ? .ddc : nil
+                }
+                let depth = m.ddcGaveUp ? DimBelow.effective(config.monitor(for: m.name)?.dimBelow) : m.dimBelow
+                guard let target = saved.restoreTarget(legacyHardware: legacyHardware, dimBelow: depth) else { continue }
+                let ok = target.via == .ddc ? await writeDDCBrightness(m.uuid, target.value) : Native.set(m.id, target.value)
+                guard gen == generation else { return }
+                guard ok else { Log.write("tv: could not restore hardware brightness of \(m.label)"); continue }
+                if m.control == .ddc || m.control == .native {
+                    let pictureRestored = setPicture(i, m.dimBelow > 0 ? target.picture : 1)
+                    let level = scaleOf(m, hardware: target.value)
+                    mons[i].lastSet = nil   // the restored level is not a change made by hand
+                    mons[i].level = Double(level)
+                    if m.control == .ddc, target.via == .ddc { userWrote(m.id, ok: true, sent: level) }
+                    guard pictureRestored else { continue }
+                }
+                tvRecovery.didRestore(m.uuid, succeeded: true)
+                Log.write("tv: restored hardware brightness of \(m.label) to \(target.value)%")
+            }
+            if let software {
+                // A control change already reset the software-only colour tables during detection.
+                if m.control == .software {
+                    guard setPicture(i, software) else { continue }
+                    mons[i].lastSet = nil
+                    mons[i].level = Double(SoftDim.scale(factor: software, depth: SoftDim.maxDepth))
+                }
+                tvSoftwareRecovery[m.uuid] = nil
+            }
+        }
+    }
+
+    private func readHardwareBrightness(_ m: Mon) async -> Int? {
+        switch m.control {
+        case .native: return Native.get(m.id)
+        case .ddc:
+            return await withCheckedContinuation { c in ddcQ.async { c.resume(returning: DDC.get(m.uuid)) } }
+        case .software, .none: return nil
         }
     }
 
     private func readBrightness(_ m: Mon) async -> Int? {
-        switch m.control {
-        case .native: return Native.get(m.id).map { scaleOf(m, hardware: $0) }
-        case .ddc:
-            let hw = await withCheckedContinuation { c in ddcQ.async { c.resume(returning: DDC.get(m.uuid)) } }
-            return hw.map { scaleOf(m, hardware: $0) }
-        case .software: return SoftDim.scale(factor: m.softFactor, depth: SoftDim.maxDepth)
-        case .none: return nil
-        }
+        if m.control == .software { return SoftDim.scale(factor: m.softFactor, depth: SoftDim.maxDepth) }
+        return await readHardwareBrightness(m).map { scaleOf(m, hardware: $0) }
+    }
+
+    private func writeDDCBrightness(_ uuid: String, _ level: Int) async -> Bool {
+        await withCheckedContinuation { c in ddcQ.async { c.resume(returning: DDC.set(uuid, level)) } }
     }
 
     /// A hardware reading as a position on the monitor's scale, with the picture factor in force now.
@@ -1247,7 +1300,7 @@ import DaylitCore
         let ok: Bool
         switch m.control {
         case .native: ok = Native.set(m.id, hw)
-        case .ddc: let u = m.uuid; ok = await withCheckedContinuation { c in ddcQ.async { c.resume(returning: DDC.set(u, hw)) } }
+        case .ddc: ok = await writeDDCBrightness(m.uuid, hw)
         case .none: return false
         case .software: return picture()
         }

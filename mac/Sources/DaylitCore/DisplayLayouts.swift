@@ -17,8 +17,16 @@ public struct LayoutDisplay: Codable, Equatable, Hashable, Sendable {
     public var mode: DisplayMode
     /// The display is turned a quarter: its bounds are the mode's height by its width. Daylit cannot rotate.
     public var rotated: Bool
-    public init(uuid: String, name: String, x: Int, y: Int, main: Bool = false, mirrorOf: String? = nil, mode: DisplayMode, rotated: Bool = false) {
+    /// Older saved layouts only have `rotated` and cannot distinguish opposite turns.
+    public var rotation: Double?
+    public init(uuid: String, name: String, x: Int, y: Int, main: Bool = false, mirrorOf: String? = nil, mode: DisplayMode, rotated: Bool = false, rotation: Double? = nil) {
         self.uuid = uuid; self.name = name; self.x = x; self.y = y; self.main = main; self.mirrorOf = mirrorOf; self.mode = mode; self.rotated = rotated
+        self.rotation = rotation
+    }
+
+    func matchesRotation(_ angle: Double?, rotated: Bool) -> Bool {
+        if let rotation, let angle { return rotation == angle }
+        return self.rotated == rotated
     }
     /// Width and height on the desktop, in points, as the screen sits (rotation included).
     public func size(of m: DisplayMode? = nil) -> (w: Int, h: Int) {
@@ -43,7 +51,10 @@ public struct LiveDisplay: Equatable, Sendable {
     public let uuid: String
     public let modes: [DisplayMode]
     public let rotated: Bool
-    public init(uuid: String, modes: [DisplayMode], rotated: Bool = false) { self.uuid = uuid; self.modes = modes; self.rotated = rotated }
+    public let rotation: Double?
+    public init(uuid: String, modes: [DisplayMode], rotated: Bool = false, rotation: Double? = nil) {
+        self.uuid = uuid; self.modes = modes; self.rotated = rotated; self.rotation = rotation
+    }
 }
 
 /// What has to change on one display. A nil `setMode` leaves the mode alone; `place` says whether its
@@ -137,7 +148,10 @@ public enum DisplayLayouts {
             guard t != d.uuid, let target = ds.first(where: { $0.uuid == t }), target.mirrorOf == nil else { return .failure(.badMirror(d.name)) }
         }
 
-        for d in solo where live[d.uuid]!.rotated != d.rotated { return .failure(.rotationChanged(d.name)) }
+        for d in solo {
+            let l = live[d.uuid]!
+            if !d.matchesRotation(l.rotation, rotated: l.rotated) { return .failure(.rotationChanged(d.name)) }
+        }
         // Each display's mode (mirrored ones too), as macOS lists it.
         var picks: [String: DisplayMode] = [:]
         for d in ds {
@@ -188,8 +202,7 @@ public enum DisplayLayouts {
     /// What a rollback could do when the screens changed under a trial (a monitor plugged in or out).
     public struct Partial: Equatable, Sendable {
         public let steps: [LayoutStep]
-        /// False while some display is still at a mode that is not its original (the exact mode is not listed
-        /// right now): the rollback must stay pending and be tried again.
+        /// False while a display's original mode or rotation is unavailable: the rollback must stay pending.
         public let complete: Bool
     }
 
@@ -204,6 +217,7 @@ public enum DisplayLayouts {
         for d in back.displays {
             guard let was = current.display(d.uuid), let l = live[d.uuid] else { continue }
             if let t = d.mirrorOf, !here.contains(t) { continue }   // its target is gone: leave it as it is
+            if d.mirrorOf == nil, !d.matchesRotation(l.rotation, rotated: l.rotated) { complete = false; continue }
             guard let p = DisplayModes.exact(DisplayModes.usable(l.modes), d.mode) else {
                 if !was.mode.same(as: d.mode) || was.mirrorOf != d.mirrorOf { complete = false }
                 continue
@@ -221,7 +235,7 @@ public enum DisplayLayouts {
         for d in layout.displays {
             guard let c = current.display(d.uuid), c.mirrorOf == d.mirrorOf else { return false }
             if !c.mode.same(as: d.mode) { return false }
-            if d.mirrorOf == nil && (c.x != d.x || c.y != d.y || c.main != d.main) { return false }
+            if d.mirrorOf == nil && (c.x != d.x || c.y != d.y || c.main != d.main || !d.matchesRotation(c.rotation, rotated: c.rotated)) { return false }
         }
         return true
     }

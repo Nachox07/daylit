@@ -2,7 +2,7 @@
 // makes a 16:9 virtual screen, makes it the main screen and mirrors the physical monitors onto it, so
 // every window shows on the TV; the monitors are dimmed first and automatic brightness stops. The
 // display change is made "for this app only", so macOS undoes it by itself if Daylit quits or crashes,
-// and the virtual screen goes away with the process. Nothing here runs while TV mode is off.
+// and the virtual screen goes away with the process. An unfinished restore retries when the screens change.
 // Decisions: DaylitCore/TV.swift. Windows has no twin: streaming hosts there bring their own screen.
 import AppKit
 import CoreGraphics
@@ -25,10 +25,12 @@ import VirtualDisplay
     private var cancelStart: String?
     private var startedBy: String?
     private var ending = false
+    private var waitingForBrightness = false
     /// Monitors were dimmed and automatic brightness stopped: ending must give them back.
     private var active = false
     /// Each screen's place before TV mode, so ending puts back exactly that layout.
     private var before: DisplayLayout?
+    private static let layoutPending = "TV mode is off. Daylit will finish restoring the display layout when the saved modes are available."
     /// The streaming host's log, read only while TV mode is on (TV.client), and the no-client countdown.
     private var hostLog: DispatchSourceFileSystemObject?
     private var hostLogRead: FileHandle?
@@ -45,8 +47,8 @@ import VirtualDisplay
     private var settings = TV.Settings.standard
 
     var isOn: Bool { screen != nil }
-    /// Starting, or on: the screens belong to TV mode, so layouts and turning screens off wait.
-    var busy: Bool { starting || active || ending }
+    /// Layouts and turning screens off wait until TV mode has given the screens back.
+    var busy: Bool { starting || active || ending || before != nil }
     /// Starting or on: the screen arrangement is TV mode's, so the extra virtual screens are not added or removed meanwhile.
     var isBusy: Bool { starting || active }
     var displayID: CGDirectDisplayID? { screen?.displayID }
@@ -65,12 +67,22 @@ import VirtualDisplay
 
     func handle(_ r: TV.Request) async {
         if let a = answered[r.id] { send(a); return }
-        if ending { return }   // the caller asks again after the screens are back
+        if ending || waitingForBrightness { return }   // the caller asks again after the screens are back
         if starting { if r.command == .off { stop("asked") }; return }
         let a: TV.Answer
         switch r.command {
         case .status: a = TV.Answer(id: r.id, ok: true, message: isOn ? "on" : "off")
-        case .off: stop("asked"); a = TV.Answer(id: r.id, ok: true, message: "off")
+        case .off:
+            stop("asked")
+            // The brightness tick runs after the screen list settles. Give it time within the CLI deadline.
+            if before == nil, model?.hasTVBrightnessToRestore == true {
+                waitingForBrightness = true
+                _ = await waitFor(seconds: 4) { self.model?.hasTVBrightnessToRestore != true }
+                waitingForBrightness = false
+            }
+            let pending = before != nil ? Self.layoutPending : model?.hasTVBrightnessToRestore == true
+                ? "TV mode is off. Daylit will retry the saved brightness when the monitors respond." : nil
+            a = TV.Answer(id: r.id, ok: pending == nil, message: pending ?? "off")
         case .on:
             starting = true; cancelStart = nil
             let problem = await on(watch: r.watch, requestID: r.id)
@@ -102,7 +114,7 @@ import VirtualDisplay
     /// The gear menu's *Turn On TV Mode*: no watched program, so it ends only from the menu, `--tv off` or the
     /// screen going away. A failure is shown, since nobody is reading a command's exit code.
     func turnOnFromMenu() {
-        guard !busy else { return }
+        guard !isBusy, !ending, !waitingForBrightness else { return }
         starting = true; cancelStart = nil
         Task { @MainActor in
             let problem = await on(watch: nil)
@@ -121,6 +133,7 @@ import VirtualDisplay
         if starting { cancelStart = cancelStart ?? why; return }
         guard active else {
             if resumable { stopFollowing(); Log.write("tv: no longer waiting for a resume (\(why))") }
+            retryLayout()
             return
         }
         undo()
@@ -139,7 +152,7 @@ import VirtualDisplay
     }
 
     private func resume() {
-        guard resumable, !busy, let pid = watchedPid else { return }
+        guard resumable, !isBusy, !ending, !waitingForBrightness, let pid = watchedPid else { return }
         resumable = false
         starting = true; cancelStart = nil
         Log.write("tv: the session is resuming; turning TV mode back on")
@@ -160,6 +173,8 @@ import VirtualDisplay
     /// Nil when TV mode is on; otherwise why not, with everything undone.
     private func on(watch pid: Int32?, requestID: String? = nil) async -> String? {
         if isOn { if let pid { _ = setWatch(pid) }; return nil }   // already on: also follow the newest caller
+        retryLayout()
+        if before != nil { return Self.layoutPending }
         guard DLVirtualScreen.available() else { return "this macOS has no virtual screen support" }
         if let why = TV.displayChangeProblem(resolutionBusy: ScreenModes.shared.busy,
                                              layoutHoldsScreens: ScreenLayouts.shared.holdsScreens) { return why }
@@ -209,10 +224,22 @@ import VirtualDisplay
         let layout = screen == nil ? nil : before
         if let layout { ScreenLayouts.shared.restorePlacementBeforeTV(layout) }
         screen = nil   // release it before asking macOS for the physical screens' modes
-        if let layout { ScreenLayouts.shared.restoreLayoutAfterTV(layout) }
+        if let layout, !layout.displays.isEmpty { retryLayout() }
+        else { before = nil }
         active = false
-        before = nil
         model?.tvEnd()
+    }
+
+    private func retryLayout() {
+        guard let layout = before, screen == nil else { return }
+        let layouts = ScreenLayouts.shared
+        if layouts.restoreLayoutAfterTV(layout) {
+            before = nil
+            if layouts.message == Self.layoutPending { layouts.message = nil }
+        } else if layouts.message != Self.layoutPending {
+            layouts.message = Self.layoutPending
+            Log.write("tv: \(Self.layoutPending)")
+        }
     }
 
     /// Display changes: a virtual screen that is gone (macOS removed it) means TV mode is over.
@@ -220,6 +247,7 @@ import VirtualDisplay
     /// new screen appearing, the mirror being set up), and the start checks the screen on its own. A change
     /// can also list the screen as gone for a moment, so it must still be gone a second later.
     func screensChanged() {
+        if !isBusy, !ending { retryLayout() }
         guard !starting, let vid = displayID, !activeDisplays().contains(vid) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
             MainActor.assumeIsolated {

@@ -336,6 +336,24 @@ final class DisplayLayoutsTests: XCTestCase {
         XCTAssertEqual(problem(DisplayLayouts.plan(two, present: present, current: nil)), .rotationChanged("Screen B"))
     }
 
+    func testOppositeQuarterTurnsAreDifferentEvenWithTheSameBounds() {
+        var saved = two
+        saved.displays[1].rotated = true
+        saved.displays[1].rotation = 90
+        var current = saved
+        current.displays[1].rotation = 270
+        let present = [LiveDisplay(uuid: "A", modes: [fhd], rotation: 0),
+                       LiveDisplay(uuid: "B", modes: [fhd], rotated: true, rotation: 270)]
+        XCTAssertFalse(DisplayLayouts.isSame(saved, as: current))
+        XCTAssertEqual(problem(DisplayLayouts.plan(saved, present: present, current: current)), .rotationChanged("Screen B"))
+        XCTAssertFalse(DisplayLayouts.partialRollback(saved, present: present, current: current).complete)
+
+        // Layouts saved before the angle was recorded can only compare the dimensions.
+        saved.displays[1].rotation = nil
+        XCTAssertTrue(DisplayLayouts.isSame(saved, as: current))
+        XCTAssertNil(problem(DisplayLayouts.plan(saved, present: present, current: current)))
+    }
+
     func testRotationIsReadFromTheBoundsAgainstTheMode() {
         XCTAssertTrue(LayoutDisplay.isRotated(boundsWidth: 1080, boundsHeight: 1920, mode: fhd))
         XCTAssertFalse(LayoutDisplay.isRotated(boundsWidth: 1920, boundsHeight: 1080, mode: fhd))
