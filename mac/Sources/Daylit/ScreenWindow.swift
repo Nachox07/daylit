@@ -30,16 +30,8 @@ import SwiftUI
 
     fileprivate static func closed(_ w: PictureWindow) { open.removeAll { $0 === w }; refreshFilters() }
 
-    /// Every stream leaves out every Daylit window (each preview and the Settings window), so a window on the
-    /// screen it shows never repeats itself. The list is fixed per filter, so it is refreshed when a window
-    /// opens or closes.
     static func refreshFilters(except skip: PictureWindow? = nil) {
         for w in open where w !== skip { Task { await w.refreshFilter() } }
-    }
-
-    /// The Daylit windows that are on screen now and should not be captured.
-    fileprivate static var ownWindowIDs: Set<CGWindowID> {
-        Set((open.map(\.window) + [SettingsWindow.window].compactMap { $0 }).filter(\.isVisible).map { CGWindowID($0.windowNumber) })
     }
 }
 
@@ -133,7 +125,7 @@ private final class FrameSink: NSObject, SCStreamOutput, SCStreamDelegate, @unch
                 stream = s
                 try await s.startCapture()
                 if stopped { try? await s.stopCapture() }
-                PictureWindows.refreshFilters(except: self)   // the other previews now leave this window out too
+                PictureWindows.refreshFilters(except: self)
             } catch {
                 guard !stopped else { return }
                 Log.write("screen: window for display \(displayID) could not start: \(error.localizedDescription)")
@@ -147,24 +139,13 @@ private final class FrameSink: NSObject, SCStreamOutput, SCStreamDelegate, @unch
         }
     }
 
-    /// A filter for `displayID` that leaves out all Daylit windows. A window shown a moment ago may not be in
-    /// ScreenCaptureKit's snapshot yet, so the snapshot is asked again for up to a second until every Daylit
-    /// window is in it; capture never starts with the list silently missing a window. Gives up quietly after that
-    /// (a window that is not capturable has nothing to exclude).
+    /// Exclude Daylit itself so windows opened after capture starts stay private too.
     private static func filter(for displayID: CGDirectDisplayID) async throws -> (SCContentFilter, SCDisplay) {
-        let wanted = PictureWindows.ownWindowIDs
-        var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        var tries = 0
-        while !wanted.isSubset(of: Set(content.windows.map(\.windowID))) && tries < 10 {
-            tries += 1
-            try await Task.sleep(nanoseconds: 100_000_000)
-            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        }
-        if !wanted.isSubset(of: Set(content.windows.map(\.windowID))) { Log.write("screen: a Daylit window is not in the capture snapshot after 1 s; it may show in the picture") }
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else { throw CaptureError.noDisplay }
         let pid = ProcessInfo.processInfo.processIdentifier
-        let own = content.windows.filter { $0.owningApplication?.processID == pid && wanted.contains($0.windowID) }
-        return (SCContentFilter(display: display, excludingWindows: own), display)
+        guard let app = content.applications.first(where: { $0.processID == pid }) else { throw CaptureError.noApplication }
+        return (SCContentFilter(display: display, excludingApplications: [app], exceptingWindows: []), display)
     }
 
     func refreshFilter() async {
@@ -177,8 +158,13 @@ private final class FrameSink: NSObject, SCStreamOutput, SCStreamDelegate, @unch
     }
 
     private enum CaptureError: LocalizedError {
-        case noDisplay
-        var errorDescription: String? { "macOS does not list that screen for capture (it may have just been removed)." }
+        case noDisplay, noApplication
+        var errorDescription: String? {
+            switch self {
+            case .noDisplay: return "macOS does not list that screen for capture (it may have just been removed)."
+            case .noApplication: return "Daylit could not hide its own windows from the preview."
+            }
+        }
     }
 
     func windowWillClose(_ n: Notification) {

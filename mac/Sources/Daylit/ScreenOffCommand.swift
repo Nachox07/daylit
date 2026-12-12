@@ -68,9 +68,13 @@ extension ScreenOff {
             if let why = DisplaySleep.now() { return done(false, why) }
             return done(true, "the screens were put to sleep; move the mouse to wake them")
         case .on(let m):
-            switch pick(m, list.entries.map { ($0.name, $0.key) }) {
-            case .failure(let why): return done(false, list.isEmpty ? "Daylit has not turned any screen off." : why.text)
+            // Held-off screens, and screens only remembered as off (already on, with a turn-off waiting at launch).
+            let held = list.entries.map { ($0.name, $0.key) }
+            let pending = rememberedScreens.filter { r in !held.contains { $0.1 == r.key } }.map { ($0.name, $0.key) }
+            switch pick(m, held + pending) {
+            case .failure(let why): return done(false, held.isEmpty && pending.isEmpty ? "Daylit has not turned any screen off." : why.text)
             case .success(let u):
+                if !list.contains(u), let name = forgetRemembered(u) { return done(true, "\(name) is already on; Daylit will not turn it off again at launch") }
                 let name = list.entry(u)?.name ?? u
                 if let why = turnOn(u) { return done(false, why) }
                 return done(true, "turned on: \(name)")

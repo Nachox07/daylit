@@ -11,7 +11,10 @@
 //  - the list is kept in display-off.json (Application Support/Daylit), written before the call and cleared when empty,
 //    and the next launch turns those screens back on. There is no boot stamp: an entry is cleared only when that same monitor
 //    (by UUID) is seen active, and one whose identity cannot be confirmed is kept, so a stale entry after a restart is harmless;
-//  - when no other screen is left (the others unplugged), everything comes back at once.
+//  - when no other screen is left (the others unplugged), everything comes back at once;
+//  - a quit that is not the user's own Quit (a signal, logout, restart, an update that stops the app) also writes "remembered" in
+//    that file, and the next launch turns those screens off again once each is seen active and identified (DisplayOff.Remembered).
+//    Quit in Daylit's menu and any Turn On forget it.
 // The main screen can be turned off too: first the largest other active screen is made main (every active screen moves by the
 // same amount, so the arrangement keeps its shape) and the record names it. When the screen comes back (Turn On, quit, a crash
 // recovery, or by itself) it is made main again only if that same screen is still the main one; a main chosen meanwhile stays.
@@ -105,6 +108,15 @@ enum DisplaySleep {
     /// Screens an earlier Daylit left off that are not confirmed back yet. Kept apart from screens held off on purpose: they are
     /// retried at every display change (a dock may appear long after launch) until each is seen active.
     private var awaitingRecovery: Set<String> = []
+    /// Screens an earlier Daylit had off when something other than the user's Quit ended it: each is turned off again once it is
+    /// seen active and identified (`applyRemembered`). Kept in the state file until then, or until it expires.
+    private var remembered: [DisplayOff.Remembered] = []
+    /// Every quit is the user's (everything comes back and nothing is remembered: Quit in the menu, Cmd-Q, the Dock, Activity Monitor)
+    /// unless it came from a signal (an update or reinstall stopping Daylit, `kill`) or macOS is logging out, restarting or shutting down.
+    nonisolated(unsafe) static var endedByTheSystem = false
+    nonisolated static var userQuit: Bool { !endedByTheSystem }
+    /// Screens the user asked to turn on: never remembered as off, even while macOS has not yet shown them active.
+    private var userTurnedOn: Set<String> = []
     /// This process holds the per-user lock (InstanceLock): only then may it turn screens off, answer `--display` or recover
     /// from the state file. Two processes (an unbundled copy next to the app) must never write the same recovery file.
     private(set) var ownsLock = false
@@ -117,15 +129,15 @@ enum DisplaySleep {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Daylit/display-off.json")
     }
 
-    /// Writes the record (removes the file when the list is empty). False when it could not be written.
+    /// Writes the record (removes the file when the list and the memory are empty). False when it could not be written.
     @discardableResult private func persist() -> Bool { persist(list) }
 
     /// Writes this list (the flow hands over the list it means, never the property: see DisplayOffFlow.turnOff).
     @discardableResult private func persist(_ l: DisplayOff.List, heldWhileAsleep: [String] = []) -> Bool {
         do {
-            if l.isEmpty { try? FileManager.default.removeItem(at: Self.url); return true }
+            if l.isEmpty && remembered.isEmpty { try? FileManager.default.removeItem(at: Self.url); return true }
             try FileManager.default.createDirectory(at: Self.url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            guard let data = DisplayOff.encode(l, heldWhileAsleep: heldWhileAsleep) else { return false }
+            guard let data = DisplayOff.encode(l, heldWhileAsleep: heldWhileAsleep, remembered: remembered) else { return false }
             try data.write(to: Self.url, options: .atomic)
             return true
         } catch { Log.write("display off: could not write display-off.json: \(error.localizedDescription)"); return false }
@@ -213,14 +225,14 @@ enum DisplaySleep {
             Log.write("display off: not turned off: \(why)")
             return why
         case .uncertain(let name, let err):
-            ownTurnedOff.insert(uuid)
+            ownTurnedOff.insert(uuid); userTurnedOn.remove(uuid)
             // It may have been applied: the record stays until the screen is seen active again (screensChanged) or turned on.
             since[uuid] = ProcessInfo.processInfo.systemUptime
             Log.write("display off: \(name): outcome unclear (\(err)); keeping it on the list until it is seen active again")
             watch()
             return "macOS gave an unclear answer (\(err)). If the screen went dark, Turn On brings it back; Daylit keeps track of it."
         case .done(let name):
-            ownTurnedOff.insert(uuid)
+            ownTurnedOff.insert(uuid); userTurnedOn.remove(uuid)
             since[uuid] = ProcessInfo.processInfo.systemUptime
             Log.write("display off: \(name) turned off; its USB stays on. Daylit turns it back on when it quits")
             watch()
@@ -266,8 +278,13 @@ enum DisplaySleep {
         return "\(v)-\(m)-\(s)"
     }
 
-    /// Turns a screen back on. Nil when done, else why not.
-    @discardableResult func turnOn(_ uuid: String) -> String? {
+    /// Turns a screen back on. Nil when done, else why not. `byUser` is false for Daylit's own restores (quit, recovery, no screen
+    /// left): only the user turning a screen on makes Daylit forget it was off.
+    @discardableResult func turnOn(_ uuid: String, byUser: Bool = true) -> String? {
+        if byUser {
+            userTurnedOn.insert(uuid)
+            if remembered.contains(where: { $0.key == uuid }) { remembered.removeAll { $0.key == uuid }; persist() }
+        }
         guard ownsLock || ScreenOff.restoringAtQuit, let e = list.entry(uuid) else { return DisplayOffProblem.unknown.text }
         if asleep() { return DisplayOffFlow.asleepText }   // nothing is sent and nothing is cleared while the displays sleep
         let id: UInt32
@@ -326,7 +343,7 @@ enum DisplaySleep {
 
     /// The hotkey: any screen held off comes back; otherwise the screen with the active window goes off, when it may.
     func hotkey() {
-        if !list.isEmpty { restoreAll("hotkey"); return }
+        if !list.isEmpty { restoreAll("hotkey", byUser: true); return }
         let focused = Focus.screenID().flatMap { f in seen().first { $0.id == f } }
         // Behind a closed lid the focus may not be readable: when exactly one screen shows a picture, that is the one.
         let shown = seen().filter(\.shows)
@@ -338,20 +355,83 @@ enum DisplaySleep {
 
     /// Everything Daylit turned off comes back. At quit and when no screen is left. A screen that will not come back stays
     /// in the file for the next launch.
-    func restoreAll(_ why: String) {
+    func restoreAll(_ why: String, byUser: Bool = false) {
         guard !list.isEmpty, !restoring else { return }
         restoring = true; defer { restoring = false }
         Log.write("display off: bringing \(list.entries.count) screen(s) back (\(why))")
-        for e in list.entries.reversed() { _ = turnOn(e.key) }   // last off, first on: a main screen handed on twice unwinds in turn
+        for e in list.entries.reversed() { _ = turnOn(e.key, byUser: byUser) }   // last off, first on: a main screen handed on twice unwinds in turn
         guard !list.isEmpty else { return }
         // Quitting while every display sleeps: macOS refused the restore. The screens held off on purpose (not the ones still
         // awaiting recovery from a crash) are named in the file, and the next launch keeps them held off (DisplayOff.launchPlan).
-        let held = list.keys.filter { !awaitingRecovery.contains($0) }
-        if ScreenOff.restoringAtQuit, asleep(), !held.isEmpty, persist(list, heldWhileAsleep: held) {
+        let held = list.keys.filter { !awaitingRecovery.contains($0) && !userTurnedOn.contains($0) }
+        // The user's own Quit forgets everything, so it never leaves a screen held off for the next launch either.
+        if ScreenOff.restoringAtQuit, !Self.userQuit, asleep(), !held.isEmpty, persist(list, heldWhileAsleep: held) {
             Log.write("display off: \(held.count) screen(s) stay off: the displays are asleep, so the next launch keeps them held off")
         } else {
             Log.write("display off: \(list.entries.map(\.name).joined(separator: ", ")) did not come back; the next launch tries again")
         }
+    }
+
+    /// At quit, before the restore: writes down which screens are off so the next launch can turn them off again, unless the user
+    /// chose Quit (then it forgets). The restore that follows still turns every screen back on, as it always did.
+    func rememberAtQuit() {
+        guard ownsLock else { return }
+        let held = list.entries.filter { !awaitingRecovery.contains($0.key) && !userTurnedOn.contains($0.key) && DisplayOff.canVerifyLater($0) }
+        let before = remembered
+        remembered = DisplayOff.rememberAtQuit(userQuit: Self.userQuit, held: held, pending: remembered, now: Date().timeIntervalSince1970)
+        if remembered != before || !remembered.isEmpty { persist() }
+        if Self.userQuit { Log.write("display off: Quit chosen in Daylit; screens come back and nothing is remembered") }
+        else if !remembered.isEmpty { Log.write("display off: Daylit was ended, not quit; remembering \(remembered.map(\.name).joined(separator: ", ")) to turn off again at the next launch") }
+    }
+
+    /// An explicit Turn On for a screen that is not held off but is remembered (or whose turn-off is still pending): forget it.
+    /// Its name when something was forgotten.
+    func forgetRemembered(_ key: String) -> String? {
+        guard let r = remembered.first(where: { $0.key == key }) else { return nil }
+        remembered.removeAll { $0.key == key }; persist()
+        Log.write("display off: \(r.name) will not be turned off again at launch (turned on by the user)")
+        return r.name
+    }
+
+    /// Names and keys of the screens remembered as off and not yet turned off again.
+    var rememberedScreens: [(name: String, key: String)] { remembered.map { ($0.name, $0.key) } }
+
+    /// Turns off again the remembered screens that are now seen active and identified, never leaving no screen with a picture
+    /// (DisplayOff.rememberedStep). A screen not seen yet, or the last one showing, is tried again at the next screen change and at
+    /// the timed retries after launch; the memory stays in the file until it applies, expires, or the user turns the screen on.
+    func applyRemembered(_ why: String) {
+        guard ownsLock, !remembered.isEmpty, !restoring else { return }
+        let now = Date().timeIntervalSince1970
+        let live = DisplayOff.stillRemembered(remembered, now: now)
+        var changed = live != remembered
+        if changed { Log.write("display off: \(remembered.count - live.count) remembered screen(s) forgotten (older than 7 days)") }
+        remembered = live
+        // One screen at a time, reading the screens again before each, so a screen just turned off cannot count as the picture that stays.
+        for r in live where !DisplayOffFlow.allAsleep(seen()) && busyReason() == nil {
+            // Still on the list (a dock that was late and is awaiting recovery): keep the memory until it is back and seen.
+            if list.contains(r.key) { continue }
+            let s = seen()
+            let target = s.first { $0.uuid == r.key }
+            switch DisplayOff.rememberedStep(target: r.key, builtIn: target?.builtIn ?? false, active: DisplayOffFlow.picture(s, off: list.keys), off: list.keys) {
+            case .wait: continue
+            case .drop:
+                remembered.removeAll { $0.key == r.key }; changed = true
+                Log.write("display off: \(r.name) was remembered as off but is already off or cannot be turned off; forgotten")
+            case .turnOff:
+                guard let t = target else { continue }
+                switch DisplayOff.rememberedIdentity(r, now: Self.identityOf(t.id)) {
+                case .unreadable: continue
+                case .other:
+                    remembered.removeAll { $0.key == r.key }; changed = true
+                    Log.write("display off: the screen with \(r.name)'s ID is not the same monitor any more; forgotten")
+                case .same:
+                    remembered.removeAll { $0.key == r.key }; changed = true
+                    Log.write("display off: \(r.name) was off when Daylit was last ended (\(why)); turning it off again")
+                    _ = turnOff(r.key)
+                }
+            }
+        }
+        if changed { persist(); watch() }
     }
 
     // MARK: at launch, and while something is off
@@ -368,11 +448,13 @@ enum DisplaySleep {
             return
         }
         let entries = record.entries
-        if entries.isEmpty { try? FileManager.default.removeItem(at: Self.url); return }
+        if entries.isEmpty && record.remembered.isEmpty { try? FileManager.default.removeItem(at: Self.url); return }
         // Screens the earlier Daylit held off on purpose while the displays slept stay held off (listed, "Turn On", restored at the
         // next quit), provided Turn On can verify them later. They are not `ownTurnedOff`, so identity is still proven. Anything
         // else (a crash, an old file, a quit with the displays awake, a screen awaiting recovery) is brought back below.
-        let plan = DisplayOff.launchPlan(entries, held: record.heldWhileAsleep, active: seen().filter(\.active).map(\.uuid))
+        let plan = DisplayOff.launchPlan(entries, held: record.heldWhileAsleep, active: seen().filter(\.active).map(\.uuid),
+                                         remembered: record.remembered, now: Date().timeIntervalSince1970)
+        remembered = plan.again
         // Every entry is in memory (and in the file) before the first one is restored, so a restore that succeeds can never
         // delete the record of one that has not been tried yet. The observer is on from the start.
         list = DisplayOff.List(entries.filter { e in !plan.back.contains { $0.key == e.key } })
@@ -389,8 +471,12 @@ enum DisplaySleep {
             for e in plan.held { since[e.key] = -.infinity }
         } else if !plan.held.isEmpty {
             Log.write("display off: the earlier Daylit quit while the displays were asleep; keeping \(plan.held.map(\.name).joined(separator: ", ")) held off")
-        }
+        } else if remembered != record.remembered { persist() }   // expired or unusable memories are dropped from the file
         watch()
+        if !remembered.isEmpty {
+            Log.write("display off: an earlier Daylit was ended while \(remembered.map(\.name).joined(separator: ", ")) was off; it is turned off again once seen")
+            for t in [1.0, 5, 15, 45] { DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { ScreenOff.shared.applyRemembered("retry after \(Int(t)) s") } } }
+        }
         guard !list.isEmpty else { return }
         if !awaitingRecovery.isEmpty { Log.write("display off: an earlier Daylit left \(awaitingRecovery.count) screen(s) off; bringing them back") }
         retryRecovery("launch")
@@ -402,11 +488,16 @@ enum DisplaySleep {
 
     /// Tries again every screen still awaiting recovery; one that is back (or gone from the list) stops waiting.
     func retryRecovery(_ why: String) {
+        retryRecoveryNow(why)
+        applyRemembered(why)   // a screen that was awaiting recovery and is remembered is turned off again right when it is back
+    }
+
+    private func retryRecoveryNow(_ why: String) {
         awaitingRecovery = awaitingRecovery.filter { list.contains($0) }
         guard ownsLock, !awaitingRecovery.isEmpty, !restoring, !asleep() else { return }   // asleep: the wake retries (no log, no calls)
         restoring = true; defer { restoring = false }
         for key in list.keys.reversed() where awaitingRecovery.contains(key) {
-            if turnOn(key) == nil { awaitingRecovery.remove(key) }
+            if turnOn(key, byUser: false) == nil { awaitingRecovery.remove(key) }
         }
         if !awaitingRecovery.isEmpty { Log.write("display off: \(awaitingRecovery.count) screen(s) still to bring back (\(why)); trying again at the next screen change") }
         model?.syncPowerHotkey()
@@ -415,9 +506,13 @@ enum DisplaySleep {
     private func listenForQuit() {
         // The signal sources (SIGTERM, SIGINT, SIGHUP) are set up in VirtualScreens.listen and end in a normal quit.
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { ScreenOff.restoringAtQuit = true; ScreenOff.shared.restoreAll("Daylit is quitting") }
+            MainActor.assumeIsolated { ScreenOff.restoringAtQuit = true; ScreenOff.shared.rememberAtQuit(); ScreenOff.shared.restoreAll("Daylit is quitting") }
         }
         // The displays woke (also from display sleep alone, which didWake does not cover): look again once they have settled.
+        // Logout, restart and shutdown: seen before the terminate that follows.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { _ in
+            ScreenOff.endedByTheSystem = true
+        }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { _ in
             for t in [2.0, 8] { DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { ScreenOff.shared.screensChanged(why: "displays woke") } } }
         }
@@ -432,8 +527,8 @@ enum DisplaySleep {
         else if lidTimer == nil {
             lidTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in MainActor.assumeIsolated { ScreenOff.shared.restoreIfNoScreenLeft("lid check") } }
         }
-        if list.isEmpty, let o = observer { NotificationCenter.default.removeObserver(o); observer = nil }
-        else if !list.isEmpty, observer == nil {
+        if list.isEmpty, remembered.isEmpty, let o = observer { NotificationCenter.default.removeObserver(o); observer = nil }
+        else if !list.isEmpty || !remembered.isEmpty, observer == nil {
             observer = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
                 MainActor.assumeIsolated { ScreenOff.shared.screensChanged(why: "display change") }
             }
@@ -453,6 +548,7 @@ enum DisplaySleep {
 
     /// A screen macOS lists again is no longer off; with no active screen left everything comes back.
     func screensChanged(why: String) {
+        defer { applyRemembered(why) }   // after anything cleared above (a recovered or reconciled screen), look at the remembered ones
         guard !list.isEmpty else { return }
         let s = seen()
         // While the displays sleep no screen is "active": that is not evidence that one is gone or back, so nothing is cleared,

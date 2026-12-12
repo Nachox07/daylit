@@ -142,7 +142,7 @@ in the same place. On macOS Daylit also notices the change within a few seconds.
 |---|---|
 | `source` | `off`, `sun` or `homeAssistant`. Default: `homeAssistant` when a `homeAssistant.url` is set, else `sun` when a `location` is set, else `off`. |
 | `location` | `latitude` and `longitude` (city level is enough). Needed for `sun`; with Home Assistant it is the fallback. |
-| `monitors` | Per-monitor overrides, matched by `match` (any case-insensitive part of the monitor's name). `label`, the levels `day`, `blindDown`, `night` (0–100, defaults 70/40/20; a value outside that range is a config problem, and a Home Assistant value above 100 counts as 100), an optional `nightLights` (0–100, [Lights on level](#lights-on-level)), an optional fixed `contrast` (0–100, [details](#contrast)), optional `inputs` and `switchTo` ([input switching](#switching-the-monitors-input)), an optional `dimBelow` (0–90, [details](#dim-below-minimum)), the color keys `colorProfile`, `colorProfileDark`, `colorPreset`, `colorPresetDark` and `colorByAppearance` ([details](#color-profile-and-color-preset)), an optional `softwareDim` (`true`: [software brightness](#software-brightness) for a monitor with no brightness control) and, on macOS, `control` (`native` or `ddc`). |
+| `monitors` | Per-monitor overrides, matched by `match` (any case-insensitive part of the monitor's name). `label`, the levels `day`, `blindDown`, `night` (0–100, defaults 70/40/20; a value outside that range is a config problem, and a Home Assistant value above 100 counts as 100), an optional `nightLights` (0–100, [Lights on level](#lights-on-level)), an optional fixed `contrast` (0–100, [details](#contrast)), optional `inputs` and `switchTo` ([input switching](#switching-the-monitors-input)), an optional `dimBelow` (0–90, [details](#dim-below-minimum)), the color keys `colorProfile`, `colorProfileDark`, `colorPreset`, `colorPresetDark` and `colorByAppearance` ([details](#color-profile-and-color-preset)), an optional `softwareDim` (`true`: [software brightness](#software-brightness) for a monitor with no brightness control), an optional `warmth` (0–100) with `warmthNightOnly` ([evening warmth](#evening-warmth)) and, on macOS, `control` (`native` or `ddc`). |
 | `homeAssistant` | `url`, `tokenName` (default `daylit-home-assistant`) and the entities `autoSwitch`, `sun`, `cover`, `lights` and `light` (a daylight sensor, see [Clouds](#clouds-a-daylight-sensor)), each optional. |
 | `checkUpdates` | `false` stops the daily check for a newer version and its line in the panel (default `true`; also Settings → General, [details](#updates)). |
 | `pauseOnBattery` | Starting value of *Pause on battery* in Settings → General (default `true`); the app remembers your choice. |
@@ -165,7 +165,8 @@ Find the `match` text for your monitors with the built-in commands:
 ```
 
 `--check-config` lists problems to fix, notes (for example a configured monitor that is plugged
-into another computer right now) and which config entry matched which monitor.
+into another computer right now) and which config entry matched which monitor. It redacts the
+Home Assistant URL.
 
 ## Home Assistant
 
@@ -467,10 +468,17 @@ seen (the saved ports could be stale), or when the layout or the `usbSwitch` con
 
 Use: gear menu → `Turn Off (Keep USB)` (in the monitor's submenu when there are several monitors) and, while a screen is off, `Turn On <monitor>`; the same in Settings →
 Screens; the hotkey `⌃⌥⌘O` (Windows `Ctrl+Alt+O`: with any screen held off it turns them all back on, otherwise it turns
-off the screen holding the focused window); and on macOS `Daylit --display list | off <screen> | on <screen>`
+off the screen holding the focused window, unless you choose the screen it acts on, below); and on macOS `Daylit --display list | off <screen> | on <screen>`
 (a part of the name or the UUID from `list`; Daylit must be running). Windows has the menu and the hotkey; its only command is
 `Daylit.exe --display sleep`.
 
+- **Choose the screen the hotkey acts on** (`turnOffTarget`). By default `⌃⌥⌘O` / `Ctrl+Alt+O` acts on the screen with the active
+  window, so you have to focus a monitor to turn it off. Pick a monitor in Settings → Keyboard Shortcuts (*Turn Off shortcut acts
+  on*, beside the Turn off row), or set `"turnOffTarget": "<match>"` in config.json (the monitor's `match`, or its name when it has no
+  entry; it follows the entry, not the label). The key then toggles that monitor alone: off while it shows a picture, back on while
+  Daylit holds it off, whichever screen has the focus and even when other screens are held off (they stay off). If the chosen
+  monitor is not connected, the key does what it does without a choice. The last screen with a picture still sleeps the screens
+  instead, as below. The list in Keyboard Shortcuts and the shortcut shown in the gear menu follow the choice.
 - **Sleep Screens** (gear menu, `⌃⌥⌘S` / `Ctrl+Alt+S`, `Daylit --display sleep` on both) puts every screen to sleep, the way the
   computer does when idle. The computer stays awake, so Ethernet and the USB hubs behind a monitor keep working; a mouse move or a
   key wakes the screens. Measured on a MacBook with the lid closed and one external monitor: the monitor went to standby, the Mac
@@ -541,6 +549,13 @@ off the screen holding the focused window); and on macOS `Daylit --display list 
   offers *Turn On* for it until the monitor shows up or you turn it on).
   When no other screen is left active (the others were unplugged) everything comes back at once. A screen the system lists
   again by itself (cable replugged, woken) is dropped from the list after 10 seconds.
+- **It stays off across restarts, unless you quit (macOS only).** Daylit still turns every screen back on when it quits, for safety. But when
+  Daylit is ended by a signal (`kill`, an update or reinstall that stops it) or the Mac logs out, restarts or shuts down, it also writes the screens it had off as "remembered" in `display-off.json`. At the
+  next launch Daylit turns a remembered screen off again once it is seen active and has the same hardware identity (vendor, model
+  and serial; a screen with no identity is never remembered), unless that would leave no screen with a picture. The monitor may
+  light up for a moment first. Windows does not do this yet: it cannot identify a monitor reliably enough to turn it off unattended,
+  so there a screen always comes back at the next start. The memory is forgotten on any other quit (*Quit Daylit* in the menu, Cmd-Q, the Dock, Activity Monitor), when you turn that screen on (menu, `⌃⌥⌘O`, `--display on`, which also works for a screen that is on but waiting to be turned off at launch), and **7 days** after Daylit last held the screen off, so an old memory cannot surprise you.
+  The log says `remembering …` at quit and `turning it off again` at launch.
 - A screen is dropped from the list only once macOS shows that very monitor active again (not just because the call returned
   success, and never because another monitor now uses its old display number). All saved screens are loaded before the first
   one is restored, and ones macOS did not take yet (for example a dock that appears late) are retried after 5, 15 and 45 seconds and at every screen change, for as long as they are on the list. A screen is identified by its UUID: if it is visible but disabled under a new display number that number is used, and if the saved number now belongs to another monitor nothing is sent.
@@ -549,7 +564,7 @@ off the screen holding the focused window); and on macOS `Daylit --display list 
   last step fails because the displays fell asleep leaves no stale entry. Everything is looked at again 2 and 8 seconds after
   the displays wake. Windows keeps a monitor's display path active while it sleeps, so it needs no such rule (untested).
   If Daylit quits (a restart, a reinstall) while every display sleeps, it cannot turn the screens back on, so it notes that in
-  `display-off.json`; the next launch then keeps those screens held off (*Turn On* in the menu, restored at the next quit) instead of lighting them when you wake the displays. After a crash, or a quit with the displays awake, it brings them back as above.
+  `display-off.json`; the next launch then keeps those screens held off (*Turn On* in the menu, restored at the next quit) instead of lighting them when you wake the displays. After a crash, or a quit with the displays awake, it brings them back as above (and turns them off again if they are remembered).
 - **If Daylit is killed hard and not started again** (a crash with no restart, `kill -9`) the screen stays off until you
   start Daylit again (it restores it at launch), restart or log out of the Mac, or unplug and replug the monitor. On Windows,
   Win+P → *Extend*, or Settings → System → Display, brings it back. Nothing needs the monitor's power button.
@@ -699,6 +714,46 @@ hardware range: here there is no hardware range, and the whole scale is the pict
   picture is put back at the level last set (otherwise it would read as a change by hand).
 - If another program replaces the colour table (a profile loader, night shift), Daylit notices at the next regular
   check, after a display change or wake, and sets its own again; if that fails the monitor shows its full picture.
+
+## Evening warmth
+
+Blue light in the evening keeps some people awake. `"warmth": 60` in a monitor's entry (or the *Evening warmth* slider under
+*More* in Settings → Brightness, far left is Off, with an *Only after sunset* switch once it is above 0) makes the picture
+warmer after sunset and back to normal through dawn. Without the key nothing changes and Daylit never touches that monitor's
+colour table.
+
+- **The strength.** 0–100 (above 100 is refused). 100 is the full warm white point: red untouched, green at 75 % and blue at
+  54 %, about 3400 K against a 6500 K screen. 50 is half way there (green 87.5 %, blue 77 %). Each channel of the display's colour
+  table is multiplied by its own factor, so it is a tint, not a dimming.
+- **It follows the sun, and only the sun.** The amount is 0 in daylight, rises smoothly (an ease in and out) as the sun's
+  elevation falls from 4° to −8° and stays at the full strength below that; with `"warmthNightOnly": true` it waits until the sun
+  has set (0° to −12°). Then it falls back the same way at dawn. The blind and the room lights, which move the brightness, do not
+  move the warmth. The sun comes from `location` (the same sun as the brightness), or, with no location, from the last Home
+  Assistant answer less than an hour old; with neither the warmth stays where it is.
+- **It glides.** A change in the target (a start, a wake, a reload, HDR going off) takes up to two minutes for the whole range,
+  and the sun's own change is far slower than that. Warmth runs by itself, also with no source, paused on battery and with
+  Automatic off.
+- **With dimming.** *Dim below minimum* and *Software brightness* share the display's colour table with the warmth: one
+  write holds the dim factor times each channel's warmth, so the two do not undo each other. On Windows, a ramp that is too dark is
+  refused (see [Dim below minimum](#dim-below-minimum)); Daylit then eases the warmth back by quarters until the ramp is taken, so the
+  dimming wins.
+- **HDR.** Colour tables do nothing in HDR, so there the warmth is off and the table goes back (the log says so); it glides in
+  again when HDR is off. Windows uses its HDR state from the last display check; macOS uses the screen's extended-range
+  headroom, as for dimming.
+- **Duplicate mode (Windows).** Two monitors that show the same picture share one screen name, so one ramp: warmth is off for both
+  while they do (a tint would reach the one that opted out), as the colour settings are.
+- **A refused write.** If the display refuses the warmth, it is tried again a minute later; sunrise still clears a warmth that stayed on.
+  Windows does not install warmth when it cannot save the copy of the original ramp (`gamma.json`), because a hard kill would then
+  leave the tint with nothing to put back; after a hard kill the ramp comes back at the next start.
+- **Restored** on quit, at every exit that Daylit can see, and, like dimming, by the system when the process ends (macOS), and from the saved copy at
+  the next start after a crash (Windows). A display change or a wake puts the warmth back at the point the glide was.
+- **Colour profile.** A colour profile Daylit sets (Settings → *Color profile*, [details](#color-profile-and-color-preset)) resets the
+  colour table. Daylit checks the table right after it changes a profile; a table that is not the one it wrote is taken as the
+  profile's, and the warmth and dimming go on top, without counting as another program's interference.
+- **One at a time with the system's night mode.** macOS Night Shift and Windows Night light also change the colour table. Use one of them for a monitor, not both: turn the system's off for that monitor (Night Shift: System
+  Settings → Displays → Night Shift → Schedule *Off*; Night light: Settings → System → Display → Night light off), or leave
+  `warmth` unset. If another program replaces the table, Daylit takes the new table as the original once and puts its warmth on top; if
+  it changes again within 10 minutes Daylit stops changing that display until a display change or reload (the log says so).
 
 ## Light and dark mode
 
@@ -1021,8 +1076,8 @@ so keep one around only while you need it. Virtual screens never get a brightnes
 **A screen in a window.** *Open in Window* next to any screen shows it live in a resizable window that stays above
 other windows. It uses ScreenCaptureKit, so macOS needs the **Screen Recording** permission: Daylit explains this and
 asks only when you open the first window. After you allow it in System Settings → Privacy & Security → Screen
-Recording, open the window again (macOS may ask you to quit and reopen Daylit first). Every Daylit window (each preview and the
-Settings window) is left out of the picture, so a window on the screen it shows does not repeat itself. Frames are never saved or sent anywhere.
+Recording, open the window again (macOS may ask you to quit and reopen Daylit first). Daylit leaves all its own
+windows out of the picture, including windows opened during capture. Frames are never saved or sent anywhere.
 
 Nothing runs while there is no virtual screen and no window: no timers, no capture. Closing a window stops its
 capture; removing a screen closes the windows showing it.
@@ -1064,4 +1119,4 @@ set.
   and are expected to keep this one too (maintainers: [release-signing.md](release-signing.md)).
 - **Logs:** `~/Library/Logs/Daylit/daylit.log` (macOS) and `%LOCALAPPDATA%\Daylit\daylit.log`
   (Windows) record automatic changes, publishes, idle/back, battery pause, theme switches and Home
-  Assistant errors.
+  Assistant errors. On macOS, Daylit sets mode `0700` on the log folder and `0600` on both log files.

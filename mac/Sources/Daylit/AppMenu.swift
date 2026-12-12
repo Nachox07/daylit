@@ -35,6 +35,17 @@ import DaylitCore
         }
     }
 
+    /// Brings the open window that put the icon in the Dock to the front (restoring it when minimized).
+    /// False when none is open.
+    static var hasOpenWindow: Bool { open.values.contains { $0.isVisible || $0.isMiniaturized } }
+    static func bringForward() -> Bool {
+        guard let w = open.values.first(where: { $0.isVisible || $0.isMiniaturized }) else { return false }
+        if w.isMiniaturized { w.deminiaturize(nil) }
+        NSApp.activate(ignoringOtherApps: true)
+        w.makeKeyAndOrderFront(nil)
+        return true
+    }
+
     private static func track(_ w: NSWindow) {
         let id = ObjectIdentifier(w)
         guard open[id] == nil else { return }
