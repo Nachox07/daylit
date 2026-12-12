@@ -15,14 +15,12 @@ final class ParityTests: XCTestCase {
         "motion.json": motion, "push-status.json": pushStatus, "shortcuts.json": shortcuts, "sleep-screens.json": sleepScreens,
     ]
 
-    /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
+    /// Catch fixtures that are missing or have no runner.
     func testEverySharedCase() throws {
         let files = try FileManager.default.contentsOfDirectory(atPath: Self.dir.path).filter { $0.hasSuffix(".json") }.sorted()
         XCTAssertFalse(files.isEmpty, "no cases found in \(Self.dir.path)")
-        for f in files {
-            guard Self.runners[f] != nil else { XCTFail("tests/parity/\(f) has no runner in ParityTests.swift"); continue }
-            try run(f)
-        }
+        XCTAssertEqual(files, Self.runners.keys.sorted(), "tests/parity files must match the registered fixtures")
+        for f in files where Self.runners[f] != nil { try run(f) }
     }
 
     func run(_ file: String) throws {

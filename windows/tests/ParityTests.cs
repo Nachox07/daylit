@@ -30,16 +30,14 @@ public class ParityTests {
         ["push-status.json"] = PushStatusCases,
     };
 
-    /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
+    /// Catch fixtures that are missing or have no runner.
     [Fact]
     public void EverySharedCase() {
-        var files = Directory.GetFiles(Dir, "*.json").Select(f => Path.GetFileName(f)!).Order().ToList();
+        var files = Directory.GetFiles(Dir, "*.json").Select(f => Path.GetFileName(f)!).Order(StringComparer.Ordinal).ToList();
         Assert.NotEmpty(files);
+        Assert.Equal(Runners.Keys.Order(StringComparer.Ordinal), files);
         var failures = new List<string>();
-        foreach (var f in files) {
-            if (!Runners.ContainsKey(f)) failures.Add($"tests/parity/{f} has no runner in ParityTests.cs");
-            else failures.AddRange(Run(f));
-        }
+        foreach (var f in files) failures.AddRange(Run(f));
         Assert.True(failures.Count == 0, string.Join("\n", failures));
     }
 
