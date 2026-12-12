@@ -74,6 +74,7 @@ sealed class Config {
     public MonitorConfig[]? Monitors { get; set; }
     public Tuning? Tuning { get; set; }
     public SleepScreensConfig? SleepScreens { get; set; }   // the wait before Sleep Screens, and waking on a keyboard or mouse coming back
+    public string? TurnOffTarget { get; set; }   // the screen the Turn off shortcut acts on, as a monitor's `match`; missing = the screen with the active window (TurnOffTarget)
     [JsonIgnore] public int SleepDelay => SleepScreensRule.Delay(SleepScreens?.Delay);
     [JsonIgnore] public bool WakeOnDevices => SleepScreens?.WakeOnDevices ?? true;
     [JsonIgnore] public Tuning Tuned => Tuning ?? new Tuning();
@@ -121,7 +122,7 @@ sealed class Config {
         }
         var err = Validate(c);
         if (err != null) {   // keep what is safe: monitors and local settings; drop the source settings
-            var safe = new Config { PauseOnBattery = c.PauseOnBattery, CheckUpdates = c.CheckUpdates, SleepScreens = c.SleepScreens, Monitors = c.Monitors?.Where(m => !string.IsNullOrWhiteSpace(m?.Match)).ToArray() };
+            var safe = new Config { PauseOnBattery = c.PauseOnBattery, CheckUpdates = c.CheckUpdates, SleepScreens = c.SleepScreens, TurnOffTarget = c.TurnOffTarget, Monitors = c.Monitors?.Where(m => !string.IsNullOrWhiteSpace(m?.Match)).ToArray() };
             return (Resolve(safe, out _), err, Problem.Value);
         }
         var r = Resolve(c, out err);
@@ -413,6 +414,19 @@ static class ConfigPatch {
         var root = string.IsNullOrWhiteSpace(original) ? new JsonObject()
                  : JsonNode.Parse(original, documentOptions: Read) as JsonObject ?? throw new InvalidDataException("config.json is not a JSON object");
         if (on) root.Remove("checkUpdates"); else root["checkUpdates"] = false;
+        var text = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+        Check(text);
+        return text;
+    }
+
+    /// The file with only `turnOffTarget` changed: a name or match is written, null or blank removes the key (the screen with the
+    /// active window is the default). Everything else is kept; comments are not (check HasComments first). Throws when the file is
+    /// not a JSON object or the result would not load.
+    public static string SetTurnOffTarget(string? target, string? original) {
+        var root = string.IsNullOrWhiteSpace(original) ? new JsonObject()
+                 : JsonNode.Parse(original, documentOptions: Read) as JsonObject ?? throw new InvalidDataException("config.json is not a JSON object");
+        var t = target?.Trim() ?? "";
+        if (t == "") root.Remove("turnOffTarget"); else root["turnOffTarget"] = t;
         var text = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
         Check(text);
         return text;

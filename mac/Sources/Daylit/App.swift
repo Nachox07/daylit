@@ -9,6 +9,7 @@
 //    Assistant token in the keychain. DAYLIT_DEBUG=1 logs to stdout.
 import SwiftUI
 import AppKit
+import DaylitCore
 
 /// The menu-bar item and its panel. Owned here rather than through SwiftUI's MenuBarExtra, which has
 /// no way to open its panel from code (needed when the app is opened a second time).
@@ -181,6 +182,13 @@ struct VisualEffect: View {
 @MainActor enum PanelOpener {
     static var visible = false
     static func open() { StatusController.shared?.show() }
+    /// Opened again from outside: a window that is open comes forward, otherwise the panel opens.
+    static func reopen() {
+        switch reopenAction(windowOpen: AppMenu.hasOpenWindow) {
+        case .showWindow: _ = AppMenu.bringForward()
+        case .showPanel: open()
+        }
+    }
 }
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -208,7 +216,7 @@ struct VisualEffect: View {
         VirtualScreens.shared.listen()
         // A second copy started from the binary (not through Launch Services) asks this one to show itself.
         DistributedNotificationCenter.default().addObserver(forName: Self.showNote, object: nil, queue: .main) { _ in
-            Task { @MainActor in PanelOpener.open() }
+            Task { @MainActor in PanelOpener.reopen() }
         }
         if ProcessInfo.processInfo.environment["DAYLIT_SHOW"] == "panel" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { PanelOpener.open() }
@@ -218,9 +226,10 @@ struct VisualEffect: View {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { TokenWindow.askIfMissing(m) }
     }
-    /// Opening the app again (Finder, Spotlight, `open -a Daylit`) shows the panel.
+    /// Opening the app again (Finder, Spotlight, `open -a Daylit`, a Dock click) shows the panel, or brings forward
+    /// the Settings (or other) window when one is open.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        PanelOpener.open()
+        PanelOpener.reopen()
         return false
     }
 }

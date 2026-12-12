@@ -299,6 +299,26 @@ extension ConfigPatch {
         return out
     }
 
+    /// The file with only `turnOffTarget` changed: a name or match is written, nil or blank removes the key (the screen with the
+    /// active window is the default). Everything else is kept; comments are not. Throws when the file is not a JSON object or the
+    /// result would not load.
+    public static func setTurnOffTarget(_ target: String?, in original: Data?) throws -> Data {
+        var root: [String: Any] = [:]
+        if let d = original, !d.isEmpty {
+            guard let o = try JSONSerialization.jsonObject(with: ConfigText.relaxed(d)) as? [String: Any] else {
+                throw ConfigEditError.notAnObject
+            }
+            root = o
+        }
+        let t = target?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        root["turnOffTarget"] = t.isEmpty ? nil : t
+        root = asTyped(root) as? [String: Any] ?? root
+        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        let c = try JSONDecoder().decode(Config.self, from: out)
+        if let err = c.validate() { throw ConfigEditError.invalid(err) }
+        return out
+    }
+
     /// The file with only `sleepScreens` changed: the wait is written when it is not 5 s and `wakeOnDevices` when it is off (the
     /// defaults leave no key behind, and an empty block goes). Other keys in the block and everything else are kept; comments
     /// are not. Throws when the file is not a JSON object or the result would not load.

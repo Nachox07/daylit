@@ -261,8 +261,18 @@ public class ParityTests {
                 return new JsonArray(ShortcutList.Rows(Bool(i["inputSwitching"]), Bool(i["volume"]), OptStr(i["usbName"]))
                     .Select(r => (JsonNode)new JsonArray(r.Title, ShortcutList.Key(r.Shortcut), r.Available, r.Note)).ToArray());
             case "powerTarget":
-                var t = ShortcutList.PowerTarget(Int(i["heldOff"]), i["candidates"]!.AsArray().Select(Int).ToList(), OptInt(i["focused"]));
-                return t is null ? null : t == ShortcutList.Restore ? "restore" : t;
+                var t = ShortcutList.PowerTarget(Int(i["heldOff"]), i["candidates"]!.AsArray().Select(Int).ToList(), OptInt(i["focused"]), OptInt(i["targetShown"]), OptInt(i["targetHeld"]));
+                return t is null ? null : t < 0 ? new JsonObject { ["restore"] = -t - 1 } : (JsonNode)t.Value;
+            case "keyAction":
+                var a = ShortcutList.KeyActionFor(Int(i["heldOff"]), OptInt(i["targetShown"]), OptInt(i["targetHeld"]));
+                return a.Kind switch {
+                    ShortcutList.KeyKind.RestoreAll => "restoreAll", ShortcutList.KeyKind.ByFocus => "byFocus",
+                    ShortcutList.KeyKind.Restore => new JsonObject { ["restore"] = a.Index }, _ => new JsonObject { ["turnOff"] = a.Index },
+                };
+            case "turnOffDetail": return ShortcutList.TurnOffDetail(OptStr(i["name"]));
+            case "targetIndex":
+                return TurnOffTarget.Index(OptStr(i["target"]), OptStr(i["label"]), i["others"]!.AsArray().Select(Str).ToList(), i["names"]!.AsArray().Select(Str).ToList());
+            case "targetValue": return TurnOffTarget.Value(OptStr(i["match"]), Str(i["name"]));
             default: throw new UnknownFunction(fn);
         }
     }
@@ -304,6 +314,8 @@ public class ParityTests {
     static JsonNode? DisplayOffCases(string fn, JsonObject i) {
         List<string> Strings(JsonNode? n) => (n?.AsArray() ?? new JsonArray()).Select(Str).ToList();
         DisplayOffEntry Entry(JsonObject o) => new(Str(o["key"]), Str(o["name"]), Str(o["restore"]));
+        List<DisplayOffRemembered> Remembered(JsonNode? n) => (n?.AsArray() ?? new JsonArray()).OfType<JsonObject>().Select(o => new DisplayOffRemembered(Str(o["key"]), "n", "r", Num(o["at"]))).ToList();
+        JsonNode Keys(IEnumerable<DisplayOffRemembered> r) => new JsonArray(r.Select(x => (JsonNode)x.Key).ToArray());
         JsonNode Out(DisplayOffEntry e) => new JsonObject { ["key"] = e.Key, ["name"] = e.Name, ["restore"] = e.Restore };
         switch (fn) {
             case "problem":
@@ -317,6 +329,20 @@ public class ParityTests {
                         DisplayOffProblem.Unknown => "unknown", DisplayOffProblem.AlreadyOff => "alreadyOff", DisplayOffProblem.BuiltIn => "builtIn", _ => "onlyScreen" } };
             case "newMain":
                 return DisplayOff.NewMain((i["others"]?.AsArray() ?? new JsonArray()).OfType<JsonObject>().Select(o => new DisplayOffCandidate(Str(o["key"]), Int(o["width"]), Int(o["height"]))).ToList());
+            case "rememberedStep":
+                return DisplayOff.RememberedStep(Str(i["target"]), Bool(i["builtIn"]), Strings(i["active"]), Strings(i["off"])) switch {
+                    RememberStep.Wait => "wait", RememberStep.TurnOff => "turnOff", _ => "drop" };
+            case "rememberedIdentity":
+                return DisplayOff.RememberedIdentity((string?)i["saved"], (string?)i["now"]) switch {
+                    DisplayOff.RememberIdentity.Same => "same", DisplayOff.RememberIdentity.Unreadable => "unreadable", _ => "other" };
+            case "stillRemembered":
+                return Keys(DisplayOff.StillRemembered(Remembered(i["remembered"]), Num(i["now"]), Strings(i["skip"])));
+            case "rememberAtQuit": {
+                var held = Strings(i["held"]).Select(k => new DisplayOffEntry(k, "n", "r"));
+                var r = DisplayOff.RememberAtQuit(Bool(i["userQuit"]), held, Remembered(i["pending"]), Num(i["now"]));
+                return new JsonArray(r.Select(x => (JsonNode)new JsonObject { ["key"] = x.Key, ["at"] = x.At }).ToArray());
+            }
+            case "decodeRemembered": return Keys(DisplayOff.DecodeRemembered(Str(i["text"])));
             case "mustRestoreNow": return DisplayOff.MustRestoreNow(Int(i["active"]), Int(i["off"]));
             case "list": {
                 var list = new DisplayOffList(); var returned = new List<string>();
@@ -366,6 +392,8 @@ public class ParityTests {
                 return Saved(() => ConfigPatch.SetLevels(levels, Str(i["display"]), Str(i["suggestedMatch"]), original));
             case "setCheckUpdates":
                 return Saved(() => ConfigPatch.SetCheckUpdates(Bool(i["on"]), original));
+            case "setTurnOffTarget":
+                return Saved(() => ConfigPatch.SetTurnOffTarget(OptStr(i["target"]), original));
             case "setSleepScreens":
                 return Saved(() => ConfigPatch.SetSleepScreens(Int(i["delay"]), Bool(i["wakeOnDevices"]), original));
             case "apply":

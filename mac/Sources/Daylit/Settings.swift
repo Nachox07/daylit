@@ -215,6 +215,7 @@ struct SettingsView: View {
     @State private var checkUpdatesOn = true   // what the file said; General applies a change at once (Daylit.setCheckUpdates)
     @State private var sleepDelay = SleepScreensRule.defaultDelay   // Sleep Screens, what the file said; General applies a change at once
     @State private var sleepWake = true
+    @State private var turnOffTarget: String? = nil   // what the file said; Keyboard Shortcuts applies a change at once (setTurnOffTarget)
     @State private var moreOpen: Set<String> = []   // monitors whose "More" is open (open from the start when one of its values is set)
     @State private var loadedSignature = ""         // the draft as load left it: a different one is an unsaved edit
     @StateObject private var virtualDraft = VirtualScreenDraft()
@@ -321,7 +322,9 @@ struct SettingsView: View {
         case .shortcuts:
             ShortcutsPane(up: HotKeys.shared.up, down: HotKeys.shared.down, theme: HotKeys.shared.theme,
                           fixedRows: ShortcutList.rows(inputSwitching: m.inputSwitchingSetUp, volume: m.mons.contains { $0.volume != nil },
-                                                       usbName: UsbSwitchController.shared.enabled ? UsbSwitchController.shared.name : nil))
+                                                       usbName: UsbSwitchController.shared.enabled ? UsbSwitchController.shared.name : nil,
+                                                       turnOffName: m.turnOffTargetNow().name),
+                          turnOffChoices: turnOffChoices, turnOffTarget: Binding(get: { turnOffTarget }, set: { setTurnOffTarget($0) }))
         case .general: generalPane
         }
     }
@@ -668,6 +671,45 @@ struct SettingsView: View {
         }
     }
 
+    /// The screens the Turn Off shortcut can be pointed at: the connected monitors that may be turned off, and the ones Daylit holds
+    /// off now (they are still connected). `value` is what config.json keeps (TurnOffTarget.value).
+    var turnOffChoices: [(value: String, label: String)] {
+        let power = ScreenOff.shared
+        let live = m.mons.filter { power.problem($0.uuid) == nil || power.sleepsInstead($0.uuid) }.map { (value: TurnOffTarget.value(match: m.config.monitor(for: $0.name)?.match, name: $0.name), label: $0.label) }
+        let held = power.list.entries.map { (value: TurnOffTarget.value(match: m.config.monitor(for: $0.name)?.match, name: $0.name), label: $0.name) }
+        var seen = Set<String>()
+        return (live + held).filter { seen.insert($0.value.lowercased()).inserted }
+    }
+
+    /// Applies the Turn Off shortcut's target now, writing only `turnOffTarget` (the same care as setCheckUpdates). Nil: the screen
+    /// with the active window.
+    func setTurnOffTarget(_ target: String?) {
+        let p = path
+        let now = ConfigLocation.open(at: p)
+        if let why = now.blockedReason { error = why + "; nothing was changed"; return }
+        if now != opened { error = "config.json changed while this window was open. Reload Config shows the new file."; return }
+        if now.data.map(ConfigText.hasComments) == true {
+            error = "config.json has comments, which this change would remove. Set \"turnOffTarget\" with Open Config File instead, or remove the comments."
+            return
+        }
+        do {
+            let out = try ConfigPatch.setTurnOffTarget(target, in: now.data)
+            try FileManager.default.createDirectory(at: p.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try out.write(to: p, options: .atomic)
+            Log.write("settings: turnOffTarget \(target == nil ? "cleared" : "set")")
+            turnOffTarget = target
+            opened = ConfigLocation.open(at: p)
+            error = nil
+            m.reload()
+        } catch ConfigEditError.invalid(let why) {
+            error = why.replacingOccurrences(of: "config.json: ", with: "")
+        } catch ConfigEditError.notAnObject {
+            error = "config.json is not a JSON object; fix it with Open Config File."
+        } catch {
+            self.error = "config.json could not be read or saved: \(error.localizedDescription)"
+        }
+    }
+
     /// Applies the Sleep Screens settings now, writing only the `sleepScreens` block (the same care as setCheckUpdates).
     func setSleepScreens(delay: Int, wake: Bool) {
         let p = path
@@ -933,6 +975,7 @@ struct SettingsView: View {
         checkUpdatesOn = c.checkUpdates ?? true
         usbConfig = c.usbSwitch
         sleepDelay = c.sleepDelay; sleepWake = c.wakeOnDevices
+        turnOffTarget = c.turnOffTarget.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
         tune = (c.tuning?.setValues ?? [:]).mapValues(Self.fmt)
         themeRoom = c.tuning?.theme?.room ?? true
         let tvNumbers: [String: Double?] = ["width": c.tv?.width, "height": c.tv?.height, "refresh": c.tv?.refresh, "dim": c.tv?.dim, "grace": c.tv?.grace]

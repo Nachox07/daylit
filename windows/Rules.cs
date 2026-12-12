@@ -797,10 +797,11 @@ static class ShortcutList {
     /// The fixed rows in the window's order. `inputSwitching`: some monitor has an input it may be sent to (`inputs` and
     /// `switchTo` in its config). `volume`: some monitor reports a volume. `usbName`: the configured name of the USB switch, null when there is none; only macOS has one,
     /// so Windows always passes null and the row is left out.
-    public static List<ShortcutRow> Rows(bool inputSwitching, bool volume, string? usbName) {
+    /// `turnOffName`: the screen the Turn off key is set to act on (config `turnOffTarget`), null for the screen with the active window.
+    public static List<ShortcutRow> Rows(bool inputSwitching, bool volume, string? usbName, string? turnOffName = null) {
         var r = new List<ShortcutRow> {
             new(FixedShortcut.Sleep, "Sleep screens", "Every screen; move the mouse or press a key to wake them", true, null),
-            new(FixedShortcut.TurnOff, "Turn off (keep USB)", "The screen with the active window; again to bring screens back", true, null),
+            new(FixedShortcut.TurnOff, "Turn off (keep USB)", TurnOffDetail(turnOffName), true, null),
             new(FixedShortcut.SwitchInput, "Switch input", "Sends a screen to its switchTo input: the one with the active window if it has one, else the first that does", inputSwitching, inputSwitching ? null : InputNote),
             new(FixedShortcut.VolumeUp, "Volume up", VolumeDetail, volume, volume ? null : VolumeNote),
             new(FixedShortcut.VolumeDown, "Volume down", VolumeDetail, volume, volume ? null : VolumeNote),
@@ -809,18 +810,64 @@ static class ShortcutList {
         return r;
     }
 
+    /// What the Turn off row says the key acts on.
+    public static string TurnOffDetail(string? name) =>
+        string.IsNullOrEmpty(name) ? "The screen with the active window; again to bring screens back" : $"{name}; again to bring it back";
+
+    /// What the Turn off key does, given where `turnOffTarget` points (see TurnOffTarget). `targetShown`: index (into the caller's
+    /// monitor list) of the connected screen the target names; `targetHeld`: index into the screens Daylit holds off of the one
+    /// it names. A screen chosen as the target is toggled on its own, whatever else is held off. Without a target, or when the
+    /// target is neither connected nor held off, the key does what it always did: with a screen held off it brings every one back,
+    /// otherwise it turns off the screen with the active window.
+    public enum KeyKind { RestoreAll, Restore, TurnOff, ByFocus }
+    public readonly record struct KeyAction(KeyKind Kind, int Index = 0);
+    public static KeyAction KeyActionFor(int heldOff, int? targetShown, int? targetHeld) {
+        if (targetHeld is int h) return new(KeyKind.Restore, h);
+        if (targetShown is int t) return new(KeyKind.TurnOff, t);
+        return new(heldOff > 0 ? KeyKind.RestoreAll : KeyKind.ByFocus);
+    }
+
     /// What the turn-off key does now, so a menu item says it only where the key really acts on that item: with a screen
     /// held off it brings every one back (a "Turn on" item is the match only when exactly one is off); otherwise it turns off
     /// the screen with the active window. Where the window cannot be told (macOS also falls back to the only screen that shows
-    /// a picture, Windows does not) no item is said to match: a missing label is better than a wrong one. Null: no item matches; `Restore`: the single
-    /// "Turn on" item; else the index (into the caller's list) of the monitor.
+    /// a picture, Windows does not) no item is said to match: a missing label is better than a wrong one. With a chosen target
+    /// (`KeyActionFor`) the key acts on that screen only. Null: no item matches; a negative number: the "Turn on" item at index
+    /// `-n - 1` (`Restore` is the first, the single one); else the index (into the caller's list) of the monitor.
     public const int Restore = -1;
     /// `candidates`: indices that may be turned off; `focused`: the index of the one with the active window, if any;
-    /// `heldOff`: how many screens Daylit holds off.
-    public static int? PowerTarget(int heldOff, IReadOnlyList<int> candidates, int? focused) {
-        if (heldOff > 0) return heldOff == 1 ? Restore : null;
-        return focused is int f && candidates.Contains(f) ? f : null;
+    /// `heldOff`: how many screens Daylit holds off. `targetShown` / `targetHeld`: see KeyActionFor.
+    public static int? PowerTarget(int heldOff, IReadOnlyList<int> candidates, int? focused, int? targetShown = null, int? targetHeld = null) {
+        var a = KeyActionFor(heldOff, targetShown, targetHeld);
+        switch (a.Kind) {
+            case KeyKind.Restore: return -a.Index - 1;
+            case KeyKind.TurnOff: return candidates.Contains(a.Index) ? a.Index : null;
+            case KeyKind.RestoreAll: return heldOff == 1 ? Restore : null;
+            default: return focused is int f && candidates.Contains(f) ? f : null;
+        }
     }
+}
+
+/// `turnOffTarget` in config.json: the screen the Turn off shortcut (Ctrl+Alt+O) acts on, written as a monitor's `match`
+/// (its config entry's, or its name when it has none), so it survives a rename of the label. Missing or empty: the screen with
+/// the active window.
+static class TurnOffTarget {
+    /// Which of `names` (the screens' names, in the caller's order) the target names: the first screen whose config entry the
+    /// target is, by the same longest-match rule as MonitorMatch (`others`: the other entries' matches, so "Dell" does not take
+    /// the screen that has its own "AW3821DW" entry). `label`: the target entry's label, which a screen turned off under that
+    /// label (Windows records it) also answers to. Null when there is no target or no screen it names.
+    public static int? Index(string? target, string? label, IEnumerable<string?> others, IReadOnlyList<string> names) {
+        var t = target?.Trim();
+        if (string.IsNullOrEmpty(t)) return null;
+        var l = label?.Trim() ?? "";
+        var matches = new List<string?> { t };
+        matches.AddRange(others.Where(o => !string.Equals(o?.Trim(), t, StringComparison.OrdinalIgnoreCase)));
+        for (int i = 0; i < names.Count; i++)
+            if (MonitorMatch.Best(names[i], matches) == 0 || (l != "" && string.Equals(names[i], l, StringComparison.OrdinalIgnoreCase))) return i;
+        return null;
+    }
+
+    /// What the picker stores for a screen: its config entry's `match`, else its own name.
+    public static string Value(string? match, string name) => string.IsNullOrWhiteSpace(match) ? name : match.Trim();
 }
 
 /// The keyboard's own brightness keys: HID consumer usages 0x6F (Display Brightness Increment) and 0x70

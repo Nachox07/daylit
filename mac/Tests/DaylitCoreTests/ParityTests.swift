@@ -313,6 +313,7 @@ final class ParityTests: XCTestCase {
                                     cover: optStr(e["cover"]) ?? "", lights: optStr(e["lights"]) ?? "")
             return saved { try ConfigPatch.apply(edit, to: original) }
         case "setCheckUpdates": return saved { try ConfigPatch.setCheckUpdates(bool(i["on"]), in: original) }
+        case "setTurnOffTarget": return saved { try ConfigPatch.setTurnOffTarget(optStr(i["target"]), in: original) }
         case "setSleepScreens": return saved { try ConfigPatch.setSleepScreens(delay: int(i["delay"]), wakeOnDevices: bool(i["wakeOnDevices"]), in: original) }
         case "hasComments": return ConfigText.hasComments(Data(str(i["text"]).utf8))
         default: throw UnknownFunction(fn: fn)
@@ -382,11 +383,24 @@ final class ParityTests: XCTestCase {
             return ShortcutList.rows(inputSwitching: bool(i["inputSwitching"]), volume: bool(i["volume"]), usbName: optStr(i["usbName"]))
                 .map { [$0.title, $0.shortcut.key, $0.available, $0.note.map { $0 as Any } ?? NSNull()] as [Any] }
         case "powerTarget":
-            switch ShortcutList.powerTarget(heldOff: int(i["heldOff"]), candidates: (i["candidates"] as? [Any] ?? []).map { int($0) }, focused: optInt(i["focused"])) {
+            switch ShortcutList.powerTarget(heldOff: int(i["heldOff"]), candidates: (i["candidates"] as? [Any] ?? []).map { int($0) }, focused: optInt(i["focused"]),
+                                            targetShown: optInt(i["targetShown"]), targetHeld: optInt(i["targetHeld"])) {
             case .none: return NSNull()
-            case .restore: return "restore"
+            case .restore(let n): return ["restore": n]
             case .screen(let n): return n
             }
+        case "keyAction":
+            switch ShortcutList.keyAction(heldOff: int(i["heldOff"]), targetShown: optInt(i["targetShown"]), targetHeld: optInt(i["targetHeld"])) {
+            case .restoreAll: return "restoreAll"
+            case .byFocus: return "byFocus"
+            case .restore(let n): return ["restore": n]
+            case .turnOff(let n): return ["turnOff": n]
+            }
+        case "turnOffDetail": return ShortcutList.turnOffDetail(optStr(i["name"]))
+        case "targetIndex":
+            return TurnOffTarget.index(target: optStr(i["target"]), label: optStr(i["label"]), others: (i["others"] as? [Any] ?? []).map { str($0) },
+                                       names: (i["names"] as? [Any] ?? []).map { str($0) }).map { $0 as Any } ?? NSNull()
+        case "targetValue": return TurnOffTarget.value(match: optStr(i["match"]), name: str(i["name"]))
         default: throw UnknownFunction(fn: fn)
         }
     }
@@ -443,6 +457,28 @@ final class ParityTests: XCTestCase {
             case .none: return "none"
             case .many: return "many"
             }
+        case "rememberedStep":
+            switch DisplayOff.rememberedStep(target: str(i["target"]), builtIn: bool(i["builtIn"]), active: strings(i["active"]), off: strings(i["off"])) {
+            case .wait: return "wait"
+            case .turnOff: return "turnOff"
+            case .drop: return "drop"
+            }
+        case "rememberedIdentity":
+            switch DisplayOff.rememberedIdentity(saved: i["saved"] as? String, now: i["now"] as? String) {
+            case .same: return "same"
+            case .unreadable: return "unreadable"
+            case .other: return "other"
+            }
+        case "stillRemembered":
+            let r = (i["remembered"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }.map { DisplayOff.Remembered(key: str($0["key"]), name: "n", restore: "r", at: num($0["at"])) }
+            return DisplayOff.stillRemembered(r, now: num(i["now"]), skip: Set(strings(i["skip"]))).map(\.key)
+        case "rememberAtQuit":
+            let held = strings(i["held"]).map { DisplayOff.Entry(key: $0, name: "n", restore: "r") }
+            let pending = (i["pending"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }.map { DisplayOff.Remembered(key: str($0["key"]), name: "n", restore: "r", at: num($0["at"])) }
+            return DisplayOff.rememberAtQuit(userQuit: bool(i["userQuit"]), held: held, pending: pending, now: num(i["now"])).map { ["key": $0.key, "at": $0.at] as [String: Any] }
+        case "decodeRemembered":
+            guard let r = DisplayOff.decodeRecord(Data(str(i["text"]).utf8)) else { return NSNull() }
+            return r.remembered.map(\.key)
         case "decode":
             return DisplayOff.decode(Data(str(i["text"]).utf8)).map { $0.map(out) as Any } ?? NSNull()
         case "roundTrip":

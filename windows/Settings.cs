@@ -472,7 +472,7 @@ sealed class SettingsWindow : Window {
         reset.Click += (_, _) => { app.BeginShortcutEdit(); Try(Shortcut.DefaultUp, Shortcut.DefaultDown, Shortcut.DefaultTheme); app.EndShortcutEdit(); };
 
         // One row per fixed shortcut: what it does on the left, its keys on the right; a row that has nothing to act on yet is greyed.
-        var rows = ShortcutList.Rows(app.InputSwitchingSetUp, app.Mons.Any(x => x.Volume != null), usbName: null);
+        var rows = ShortcutList.Rows(app.InputSwitchingSetUp, app.Mons.Any(x => x.Volume != null), usbName: null, turnOffName: app.TurnOffTargetNow(ScreenOff.Off).Name);
         var list = new Grid { Margin = new Thickness(0, 4, 0, 0) };
         list.ColumnDefinitions.Add(new ColumnDefinition());
         list.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -482,6 +482,7 @@ sealed class SettingsWindow : Window {
             var what = new StackPanel { Margin = new Thickness(0, 4, 12, 4), Opacity = r.Available ? 1 : 0.5 };
             what.Children.Add(new TextBlock { Text = r.Title, TextWrapping = TextWrapping.Wrap });
             what.Children.Add(new TextBlock { Text = r.Note ?? r.Detail, TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.75 });
+            if (r.Shortcut == FixedShortcut.TurnOff) what.Children.Add(BuildTurnOffPicker());
             var keys = new TextBlock { Text = Shortcut.Of(r.Shortcut).ToString(), FontFamily = new FontFamily("Consolas"), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 4, 0, 0), Opacity = r.Available ? 1 : 0.5 };
             Grid.SetRow(what, n); Grid.SetRow(keys, n); Grid.SetColumn(keys, 1);
             list.Children.Add(what); list.Children.Add(keys);
@@ -491,6 +492,72 @@ sealed class SettingsWindow : Window {
                 Hint("Click a box and press the new combination; it takes effect at once. Brighter and Dimmer change the screen with the active window; hold Shift as well for fine steps of 1 instead of 6. The third one switches light and dark mode."),
                 Field("Brighter", upBox), Field("Dimmer", downBox), Field("Light / dark mode", themeBox), reset, error),
             Card("Fixed shortcuts", Hint("These cannot be changed."), list));
+    }
+
+    /// "Turn off shortcut acts on": the screen with the active window, or one chosen monitor (it is then toggled on its own).
+    /// Lists the connected monitors that may be turned off and the ones Daylit holds off now (still connected).
+    FrameworkElement BuildTurnOffPicker() {
+        var off = ScreenOff.Off;
+        var active = ScreenOff.Active(app.LastFound);
+        var offKeys = off.Select(e => e.Key).ToList();
+        var choices = new List<(string Value, string Label)>();
+        foreach (var m in app.Mons)
+            if (DisplayOff.Action(m.Key, m.D.Internal, active, offKeys) != TurnOffAction.Refused)
+                choices.Add((TurnOffTarget.Value(MonitorMatchEntry(m.D.Friendly), m.D.Friendly), m.Label));
+        foreach (var e in off) choices.Add((TurnOffTarget.Value(MonitorMatchEntry(e.Name), e.Name), e.Name));
+        var distinct = choices.GroupBy(c => c.Value, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToList();
+        string? now = app.Cfg.TurnOffTarget?.Trim();
+        if (string.IsNullOrEmpty(now)) now = null;
+        var box = new ComboBox { Margin = new Thickness(0, 4, 0, 0), HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 260 };
+        box.Items.Add(new ComboBoxItem { Content = "Screen with the active window", Tag = "" });
+        foreach (var c in distinct) box.Items.Add(new ComboBoxItem { Content = c.Label, Tag = c.Value });
+        var current = now == null ? null : distinct.FirstOrDefault(c => string.Equals(c.Value, now, StringComparison.OrdinalIgnoreCase)).Value ?? now;
+        if (current != null && !distinct.Any(c => c.Value == current)) box.Items.Add(new ComboBoxItem { Content = $"{current} (not connected)", Tag = current });
+        void Select(string? v) { foreach (ComboBoxItem i in box.Items) if ((string)i.Tag == (v ?? "")) { box.SelectedItem = i; return; } }
+        Select(current);
+        System.Windows.Automation.AutomationProperties.SetName(box, "Turn off shortcut acts on");
+        bool reverting = false;
+        box.SelectionChanged += (_, _) => {
+            if (reverting || box.SelectedItem is not ComboBoxItem { Tag: string v }) return;
+            string? chosen = v == "" ? null : v;
+            if (!ApplyTurnOffTarget(chosen)) { reverting = true; Select(current); reverting = false; }
+            else current = chosen;
+        };
+        var hint = new TextBlock { Text = "A chosen monitor is turned off, or back on, whichever screen has the active window. If it is not connected, the screen with the active window is used.", TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.75, Margin = new Thickness(0, 4, 0, 0) };
+        var panel = new StackPanel { Margin = new Thickness(0, 6, 0, 2) };
+        panel.Children.Add(new TextBlock { Text = "Turn off shortcut acts on", TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(box);
+        panel.Children.Add(hint);
+        return panel;
+    }
+
+    /// The config entry's `match` for a screen name (null when it has no entry), as the picker keeps it.
+    string? MonitorMatchEntry(string name) => app.Cfg.Monitors is { } l && MonitorMatch.Best(name, l.Select(m => m.Match)) is int i ? l[i].Match : null;
+
+    /// Writes only `turnOffTarget` (the same care as ApplyCheckUpdates); null clears it. False when nothing was written.
+    bool ApplyTurnOffTarget(string? target) {
+        try {
+            string? now = File.Exists(path) ? File.ReadAllText(path) : null;
+            if (now != opened) { Say("config.json changed while this window was open. Reload config shows the new file.", true); return false; }
+            if (now != null && ConfigPatch.HasComments(now)) {
+                Say("config.json has comments, which this change would remove. Set \"turnOffTarget\" with Open config file instead, or remove the comments.", true);
+                return false;
+            }
+            var text = ConfigPatch.SetTurnOffTarget(target, now);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            string tmp = path + ".tmp";
+            File.WriteAllText(tmp, text);
+            File.Move(tmp, path, overwrite: true);
+            opened = text;
+            Log.Write($"settings: turnOffTarget {(target == null ? "cleared" : "set")}");
+            Say("", false);
+            app.Reload(askToken: false);
+            UpdateFooter();
+            return true;
+        } catch (Exception e) {
+            Say(e is InvalidDataException ? e.Message : "config.json could not be read or saved: " + e.Message, true);
+            return false;
+        }
     }
 
     static FrameworkElement Pane(params UIElement[] children) {

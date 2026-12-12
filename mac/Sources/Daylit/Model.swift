@@ -124,7 +124,7 @@ import DaylitCore
         if ProcessInfo.processInfo.environment["DAYLIT_NO_KEYS"] != "1" { Keys.shared.start(self) }   // tests: no Accessibility prompt
         HotKeys.shared.start({ [weak self] up, fine in self?.hotkey(up: up, fine: fine) }, theme: { [weak self] in self?.toggleDark() },
                             input: { [weak self] in self?.inputHotkey() },
-                            fixed: { [weak self] id in if id == 9 { ScreenOff.shared.hotkey() } else if id == 10 { ScreenOff.shared.sleepHotkey() } else if id == 11 { UsbSwitchController.shared.request(on: nil) } else { self?.volumeHotkey(up: id == 7) } })
+                            fixed: { [weak self] id in if id == 9 { self?.turnOffHotkey() } else if id == 10 { ScreenOff.shared.sleepHotkey() } else if id == 11 { UsbSwitchController.shared.request(on: nil) } else { self?.volumeHotkey(up: id == 7) } })
         // A cheap check every 5 s; the real work runs every 30 s (120 s on battery) or on an event.
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in Task { @MainActor in self.check() } }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
@@ -729,6 +729,32 @@ import DaylitCore
     /// The input hotkey: the monitor with the active window (else the first with a target) goes to its `switchTo`.
     func inputHotkey() {
         if let m = inputHotkeyMonitor(), let v = InputRule.target(switchTo: m.switchTo, in: inputChoices(m)) { switchInput(m.id, to: v) }
+    }
+
+    /// Where `turnOffTarget` points now: the connected monitor it names (`shown`, an index into `mons`), or the screen Daylit holds
+    /// off under that name (`held`, an index into ScreenOff's list), and the name to show for it. All nil without a target or when
+    /// it is not connected, so the Turn Off key then acts as it always did.
+    func turnOffTargetNow() -> (shown: Int?, held: Int?, name: String?) {
+        guard let t = config.turnOffTarget, !t.trimmingCharacters(in: .whitespaces).isEmpty else { return (nil, nil, nil) }
+        let entries = config.monitors ?? []
+        let own = entries.first { $0.match.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare(t.trimmingCharacters(in: .whitespaces)) == .orderedSame }
+        let others = entries.map(\.match)
+        let off = ScreenOff.shared.list.entries
+        let shown = TurnOffTarget.index(target: t, label: own?.label, others: others, names: mons.map(\.name))
+        let held = TurnOffTarget.index(target: t, label: own?.label, others: others, names: off.map(\.name))
+        return (shown, held, shown.map { mons[$0].label } ?? held.map { off[$0].name })
+    }
+
+    /// The Turn Off key (⌃⌥⌘O): with a chosen `turnOffTarget` it toggles that screen alone; otherwise (and when the chosen screen
+    /// is not connected) ScreenOff.hotkey does what it always did. The last screen with a picture sleeps instead (turnOffOrSleep).
+    func turnOffHotkey() {
+        let power = ScreenOff.shared
+        let t = turnOffTargetNow()
+        switch ShortcutList.keyAction(heldOff: power.list.entries.count, targetShown: t.shown, targetHeld: t.held) {
+        case .restore(let i): if power.turnOn(power.list.entries[i].key) != nil { NSSound.beep() }
+        case .turnOff(let i): if power.turnOffOrSleep(mons[i].uuid).error != nil { NSSound.beep() }
+        case .restoreAll, .byFocus: power.hotkey()
+        }
     }
 
     /// Brightness keys: change the monitor that holds the focused window.
