@@ -54,6 +54,8 @@ sealed class MonitorConfig {
     public double? SwitchTo { get; set; }     // the input the input hotkey sends this monitor to
     public double? DimBelow { get; set; }     // 0–90: how far software dimming may go below hardware 0 (Rules.cs DimBelow); missing or 0 = off
     public bool? SoftwareDim { get; set; }    // true: a monitor with no hardware control is dimmed in software (Rules.cs SoftDim); default off
+    public double? Warmth { get; set; }       // 0–100: how warm the picture gets in the evening (Rules.cs Warmth); missing or 0 = off
+    public bool? WarmthNightOnly { get; set; }   // true: warm only once the sun has set (Rules.cs Warmth.Window); default off
     public MonitorHa? HomeAssistant { get; set; }
 }
 
@@ -72,6 +74,7 @@ sealed class Config {
     public MonitorConfig[]? Monitors { get; set; }
     public Tuning? Tuning { get; set; }
     public SleepScreensConfig? SleepScreens { get; set; }   // the wait before Sleep Screens, and waking on a keyboard or mouse coming back
+    public string? TurnOffTarget { get; set; }   // the screen the Turn off shortcut acts on, as a monitor's `match`; missing = the screen with the active window (TurnOffTarget)
     [JsonIgnore] public int SleepDelay => SleepScreensRule.Delay(SleepScreens?.Delay);
     [JsonIgnore] public bool WakeOnDevices => SleepScreens?.WakeOnDevices ?? true;
     [JsonIgnore] public Tuning Tuned => Tuning ?? new Tuning();
@@ -119,7 +122,7 @@ sealed class Config {
         }
         var err = Validate(c);
         if (err != null) {   // keep what is safe: monitors and local settings; drop the source settings
-            var safe = new Config { PauseOnBattery = c.PauseOnBattery, CheckUpdates = c.CheckUpdates, SleepScreens = c.SleepScreens, Monitors = c.Monitors?.Where(m => !string.IsNullOrWhiteSpace(m?.Match)).ToArray() };
+            var safe = new Config { PauseOnBattery = c.PauseOnBattery, CheckUpdates = c.CheckUpdates, SleepScreens = c.SleepScreens, TurnOffTarget = c.TurnOffTarget, Monitors = c.Monitors?.Where(m => !string.IsNullOrWhiteSpace(m?.Match)).ToArray() };
             return (Resolve(safe, out _), err, Problem.Value);
         }
         var r = Resolve(c, out err);
@@ -179,6 +182,9 @@ sealed class Config {
         foreach (var m in c.Monitors ?? [])
             if (m?.DimBelow is double dbv && !(double.IsFinite(dbv) && dbv >= 0 && dbv <= Daylit.DimBelow.MaxDim))
                 return $"config.json: monitor \"{m.Match}\" dimBelow is 0 to {(int)Daylit.DimBelow.MaxDim}";
+        foreach (var m in c.Monitors ?? [])
+            if (m?.Warmth is double wv && !(double.IsFinite(wv) && wv >= 0 && wv <= Daylit.Warmth.MaxStrength))
+                return $"config.json: monitor \"{m.Match}\" warmth is 0 to {(int)Daylit.Warmth.MaxStrength}";
         foreach (var (key, id) in ids)
             if (id != null && !IsEntityId(id)) return $"config.json: {key} is not an entity id like light.office";
         if (c.Location is { } l && (l.Latitude is < -90 or > 90 || l.Longitude is < -180 or > 180))
@@ -231,12 +237,14 @@ sealed record SettingsEdit(string Source, double? Latitude, double? Longitude, I
     /// `Contrast` null = not set: the key is removed. `NightLightsEditable`: the window shows the Lights on box;
     /// otherwise `nightLights` in the file is kept. `NightLights` null = not set: the key is removed.
     /// `DimBelowEditable`: the window shows the Dim below minimum box; otherwise `dimBelow` in the file is kept.
+    /// `WarmthEditable`: the strength box was edited; otherwise `warmth` in the file is kept, a decimal included. `Warmth` null = not set: the key is removed, and `warmthNightOnly` with it. `WarmthNightOnlyEditable`: the switch was changed; otherwise `warmthNightOnly` is kept. `WarmthNightOnly` false = its key is removed.
     /// `SoftwareDimEditable`: the window shows the Software brightness box; otherwise `softwareDim` in the file is kept. `SoftwareDim` false = the key is removed.
     public sealed record Monitor(string Name, string SuggestedMatch, string Label, int Day, int BlindDown, int Night,
                                  int? Contrast = null, bool ContrastEditable = false,
                                  int? NightLights = null, bool NightLightsEditable = false,
                                  int? DimBelow = null, bool DimBelowEditable = false,
-                                 bool SoftwareDim = false, bool SoftwareDimEditable = false) {
+                                 bool SoftwareDim = false, bool SoftwareDimEditable = false,
+                                 int? Warmth = null, bool WarmthEditable = false, bool WarmthNightOnly = false, bool WarmthNightOnlyEditable = false) {
         /// `ColorEditable`: the window shows the color pickers for it; otherwise the `color*` keys in the file are kept.
         /// A null choice is not set: the key is removed. `ColorByAppearance` false removes its key (off is the default).
         public bool ColorEditable { get; init; }
@@ -337,6 +345,10 @@ static class ConfigPatch {
                 if (m.ColorByAppearance) entry["colorByAppearance"] = true; else entry.Remove("colorByAppearance");
             }
             if (m.SoftwareDimEditable) { if (m.SoftwareDim) entry["softwareDim"] = true; else entry.Remove("softwareDim"); }
+            if (m.WarmthEditable) {
+                if (m.Warmth is int wm) entry["warmth"] = Math.Clamp(wm, 0, (int)Daylit.Warmth.MaxStrength); else { entry.Remove("warmth"); entry.Remove("warmthNightOnly"); }   // the switch means nothing without a strength
+            }
+            if (m.WarmthNightOnlyEditable) { if (m.WarmthNightOnly && entry.ContainsKey("warmth")) entry["warmthNightOnly"] = true; else entry.Remove("warmthNightOnly"); }   // off is the default
             if (m.DimBelowEditable) {
                 if (m.DimBelow is int db) entry["dimBelow"] = Math.Clamp(db, 0, (int)Daylit.DimBelow.MaxDim); else entry.Remove("dimBelow");
             }
@@ -402,6 +414,19 @@ static class ConfigPatch {
         var root = string.IsNullOrWhiteSpace(original) ? new JsonObject()
                  : JsonNode.Parse(original, documentOptions: Read) as JsonObject ?? throw new InvalidDataException("config.json is not a JSON object");
         if (on) root.Remove("checkUpdates"); else root["checkUpdates"] = false;
+        var text = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+        Check(text);
+        return text;
+    }
+
+    /// The file with only `turnOffTarget` changed: a name or match is written, null or blank removes the key (the screen with the
+    /// active window is the default). Everything else is kept; comments are not (check HasComments first). Throws when the file is
+    /// not a JSON object or the result would not load.
+    public static string SetTurnOffTarget(string? target, string? original) {
+        var root = string.IsNullOrWhiteSpace(original) ? new JsonObject()
+                 : JsonNode.Parse(original, documentOptions: Read) as JsonObject ?? throw new InvalidDataException("config.json is not a JSON object");
+        var t = target?.Trim() ?? "";
+        if (t == "") root.Remove("turnOffTarget"); else root["turnOffTarget"] = t;
         var text = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
         Check(text);
         return text;

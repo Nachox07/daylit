@@ -64,7 +64,8 @@ indirect enum GearEntry {
         // A shortcut is shown only on the item it acts on. Turn-off and input act on one monitor each: the one with the active window.
         let candidates = m.mons.indices.filter { power.problem(m.mons[$0].uuid) == nil }
         let focusedMon = Focus.screenID().flatMap { f in m.mons.firstIndex { $0.id == f } }
-        let powerTarget = ShortcutList.powerTarget(heldOff: power.list.entries.count, candidates: candidates, focused: focusedMon)
+        let target = m.turnOffTargetNow()
+        let powerTarget = ShortcutList.powerTarget(heldOff: power.list.entries.count, candidates: candidates, focused: focusedMon, targetShown: target.shown, targetHeld: target.held)
         let inputMon = m.inputHotkeyMonitor()
         let sleepKeys = hot.live(.sleep)
         let actions: [(name: String, items: [GearEntry])] = m.mons.enumerated().map { n, mon in
@@ -84,7 +85,7 @@ indirect enum GearEntry {
             for (n, a) in actions.enumerated() where !a.items.isEmpty { e.append(.submenu(labels[n], a.items)) }
         }
         // A screen Daylit holds off comes back from here, not from a submenu: it is not in the monitor list while it is off.
-        for off in power.list.entries { e.append(.button("Turn On \(off.name)", keys: powerTarget == .restore ? hot.live(.turnOff) : nil) { ScreenOff.report(power.turnOn(off.key)) }) }
+        for (n, off) in power.list.entries.enumerated() { e.append(.button("Turn On \(off.name)", keys: powerTarget == .restore(n) ? hot.live(.turnOff) : nil) { ScreenOff.report(power.turnOn(off.key)) }) }
         if !sleepShown { e.append(sleepItem(keys: sleepKeys)) }
         // The USB switch (config usbSwitch): the title follows the ports' real state, read in the background when the menu is built.
         let usb = UsbSwitchController.shared

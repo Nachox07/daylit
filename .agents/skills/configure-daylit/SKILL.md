@@ -1,6 +1,6 @@
 ---
 name: configure-daylit
-description: Set up Daylit (external-monitor brightness from the sun or Home Assistant, macOS and Windows) for the user's monitors - install, detect monitors, write and validate config.json. Use when the user asks to install, configure, add a monitor to, or troubleshoot Daylit.
+description: Set up or uninstall Daylit (external-monitor brightness from the sun or Home Assistant, macOS and Windows). Use when the user asks to install, configure, add a monitor to, troubleshoot, or uninstall Daylit.
 license: MIT
 ---
 
@@ -40,3 +40,51 @@ Never ask for, type, read or store the Home Assistant token. Both apps prompt th
 first start (Settings → Home Assistant → *Token…* to change it); on macOS the user may instead run
 `security add-generic-password -s daylit-home-assistant -a homeassistant -w` (it prompts).
 `--check-config` reports only whether one is stored.
+
+## Uninstall
+
+1. **Turn off startup while Daylit is open.** In Settings → General, turn off **Open at login**
+   (macOS) or **Open at sign-in** (Windows). If the app is gone, have the user remove Daylit from
+   System Settings → General → **Login Items** (or **Login Items & Extensions**) → **Open at Login**
+   on macOS, if listed. On Windows, have them delete the `Daylit` value in Registry Editor under
+   `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`.
+2. **Ask about saved data before changing or removing it.** Ask together about `config.json`,
+   macOS `layouts.json`, and `corrections.json` on either platform. Keep each file unless the user
+   agrees to delete it. On macOS, look for `~/.config/daylit/config.json` and
+   `~/.config/daylit/config.local-backup.json`. Apply the same rule to the file named by
+   `DAYLIT_CONFIG`, even inside a Daylit folder.
+   Deleting `~/Library/Mobile Documents/com~apple~CloudDocs/Daylit/config.json`
+   removes the settings from other Macs that sync it. The Mac layouts and corrections are in
+   `~/Library/Application Support/Daylit`. On Windows, the config is `%APPDATA%\Daylit\config.json`
+   and corrections are in `%LOCALAPPDATA%\Daylit\corrections.json`.
+3. **Restore the color profile.** If the user agreed to delete their config, they can choose
+   **Don't change** in Settings → Brightness → **More** for the monitor's profile (both modes if
+   enabled), then click **Save**. This clears their saved choices. If they keep their config, use
+   the manual reset in step 5. On Windows, Daylit hides the profile picker and skips profile
+   restoration while the monitor is in HDR. Use step 5 for those monitors too.
+4. **Restore USB power, then quit from the menu.** If the macOS USB switch has ports off, have the
+   user choose **Turn On** for that switch in Daylit's gear menu. Wait for them to confirm all its
+   ports are on and the devices are back. Keep `~/Library/Application Support/Daylit/usb-switch.json`
+   until then. Choose **Quit Daylit** in the gear menu (or **Quit** in the Windows tray menu).
+   Quitting restores screens Daylit turned off and the color tables it changed for software dimming.
+   On macOS it also removes its virtual screens.
+5. **Reset the profile by hand if needed after quitting.** On macOS, have the user select the monitor
+   in System Settings → **Displays** → **Color profile** and choose its original or recommended
+   profile. On Windows, have them turn off HDR temporarily for that monitor if it is on. In
+   **Color Management** (`colorcpl`) → **Devices**, select the monitor and its original profile.
+   Click **Set as Default Profile**. To use the system default, clear **Use my settings for this device**.
+   Keep `%LOCALAPPDATA%\Daylit\color-undo.json` until the user confirms the reset. It records the
+   previous profile and the associations Daylit added.
+6. **Have the user remove the stored Home Assistant credential.** Settings → Home Assistant →
+   **Token…** can replace it and shows its item name. Use the system store to remove it, even if
+   Daylit is already gone. On macOS, use **Keychain Access** → **login** and delete the generic
+   password `daylit-home-assistant` (usually account `homeassistant`). On Windows, use
+   **Credential Manager** → **Windows Credentials** → **Generic Credentials** and remove
+   `daylit-home-assistant`. Use `homeAssistant.tokenName` if the user set a custom name. Never
+   read, print, paste or otherwise handle the token.
+7. **Remove the app.** For a Homebrew install, use `brew uninstall --cask daylit`. Leave out
+   `--zap` unless the user wants their local config deleted. For other Mac installs, remove
+   `Daylit.app` from its install location (usually `/Applications` or `~/Applications`). On Windows,
+   delete `Daylit.exe` and the files that came with it. Remove the folder itself only if it contains
+   only Daylit's app files. The log is `daylit.log` in `~/Library/Logs/Daylit` on macOS and
+   `%LOCALAPPDATA%\Daylit` on Windows. Remove any saved data the user agreed to delete in step 2.

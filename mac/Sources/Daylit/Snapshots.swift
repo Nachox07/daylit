@@ -11,7 +11,7 @@ import DaylitCore
     static let scale: CGFloat = 2
 
     /// Every scene: a name and the view to render.
-    static func scenes() -> [(String, AnyView)] {
+    static func scenes(settingsFile: URL) -> [(String, AnyView)] {
         func mon(_ id: CGDirectDisplayID, _ label: String, _ level: Double, manual: Bool = false, control: Control = .native) -> Mon {
             var m = Mon(id: id, uuid: "00000000-0000-0000-0000-00000000000\(id)", name: label, label: label, control: control,
                         day: 70, blindDown: 40, night: 20, ha: nil)
@@ -85,20 +85,20 @@ import DaylitCore
             ("panel-empty", AnyView(Panel(m: model([], source: .off)))),
             ("hud", AnyView(HUDView(label: "LG 27UP850", value: 72))),
         ].map { ($0.0, AnyView($0.1.background(PanelBackground(cornerRadius: 16)))) } + [
-            ("settings-brightness", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator()))),
-            ("settings-automatic", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .automatic))),
-            ("settings-homeassistant", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .homeAssistant))),
-            ("settings-appearance", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .appearance))),
-            ("settings-resolution", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), screens: ScreenModes(preview: screenEntries), locator: Locator(), initialPane: .resolution))),
-            ("settings-resolution-keep", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), screens: ScreenModes(preview: screenEntries, waiting: "uuid-1"), locator: Locator(), initialPane: .resolution))),
-            ("settings-layouts", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), layoutScreens: ScreenLayouts(preview: layoutScreens, layouts: savedLayouts), locator: Locator(), initialPane: .layouts))),
-            ("settings-layouts-keep", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), layoutScreens: ScreenLayouts(preview: layoutScreens, layouts: savedLayouts, waiting: "Desk"), locator: Locator(), initialPane: .layouts))),
-            ("settings-screens", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), layoutScreens: ScreenLayouts(preview: layoutScreens, layouts: savedLayouts), windowChoices: [(1, "LG 27UP850"), (2, "Dell U2723QE")], locator: Locator(), initialPane: .screens))),
-            ("settings-virtual", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .virtual))),
-            ("settings-shortcuts", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .shortcuts))),
-            ("settings-general", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), locator: Locator(), initialPane: .general))),
-            ("settings-usb", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), usbFixed: (usbInventory, true, UsbSaveVerdict(reason: "not switching: port 2 of hub 1-1.3 also carries 1111:2222, which is not in usbSwitch.devices", foreign: UsbForeign(hub: "1-1.3", port: 2, id: "1111:2222"))), height: 820, locator: Locator(), initialPane: .usb))),
-            ("settings-usb-missing", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile(), usbFixed: (usbInventory, false, .ok), locator: Locator(), initialPane: .usb))),
+            ("settings-brightness", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, locator: Locator()))),
+            ("settings-automatic", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, locator: Locator(), initialPane: .automatic))),
+            ("settings-homeassistant", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, locator: Locator(), initialPane: .homeAssistant))),
+            ("settings-appearance", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, locator: Locator(), initialPane: .appearance))),
+            ("settings-resolution", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, screens: ScreenModes(preview: screenEntries), locator: Locator(), initialPane: .resolution))),
+            ("settings-resolution-keep", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, screens: ScreenModes(preview: screenEntries, waiting: "uuid-1"), locator: Locator(), initialPane: .resolution))),
+            ("settings-layouts", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, layoutScreens: ScreenLayouts(preview: layoutScreens, layouts: savedLayouts), locator: Locator(), initialPane: .layouts))),
+            ("settings-layouts-keep", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, layoutScreens: ScreenLayouts(preview: layoutScreens, layouts: savedLayouts, waiting: "Desk"), locator: Locator(), initialPane: .layouts))),
+            ("settings-screens", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, layoutScreens: ScreenLayouts(preview: layoutScreens, layouts: savedLayouts), windowChoices: [(1, "LG 27UP850"), (2, "Dell U2723QE")], locator: Locator(), initialPane: .screens))),
+            ("settings-virtual", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, locator: Locator(), initialPane: .virtual))),
+            ("settings-shortcuts", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, locator: Locator(), initialPane: .shortcuts))),
+            ("settings-general", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, locator: Locator(), initialPane: .general))),
+            ("settings-usb", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, usbFixed: (usbInventory, true, UsbSaveVerdict(reason: "not switching: port 2 of hub 1-1.3 also carries 1111:2222, which is not in usbSwitch.devices", foreign: UsbForeign(hub: "1-1.3", port: 2, id: "1111:2222"))), height: 820, locator: Locator(), initialPane: .usb))),
+            ("settings-usb-missing", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, usbFixed: (usbInventory, false, .ok), locator: Locator(), initialPane: .usb))),
         ] + chartScenes()
     }
 
@@ -194,9 +194,8 @@ import DaylitCore
                UsbSeen(id: "0fd9:0070", location: "1-1.3.3", isHub: false, name: "Microphone"),
                UsbSeen(id: "0b95:1790", location: "1-2.3.4", isHub: false, name: "Ethernet Adapter")])
 
-    static func settingsFile() -> URL {
-        let u = FileManager.default.temporaryDirectory.appendingPathComponent("daylit-snapshot-settings.json")
-        try? Data("""
+    static func writeSettingsFile(to file: URL) throws {
+        try Data("""
         { "source": "homeAssistant", "location": { "latitude": 51.48, "longitude": 0.00 },
           "homeAssistant": { "url": "http://homeassistant.local:8123", "cover": "cover.office_blind", "lights": "light.office" },
           "monitors": [ { "match": "27UP850", "day": 75, "blindDown": 45, "night": 25 },
@@ -204,8 +203,7 @@ import DaylitCore
                           "homeAssistant": { "day": "input_number.dell_day" } } ],
           "usbSwitch": { "name": "Webcam & Mic", "devices": ["046d:085c", "0fd9:0070"] },
           "tuning": { "brightness": { "sunDay": 15 }, "theme": { "lightSunAbove": 6 } } }
-        """.utf8).write(to: u)
-        return u
+        """.utf8).write(to: file)
     }
 
     static func render(to dir: URL) -> Int32 {
@@ -214,8 +212,25 @@ import DaylitCore
         SettingsView.fixedAddressApproved = true
         ColorProfiles.fixedNames = ["Adobe RGB (1998)", "Display P3", "sRGB IEC61966-2.1"]   // not what this Mac has installed
         SettingsView.fixedNow = Date(timeIntervalSince1970: 1_781_870_400)   // 2026-06-19 12:00 UTC
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        for (name, view) in scenes() {
+        let fm = FileManager.default
+        let scratch = fm.temporaryDirectory.appendingPathComponent("daylit-snapshots-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try fm.createDirectory(at: scratch, withIntermediateDirectories: false)
+        } catch {
+            print(error)
+            return 1
+        }
+        defer { try? fm.removeItem(at: scratch) }
+
+        let settingsFile = scratch.appendingPathComponent("settings.json")
+        do {
+            try writeSettingsFile(to: settingsFile)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        } catch {
+            print(error)
+            return 1
+        }
+        for (name, view) in scenes(settingsFile: settingsFile) {
             for dark in [false, true] {
                 let file = dir.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png")
                 guard let png = image(view, dark: dark) else { FileHandle.standardError.write(Data("failed: \(file.lastPathComponent)\n".utf8)); return 1 }
@@ -273,7 +288,7 @@ import DaylitCore
         let fm = FileManager.default
         let names = ((try? fm.contentsOfDirectory(atPath: current.path)) ?? []).filter { $0.hasSuffix(".png") && !$0.hasPrefix("diff-") }.sorted()
         let base = Set(((try? fm.contentsOfDirectory(atPath: baseline.path)) ?? []).filter { $0.hasSuffix(".png") })
-        if base.isEmpty { print("No baselines in \(baseline.path) yet: nothing to compare (record them, see CONTRIBUTING.md)."); return 0 }
+        if base.isEmpty { print("No baselines in \(baseline.path) (record them, see CONTRIBUTING.md)."); return 1 }
         var failed: [String] = []
         for n in names {
             guard base.contains(n) else { failed.append("\(n): new scene, no baseline"); continue }
