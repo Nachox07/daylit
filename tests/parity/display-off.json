@@ -38,6 +38,30 @@
     {"name": "a name that fits nothing", "fn": "pick", "in": {"match": "BenQ", "names": ["Dell S2725QC"]}, "out": "none"},
     {"name": "an empty name fits nothing", "fn": "pick", "in": {"match": "  ", "names": ["Dell S2725QC"]}, "out": "none"},
 
+    {"name": "a remembered screen waits until it is seen active", "fn": "rememberedStep", "in": {"target": "b", "builtIn": false, "active": ["a"], "off": []}, "out": "wait"},
+    {"name": "a remembered screen seen active with another picture left is turned off", "fn": "rememberedStep", "in": {"target": "b", "builtIn": false, "active": ["a", "b"], "off": []}, "out": "turnOff"},
+    {"name": "a remembered screen that is the last picture is not turned off", "fn": "rememberedStep", "in": {"target": "b", "builtIn": false, "active": ["b"], "off": []}, "out": "wait"},
+    {"name": "a remembered screen already held off is dropped", "fn": "rememberedStep", "in": {"target": "b", "builtIn": false, "active": ["a"], "off": ["b"]}, "out": "drop"},
+    {"name": "a remembered built-in screen is dropped", "fn": "rememberedStep", "in": {"target": "b", "builtIn": true, "active": ["a", "b"], "off": []}, "out": "drop"},
+
+    {"name": "the monitor seen now is the one saved when the identities are equal", "fn": "rememberedIdentity", "in": {"saved": "4268-41586-810176066", "now": "4268-41586-810176066"}, "out": "same"},
+    {"name": "another monitor on the same port is not the remembered one", "fn": "rememberedIdentity", "in": {"saved": "4268-41586-810176066", "now": "4268-41586-1"}, "out": "other"},
+    {"name": "a memory with no saved identity never applies", "fn": "rememberedIdentity", "in": {"saved": null, "now": "4268-41586-1"}, "out": "other"},
+    {"name": "an identity that cannot be read yet is looked at again later", "fn": "rememberedIdentity", "in": {"saved": "4268-41586-1", "now": null}, "out": "unreadable"},
+
+    {"name": "a memory is kept for 7 days", "fn": "stillRemembered", "in": {"remembered": [{"key": "b", "at": 1000}], "now": 605800, "skip": []}, "out": ["b"]},
+    {"name": "a memory older than 7 days is forgotten", "fn": "stillRemembered", "in": {"remembered": [{"key": "b", "at": 1000}], "now": 605801, "skip": []}, "out": []},
+    {"name": "a memory dated in the future is forgotten", "fn": "stillRemembered", "in": {"remembered": [{"key": "b", "at": 5000}], "now": 1000, "skip": []}, "out": []},
+    {"name": "a repeated, empty or skipped key is not remembered", "fn": "stillRemembered", "in": {"remembered": [{"key": "b", "at": 10}, {"key": "b", "at": 20}, {"key": "", "at": 10}, {"key": "c", "at": 10}], "now": 100, "skip": ["c"]}, "out": ["b"]},
+
+    {"name": "a quit that is not the user's remembers the screens held off", "fn": "rememberAtQuit", "in": {"userQuit": false, "held": ["b", "c"], "pending": [], "now": 500}, "out": [{"key": "b", "at": 500}, {"key": "c", "at": 500}]},
+    {"name": "the user's own Quit remembers nothing, not even an earlier memory", "fn": "rememberAtQuit", "in": {"userQuit": true, "held": ["b"], "pending": [{"key": "c", "at": 400}], "now": 500}, "out": []},
+    {"name": "an earlier memory not applied yet keeps its time", "fn": "rememberAtQuit", "in": {"userQuit": false, "held": [], "pending": [{"key": "c", "at": 400}], "now": 500}, "out": [{"key": "c", "at": 400}]},
+
+    {"name": "a state file remembers screens for the next launch", "fn": "decodeRemembered", "in": {"text": "{\"off\": [], \"remembered\": [{\"key\": \"u1\", \"name\": \"Dell\", \"restore\": \"7\", \"at\": 100}]}"}, "out": ["u1"]},
+    {"name": "one bad remembered item means nothing is remembered", "fn": "decodeRemembered", "in": {"text": "{\"off\": [], \"remembered\": [{\"key\": \"u1\", \"name\": \"Dell\", \"restore\": \"7\", \"at\": 100}, {\"key\": 5}]}"}, "out": []},
+    {"name": "a remembered value that is not a list means nothing is remembered", "fn": "decodeRemembered", "in": {"text": "{\"off\": [], \"remembered\": \"u1\"}"}, "out": []},
+
     {"name": "a state file is read", "fn": "decode", "in": {"text": "{\"off\": [{\"key\": \"u1\", \"name\": \"Dell\", \"restore\": \"7\"}]}"}, "out": [{"key": "u1", "name": "Dell", "restore": "7"}]},
     {"name": "a file written by an older Daylit with a boot stamp is still read", "fn": "decode", "in": {"text": "{\"boot\": 1000, \"off\": [{\"key\": \"u1\", \"name\": \"Dell\", \"restore\": \"7\"}]}"}, "out": [{"key": "u1", "name": "Dell", "restore": "7"}]},
     {"name": "a repeated key and an entry with no key or restore are dropped", "fn": "decode", "in": {"text": "{\"off\": [{\"key\": \"u1\", \"name\": \"A\", \"restore\": \"7\"}, {\"key\": \"u1\", \"name\": \"B\", \"restore\": \"8\"}, {\"key\": \"\", \"name\": \"C\", \"restore\": \"9\"}, {\"key\": \"u2\", \"name\": \"D\", \"restore\": \"\"}]}"}, "out": [{"key": "u1", "name": "A", "restore": "7"}]},
