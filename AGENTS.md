@@ -42,7 +42,7 @@ The first open is blocked because the app is not notarized. Tell the user: Syste
 Privacy & Security → scroll to the message about Daylit → **Open Anyway**, then confirm. For DDC
 monitors on Apple silicon also `brew install m1ddc` (not available for Intel Macs: there only
 monitors that accept macOS's own brightness control work). Then walk them through the permissions macOS asks for
-(Accessibility for the brightness keys, Local Network for Home Assistant).
+(Accessibility for the keyboard's brightness keys, only when the user presses *Allow Brightness Keys…*; Local Network for Home Assistant).
 
 Windows 10/11:
 
@@ -144,8 +144,8 @@ computer right now, or no token stored yet) and which config entry matched which
 - Hotkeys default to `Ctrl+Alt+PgUp/PgDn` on Windows and `⌃⌥⌘↑/↓` on macOS (+Shift for steps of 1);
   gear menu → *Keyboard Shortcuts…* (the *Keyboard Shortcuts* pane of Settings; it also lists the fixed shortcuts: sleep, turn off, switch input, volume, the USB
   switch; the list is `ShortcutList` in `Rules.swift` / `Rules.cs`, shared by the window and the menu labels). `⌃⌥⌘D` / `Ctrl+Alt+D` switch light and dark mode (same switch as the
-  gear menu item). On macOS the brightness keys also work once the user grants
-  Accessibility permission; on Windows a keyboard's own brightness keys work with no setup.
+  gear menu item). On macOS the keyboard's brightness keys also work once the user presses *Allow Brightness Keys…* (panel or
+  Shortcuts pane; Daylit never asks at launch) and grants Accessibility permission; on Windows a keyboard's own brightness keys work with no setup.
 - When a newer release is out the panel says so (*Download*, *What's new*, *Not now*); gear menu →
   *Check for Updates…* (or Settings → General → *Check Now*) checks right away. Daylit never installs anything itself. Settings → General → *About*
   shows the installed version; `--version` prints it.
@@ -194,7 +194,7 @@ computer right now, or no token stored yet) and which config entry matched which
 - `mac/`: a Swift package. `Sources/DaylitCore` decisions (pure, tested), `Sources/Daylit` the app.
   Tests: `cd mac && swift test`; build: `mac/build.sh` (0 errors and 0 warnings before pushing). `DAYLIT_CONFIG`
   overrides the config path, `DAYLIT_DEBUG=1` logs to stdout, `DAYLIT_NO_KEYS=1` skips the
-  Accessibility prompt, `DAYLIT_SHOW=panel` (or `settings`) and `DAYLIT_APPEARANCE=light|dark` are for screenshots, `DAYLIT_DEMO=1` plays the scripted demo for recordings.
+  brightness-key tap, `DAYLIT_SHOW=panel` (or `settings`) and `DAYLIT_APPEARANCE=light|dark` are for screenshots, `DAYLIT_DEMO=1` plays the scripted demo for recordings.
 - UI changes: CI compares offscreen renders of the panel and indicator with the baselines in
   `mac/Tests/Snapshots` and `windows/tests/Snapshots`. An intended change needs re-recorded
   baselines from CI (CONTRIBUTING.md → *UI snapshots*), so the PR shows the image diff.

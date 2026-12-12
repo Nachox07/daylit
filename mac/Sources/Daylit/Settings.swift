@@ -324,6 +324,8 @@ struct SettingsView: View {
                           fixedRows: ShortcutList.rows(inputSwitching: m.inputSwitchingSetUp, volume: m.mons.contains { $0.volume != nil },
                                                        usbName: UsbSwitchController.shared.enabled ? UsbSwitchController.shared.name : nil,
                                                        turnOffName: m.turnOffTargetNow().name),
+                          accessibilityNeeded: AccessibilityPrompt.shouldOffer(trusted: !m.accessibilityNeeded, hasControllableMonitor: m.hasControllableMonitor),
+                          accessibilityDetail: m.accessibilityDetail,
                           turnOffChoices: turnOffChoices, turnOffTarget: Binding(get: { turnOffTarget }, set: { setTurnOffTarget($0) }))
         case .general: generalPane
         }
