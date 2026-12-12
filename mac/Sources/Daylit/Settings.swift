@@ -163,20 +163,30 @@ struct MonitorDraft: Identifiable {
     let softwareApplies: Bool      // no hardware control and no HDR: "Software brightness" is shown
     var softwareDim = false
     var softwareDimLoaded = false
+    var warmth = ""                // evening warmth, 0 to 100: empty = not set (off)
+    var warmthLoaded = ""
+    var warmthNightOnly = false    // warm only once the sun has set
+    var warmthNightOnlyLoaded = false
     var colorNames: [String] = []  // display profiles to pick from; empty: no pickers, and the file's color keys are kept
     var colorProfile: String? = nil, colorProfileDark: String? = nil   // nil = leave the profile alone
     var colorByAppearance = false  // one profile for light mode and one for dark
     var colorShared = false        // another monitor shown here uses the same config entry: its color choices are saved for the first only
+    var warmthOff = false          // a shared entry, or a name that overlaps another monitor's: no warmth box (set it in config.json)
     var colorPreset: Int? = nil, colorPresetDark: Int? = nil   // kept as loaded: color presets are set on Windows only
 
+    /// The Evening warmth slider's position: the text as a number (empty or not a number is 0 = Off), kept to 0–100.
+    var warmthPercent: Double {
+        guard let v = Double(warmth.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")), v.isFinite else { return 0 }
+        return min(100, max(0, v))
+    }
     /// What the user can type here, as text (not the installed profile names, which arrive after the window opens).
     var signature: String {
-        [id, label, "\(day)", "\(blindDown)", "\(night)", contrast, nightLights, dimBelow, "\(softwareDim)",
+        [id, label, "\(day)", "\(blindDown)", "\(night)", contrast, nightLights, dimBelow, "\(softwareDim)", warmth, "\(warmthNightOnly)",
          colorProfile ?? "-", colorProfileDark ?? "-", "\(colorByAppearance)"].joined(separator: "/")
     }
     /// A value the "More" group holds is set: the group starts open, so a set value is never hidden.
     var moreHasValue: Bool {
-        !contrast.isEmpty || !dimBelow.isEmpty || colorProfile != nil || colorProfileDark != nil || colorPreset != nil || colorPresetDark != nil || colorByAppearance
+        !contrast.isEmpty || !dimBelow.isEmpty || !warmth.isEmpty || colorProfile != nil || colorProfileDark != nil || colorPreset != nil || colorPresetDark != nil || colorByAppearance
     }
 }
 
@@ -388,7 +398,7 @@ struct SettingsView: View {
                         Toggle(isOn: $d.softwareDim) { Row("Software brightness", "sun.min") }
                             .help(Self.softwareDimHelp)
                     }
-                    if d.contrastApplies || !d.colorNames.isEmpty || d.dimApplies {
+                    do {
                         DisclosureGroup("More", isExpanded: moreBinding(d.id)) {
                             if d.contrastApplies {
                                 LabeledContent {
@@ -412,6 +422,22 @@ struct SettingsView: View {
                                     }
                                 } label: { Row("Dim below minimum", "light.min") }
                                 Text("0 to 90: how far the picture may go darker than the monitor's own lowest level; empty is off").font(.caption).foregroundStyle(.secondary)
+                            }
+                            if d.warmthOff {
+                                Text("Evening warmth is set in config.json for this monitor: it shares an entry with, or has a name that overlaps, another monitor's.").font(.caption).foregroundStyle(.secondary)
+                            } else {
+                            HStack {
+                                Row("Evening warmth", "moon.stars").frame(width: 140, alignment: .leading)
+                                Slider(value: Binding(get: { d.warmthPercent },
+                                                      set: { let n = Int($0.rounded()); $d.warmth.wrappedValue = n == 0 ? "" : String(n) }), in: 0...100, step: 1)
+                                    .accessibilityLabel("Evening warmth").help(Self.warmthHelp)
+                                Text(d.warmthPercent == 0 ? "Off" : "\(Int(d.warmthPercent.rounded()))%")
+                                    .monospacedDigit().frame(width: 40, alignment: .trailing).foregroundStyle(.secondary)
+                            }
+                            Text(Self.warmthHelp).font(.caption).foregroundStyle(.secondary)
+                            if d.warmthPercent > 0 {
+                                Toggle(isOn: $d.warmthNightOnly) { Row("Only after sunset", "sunset") }
+                            }
                             }
                         }
                     }
@@ -863,7 +889,7 @@ struct SettingsView: View {
         }
     }
 
-    static func fmt(_ v: Double) -> String { v == v.rounded() ? String(Int(v)) : String(v) }
+    static func fmt(_ v: Double) -> String { v == v.rounded() && abs(v) < 1e15 ? String(Int(v)) : String(v) }   // a huge or non-finite value is shown as it is, never converted (Int(1e30) traps)
 
     func entity(_ title: String, _ icon: String, _ v: Binding<String>, _ example: String) -> some View {
         TextField(text: v, prompt: Text("e.g. " + example)) { Row(title, icon) }
@@ -916,6 +942,7 @@ struct SettingsView: View {
     }
     static let nightLightsHelp = "After sunset with the room lights on. Empty keeps Night plus the room-lights boost."
 
+    static let warmthHelp = "How much warmer (less blue) the picture gets in the evening, following the sun. Far left is off. Off in HDR. Use this or the system's Night Shift for this monitor, not both."
     static let dimBelowHelp = "How far the picture may go darker than the monitor's own lowest level, 0 to 90. 60 lets it fall to 40% of that light. Empty is off."
 
     static let softwareDimHelp = "This monitor has no brightness control Daylit can use. Dim the picture itself instead: 100 is the full picture, 0 keeps 10% of its light. Off while the display is in HDR."
@@ -961,6 +988,13 @@ struct SettingsView: View {
             let cfg = c.monitor(for: mon.name)
             let entry = MonitorMatch.best(name: mon.name, matches: matches).map { "entry \($0)" } ?? "new " + CLI.suggestMatch(mon.name).lowercased()
             let shared = !entryKeys.insert(entry).inserted
+            // Another connected monitor with no entry yet whose name contains this one's match (or the other way round) could take
+            // the same entry when Save creates them: the warmth box would then change the wrong monitor or nothing, so it is not
+            // offered (set `warmth` in config.json for such monitors).
+            let overlaps = MonitorMatch.best(name: mon.name, matches: matches) == nil && m.mons.contains { o in
+                o.uuid != mon.uuid && o.name.lowercased() != mon.name.lowercased() && MonitorMatch.best(name: o.name, matches: matches) == nil
+                    && (mon.name.range(of: CLI.suggestMatch(o.name), options: .caseInsensitive) != nil || o.name.range(of: CLI.suggestMatch(mon.name), options: .caseInsensitive) != nil)
+            }
             let ha = cfg?.homeAssistant
             return MonitorDraft(id: mon.uuid, name: mon.name, label: cfg?.label ?? mon.name,
                                 day: cfg?.day ?? 70, blindDown: cfg?.blindDown ?? 40, night: cfg?.night ?? 20,
@@ -973,8 +1007,10 @@ struct SettingsView: View {
                                 dimBelowLoaded: cfg?.dimBelow.map { Self.fmt($0) } ?? "",
                                 softwareApplies: mon.softwareCapable || mon.control == .software,
                                 softwareDim: cfg?.softwareDim == true, softwareDimLoaded: cfg?.softwareDim == true,
+                                warmth: cfg?.warmth.map { Self.fmt($0) } ?? "", warmthLoaded: cfg?.warmth.map { Self.fmt($0) } ?? "",
+                                warmthNightOnly: cfg?.warmthNightOnly == true, warmthNightOnlyLoaded: cfg?.warmthNightOnly == true,
                                 colorNames: shared ? [] : ColorProfiles.fixedNames ?? [], colorProfile: cfg?.colorProfile, colorProfileDark: cfg?.colorProfileDark,
-                                colorByAppearance: cfg?.colorByAppearance ?? false, colorShared: shared, colorPreset: cfg?.colorPreset, colorPresetDark: cfg?.colorPresetDark)
+                                colorByAppearance: cfg?.colorByAppearance ?? false, colorShared: shared, warmthOff: shared || overlaps, colorPreset: cfg?.colorPreset, colorPresetDark: cfg?.colorPresetDark)
         }
         moreOpen = Set(monitors.filter(\.moreHasValue).map(\.id))
         if ColorProfiles.fixedNames == nil { loadColorNames() }
@@ -1025,6 +1061,12 @@ struct SettingsView: View {
                 let (ok, v, keep) = DimBelow.parseField(d.dimBelow, unchangedFrom: d.dimBelowLoaded)
                 if !ok { error = "Dim below minimum for \(d.label) is 0 to \(Int(DimBelow.maxDim)), or empty for off."; return nil }
                 me.dimBelowEditable = !keep; me.dimBelow = v
+            }
+            if !d.warmthOff {   // no warmth controls shown, so no edit to save
+                let (ok, v, keep) = ContrastRule.parseField(d.warmth, unchangedFrom: d.warmthLoaded)
+                if !ok { error = "Evening warmth for \(d.label) is 0 to 100, or empty for off."; return nil }
+                me.warmthEditable = !keep; me.warmth = v   // an untouched box keeps the file's number, a decimal included
+                me.warmthNightOnlyEditable = d.warmthNightOnly != d.warmthNightOnlyLoaded; me.warmthNightOnly = d.warmthNightOnly
             }
             if d.softwareApplies { me.softwareDimEditable = d.softwareDim != d.softwareDimLoaded; me.softwareDim = d.softwareDim }
             if showsNightLights {

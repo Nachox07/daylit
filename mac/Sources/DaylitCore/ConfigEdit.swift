@@ -77,6 +77,12 @@ public struct SettingsEdit: Equatable {
         /// The window shows the "Software brightness" box (the monitor has no hardware control, HDR off). When false, `softwareDim` in the file is kept.
         public var softwareDimEditable = false
         public var softwareDim = false        // false = the key is removed
+        /// The strength box was edited (or is new). When false, `warmth` in the file is kept as it is, a decimal included.
+        public var warmthEditable = false
+        public var warmth: Int? = nil         // nil = not set: the key is removed, and `warmthNightOnly` with it
+        /// The "Only after sunset" switch was changed. When false, `warmthNightOnly` in the file is kept.
+        public var warmthNightOnlyEditable = false
+        public var warmthNightOnly = false    // false = the key is removed
         public init(name: String, suggestedMatch: String, label: String, day: Int, blindDown: Int, night: Int) {
             self.name = name; self.suggestedMatch = suggestedMatch; self.label = label
             self.day = day; self.blindDown = blindDown; self.night = night
@@ -164,6 +170,10 @@ public enum ConfigPatch {
                 if let v = m.dimBelow { entry["dimBelow"] = min(Int(DimBelow.maxDim), max(0, v)) } else { entry["dimBelow"] = nil }
             }
             if m.softwareDimEditable { entry["softwareDim"] = m.softwareDim ? true : nil }
+            if m.warmthEditable {
+                if let v = m.warmth { entry["warmth"] = min(Int(Warmth.maxStrength), max(0, v)) } else { entry["warmth"] = nil; entry["warmthNightOnly"] = nil }   // the switch means nothing without a strength
+            }
+            if m.warmthNightOnlyEditable { entry["warmthNightOnly"] = m.warmthNightOnly && entry["warmth"] != nil ? true : nil }   // off is the default
             // A new entry is claimed too: a second monitor of the same model keeps the first one's levels (as on Windows).
             if let i { list[i] = entry } else { list.append(entry); claimed.insert(list.count - 1) }
         }

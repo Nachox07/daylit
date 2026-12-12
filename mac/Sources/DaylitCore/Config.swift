@@ -50,6 +50,8 @@ public struct MonitorConfig: Decodable {
     public var switchTo: WholeNumber?  // the input the input hotkey sends this monitor to
     public var dimBelow: Double?        // 0–90: how far software dimming may go below hardware 0 (DimBelow); missing or 0 = off
     public var softwareDim: Bool?       // true: a monitor with no hardware control is dimmed in software (SoftDim); default off
+    public var warmth: Double?          // 0–100: how warm the picture gets in the evening (Warmth); missing or 0 = off
+    public var warmthNightOnly: Bool?   // true: warm only once the sun has set (Warmth.window); default off
     public var homeAssistant: MonitorHA?
 }
 
@@ -174,6 +176,9 @@ public struct Config: Decodable {
             }
             if let v = m.dimBelow, !(v.isFinite && (0...DimBelow.maxDim).contains(v)) {
                 return "config.json: monitor \"\(m.match)\" dimBelow is 0 to \(Int(DimBelow.maxDim))"
+            }
+            if let v = m.warmth, !(v.isFinite && (0...Warmth.maxStrength).contains(v)) {
+                return "config.json: monitor \"\(m.match)\" warmth is 0 to \(Int(Warmth.maxStrength))"
             }
         }
         for m in monitors ?? [] {
