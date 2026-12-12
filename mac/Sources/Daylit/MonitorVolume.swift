@@ -15,6 +15,7 @@ import DaylitCore
     static var busy: Set<String> = []          // monitors with a write under way
     static var probing: Set<String> = []       // monitors with a read under way: probes never overlap
     static var applied: [String: Int] = [:]    // what the monitor last reported or took
+    static var toldAt: [String: Date] = [:]    // monitor UUID -> when its failed write was last shown
     static let maxProbes = 3
     /// Discovery reads, one at a time, behind everything the user does (writes stay on the model's DDC queue).
     static let probeQ = DispatchQueue(label: "ddc.volume-probe", qos: .utility)
@@ -79,6 +80,12 @@ extension Daylit {
                 if ok { VolumeState.applied[uuid] = v }
                 else {
                     Log.write("volume: \(label) did not take \(v)%")
+                    // Not again on top of a message still being read (a held key fails on every press).
+                    let text = ActionFeedback.volumeFailed(monitor: label)
+                    if ActionFeedback.canTellAgain(secondsSinceLast: VolumeState.toldAt[uuid].map { Date().timeIntervalSince($0) }, text: text) {
+                        VolumeState.toldAt[uuid] = Date()
+                        HUD.message(text)
+                    }
                     if VolumeState.want[uuid] == nil, let i = self.mons.firstIndex(where: { $0.uuid == uuid }), let a = VolumeState.applied[uuid] { self.mons[i].volume = a }
                 }
                 self.pumpVolume(uuid)
