@@ -3,6 +3,22 @@
 import XCTest
 @testable import DaylitCore
 
+/// ColorSync as the restore sees it, for the shared cases: what the display shows, and which steps the system refuses.
+private final class FakeProfile: ColorProfileAccess {
+    var shown: String?, readable: Bool, putOk: Bool, stuck: Bool, unreadableAfter: Bool, put: [Any] = []
+    init(_ i: [String: Any]) {
+        shown = i["current"] as? String; readable = (i["readable"] as? NSNumber)?.boolValue ?? false; putOk = (i["putOk"] as? NSNumber)?.boolValue ?? false
+        stuck = (i["stuck"] as? NSNumber)?.boolValue ?? false; unreadableAfter = (i["unreadableAfter"] as? NSNumber)?.boolValue ?? false
+    }
+    func current() -> (readable: Bool, name: String?) { (readable, shown) }
+    func put(_ name: String?) -> Bool {
+        put.append(name.map { $0 as Any } ?? NSNull())
+        if putOk && !stuck { shown = name }
+        if unreadableAfter { readable = false }
+        return putOk
+    }
+}
+
 final class ParityTests: XCTestCase {
     static let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .appendingPathComponent("../../../tests/parity").standardizedFileURL
@@ -270,6 +286,16 @@ final class ParityTests: XCTestCase {
             }
             return shown
         case "shouldRestore": return ColorRule.shouldRestore(lastWritten: optStr(i["lastWritten"]), current: optStr(i["current"]))
+        case "restoreStep":
+            let step = ColorRule.restoreStep(lastWritten: optStr(i["lastWritten"]), current: optStr(i["current"]), readable: bool(i["readable"]))
+            return step == .restore ? "restore" : step == .drop ? "drop" : "keep"
+        case "restoredAs": return ColorRule.restoredAs(wanted: optStr(i["wanted"]), readBack: optStr(i["readBack"]))
+        case "colorRestore":
+            let fake = FakeProfile(i)
+            let r = ColorRestore.profile(last: optStr(i["last"]), before: optStr(i["before"]), access: fake)
+            let name: String
+            switch r { case .done: name = "done"; case .retryLater: name = "retryLater"; case .failed: name = "failed" }
+            return ["result": name, "put": fake.put] as [String: Any]
         case "profileCleared": return ColorRule.profileCleared(profile: optStr(i["profile"]), darkProfile: optStr(i["darkProfile"]), byAppearance: bool(i["byAppearance"]))
         case "presets": return ColorRule.presets(fromCapabilities: str(i["caps"])).map { $0 as Any } ?? NSNull()
         case "presetToSend":

@@ -57,18 +57,20 @@ first start (Settings → Home Assistant → *Token…* to change it); on macOS 
    removes the settings from other Macs that sync it. The Mac layouts and corrections are in
    `~/Library/Application Support/Daylit`. On Windows, the config is `%APPDATA%\Daylit\config.json`
    and corrections are in `%LOCALAPPDATA%\Daylit\corrections.json`.
-3. **Restore the color profile.** If the user agreed to delete their config, they can choose
-   **Don't change** in Settings → Brightness → **More** for the monitor's profile (both modes if
-   enabled), then click **Save**. This clears their saved choices. If they keep their config, use
-   the manual reset in step 5. On Windows, Daylit hides the profile picker and skips profile
-   restoration while the monitor is in HDR. Use step 5 for those monitors too.
+3. **Color profile.** Quitting (step 4) puts back the profiles Daylit changed, so clearing the choice first
+   is optional. If the user agreed to delete their config and wants the choice gone too, they can choose
+   **Don't change** in Settings → Brightness → **More** for the monitor's profile (both modes if enabled),
+   then click **Save**. On Windows, Daylit does not put back a profile while the monitor is in HDR; use step 5 for
+   those monitors, and for any monitor that was not connected at quit.
 4. **Restore USB power, then quit from the menu.** If the macOS USB switch has ports off, have the
    user choose **Turn On** for that switch in Daylit's gear menu. Wait for them to confirm all its
    ports are on and the devices are back. Keep `~/Library/Application Support/Daylit/usb-switch.json`
    until then. Choose **Quit Daylit** in the gear menu (or **Quit** in the Windows tray menu).
    Quitting restores screens Daylit turned off and the color tables it changed for software dimming.
-   On macOS it also removes its virtual screens.
-5. **Reset the profile by hand if needed after quitting.** On macOS, have the user select the monitor
+   On macOS it also removes its virtual screens. It also puts back the profiles Daylit changed (on Windows the color
+   preset too) for each connected monitor and deletes its record only after reading the original back; the log
+   says `color: … not put back at quit` for a monitor it could not do.
+5. **Reset the profile by hand if the log said it was not put back.** On macOS, have the user select the monitor
    in System Settings → **Displays** → **Color profile** and choose its original or recommended
    profile. On Windows, have them turn off HDR temporarily for that monitor if it is on. In
    **Color Management** (`colorcpl`) → **Devices**, select the monitor and its original profile.

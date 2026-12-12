@@ -133,7 +133,7 @@ enum ColorProfiles {
         return (true, ColorSyncLayout.customURL(info: info, customKey: kColorSyncCustomProfiles.takeUnretainedValue() as String, id: defaultID(info)))
     }
 
-    private static func setCustom(_ url: URL?, uuid: String) -> Bool {
+    fileprivate static func setCustom(_ url: URL?, uuid: String) -> Bool {
         guard let id = CFUUIDCreateFromString(nil, uuid as CFString), let info = deviceInfo(uuid) else { return false }
         // No URL: the custom profile is removed (kCFNull), which brings the display's own factory profile back.
         let value: Any = url.map { $0 as CFURL } ?? NSNull()
@@ -166,21 +166,36 @@ enum ColorProfiles {
 
     enum RestoreResult: Equatable { case done, retryLater, failed(String) }
 
+    /// ColorSync as `ColorRestore` sees it: profiles are compared by file path.
+    private struct Access: ColorProfileAccess {
+        let uuid: String
+        func current() -> (readable: Bool, name: String?) {
+            let (readable, url) = ColorProfiles.customDefault(uuid: uuid)
+            return (readable, url?.standardizedFileURL.path)
+        }
+        func put(_ name: String?) -> Bool { ColorProfiles.setCustom(name.map { URL(fileURLWithPath: $0) }, uuid: uuid) }
+    }
+
     /// Puts back what Daylit changed for this display: the custom profile there was before its first write (none: the
     /// display's own profile), but only while the display's custom profile is still the file Daylit set; another one,
-    /// picked by hand since, stays (whatever its description). The record is dropped then. When ColorSync does not answer,
-    /// the record stays and it is tried again later.
+    /// picked by hand since, stays (whatever its description) and the record is dropped. The record is deleted only after
+    /// the original was read back from ColorSync. When ColorSync does not answer (or the display is gone), the record stays
+    /// and it is tried again later.
     static func restore(uuid: String) -> RestoreResult {
         var all = undo()
         guard let rec = all[uuid] else { return .done }
-        let (readable, now) = customDefault(uuid: uuid)
-        guard readable else { return .retryLater }
-        if ColorRule.shouldRestore(lastWritten: rec["lastURL"], current: now?.standardizedFileURL.path) {
-            let before = (rec["before"] ?? "").isEmpty ? nil : URL(string: rec["before"] ?? "")
-            guard setCustom(before, uuid: uuid) else { return .failed("ColorSync refused it") }
+        let before = (rec["before"] ?? "").isEmpty ? nil : URL(string: rec["before"] ?? "")?.standardizedFileURL.path
+        switch ColorRestore.profile(last: rec["lastURL"], before: before, access: Access(uuid: uuid)) {
+        case .retryLater: return .retryLater
+        case .failed(let why): return .failed(why)
+        case .done:
+            all[uuid] = nil
+            saveUndo(all)
+            return .done
         }
-        all[uuid] = nil
-        saveUndo(all)
-        return .done
     }
+
+    /// Every display Daylit changed and has not put back (the records, so a display that is unplugged now is tried too and
+    /// simply keeps its record).
+    static func pendingUUIDs() -> [String] { Array(undo().keys) }
 }

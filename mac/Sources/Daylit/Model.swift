@@ -147,7 +147,7 @@ import DaylitCore
         }
         // Quit puts the display's colour tables back at once (macOS also does when the process ends, crash included).
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { Gamma.restoreAll() }
+            MainActor.assumeIsolated { Gamma.restoreAll(); self.restoreColorAtQuit() }
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in self.screensChanged(); TVMode.shared.screensChanged() }
@@ -335,6 +335,20 @@ import DaylitCore
         // Profiles installed since the last scan are found: the scan runs in the background and applies again when done.
         ColorProfiles.refresh { [weak self] in Task { @MainActor in self?.applyColor() } }
         refresh()
+    }
+
+    /// Quit puts back the profile Daylit changed on each display. A display that is gone, or that ColorSync does not answer
+    /// for, keeps its record: the next launch (or the next check with the choice cleared) tries again. The next launch writes
+    /// the saved choice again, as it does at every start.
+    func restoreColorAtQuit() {
+        for uuid in ColorProfiles.pendingUUIDs() {
+            let label = mons.first { $0.uuid == uuid }?.label ?? "a display"
+            switch ColorProfiles.restore(uuid: uuid) {
+            case .done: Log.write("color: \(label) profile put back at quit")
+            case .retryLater: Log.write("color: \(label) profile not put back at quit (display not readable); kept for the next launch")
+            case .failed(let why): Log.write("color: \(label) profile not put back at quit: \(why); kept for the next launch")
+            }
+        }
     }
 
     /// The color profile each display should have now (ColorRule): written when its choice is new for this stretch of

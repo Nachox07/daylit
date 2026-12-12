@@ -81,7 +81,7 @@ static class ColorProfiles {
 
     /// The default profile of the device: the user's own while per-user profiles are on for it, else the system's (what
     /// every program sees then).
-    static string? CurrentOf(string key) {
+    internal static string? CurrentOf(string key) {
         bool perUser = WcsGetUsePerUserProfiles(key, ClassMonitor, out bool on) && on;
         foreach (int scope in perUser ? new[] { ScopeUser, ScopeSystem } : new[] { ScopeSystem }) {
             if (!WcsGetDefaultColorProfileSize(scope, key, TypeIcc, SubNone, 0, out uint bytes) || bytes <= 2) continue;
@@ -92,7 +92,7 @@ static class ColorProfiles {
     }
 
     /// The profile files associated with the device for this user.
-    static List<string>? Associated(string key) {
+    internal static List<string>? Associated(string key) {
         var rec = new EnumType { Version = EnumVersion, Fields = EnumDeviceName, DeviceName = key };
         rec.Size = (uint)Marshal.SizeOf<EnumType>();
         if (!WcsEnumColorProfilesSize(ScopeUser, ref rec, out uint bytes)) return null;
@@ -125,7 +125,8 @@ static class ColorProfiles {
         ColorUndoRecord? previous;
         lock (typeof(ColorProfiles)) {
             Records.TryGetValue(d.DevicePath, out previous);
-            var next = previous?.Clone() ?? new ColorUndoRecord { PerUserWas = perUserWas, DefaultWas = defaultWas };
+            var next = previous?.Clone() ?? new ColorUndoRecord();
+            if (previous?.Last == null) { next.PerUserWas = perUserWas; next.DefaultWas = defaultWas; }   // the first profile change: what was there before it
             next.Last = file;
             if (willAssociate && !next.Added.Contains(file, StringComparer.OrdinalIgnoreCase)) next.Added.Add(file);
             Records[d.DevicePath] = next;
@@ -156,39 +157,72 @@ static class ColorProfiles {
         return null;
     }
 
-    /// True while Daylit has changed any monitor's profile and not put it back (a cheap check before asking which one).
+    /// True while Daylit has changed any monitor's profile or preset and not put it back (a cheap check before asking which one).
     public static bool AnyChanges { get { lock (typeof(ColorProfiles)) return Records.Count > 0; } }
 
-    /// True when Daylit has changed this monitor's profile and not put it back.
+    /// True when Daylit has changed this monitor's profile or preset and not put it back.
     public static bool HasChanges(Display d) { lock (typeof(ColorProfiles)) return d.DevicePath != "" && Records.ContainsKey(d.DevicePath); }
 
-    /// Puts back what Daylit changed for this monitor, and only that:
+    /// Remembers the monitor's color preset before Daylit first sends one (kept from then on: a later send does not replace
+    /// it). False when the record could not be saved: then nothing is sent.
+    public static bool RememberPreset(Display d, int? was, int sending) {
+        if (d.DevicePath == "") return false;
+        lock (typeof(ColorProfiles)) {
+            Records.TryGetValue(d.DevicePath, out var previous);
+            var next = previous?.Clone() ?? new ColorUndoRecord();
+            if (next.PresetLast == null) next.PresetWas = was;
+            next.PresetLast = sending;
+            Records[d.DevicePath] = next;
+            if (ColorUndoStore.Save(ColorUndoStore.PathName, Records)) return true;
+            if (previous != null) Records[d.DevicePath] = previous; else Records.Remove(d.DevicePath);
+            return false;
+        }
+    }
+
+    /// Windows' side of `IColorOs` for one monitor.
+    sealed class Os(Display d, string key) : IColorOs {
+        public (bool Readable, string? Name) CurrentDefault() { var c = CurrentOf(key); return (c != null, c); }
+        public bool PerUserOn() => WcsGetUsePerUserProfiles(key, ClassMonitor, out bool on) && on;
+        public bool SetDefault(string file) => WcsSetDefaultColorProfile(ScopeUser, key, TypeIcc, SubNone, 0, file);
+        public List<string>? Associated() => ColorProfiles.Associated(key);
+        public bool Disassociate(string file) => WcsDisassociateColorProfileFromDevice(ScopeUser, file, key);
+        public bool SetPerUser(bool on) => WcsSetUsePerUserProfiles(key, ClassMonitor, on);
+        public int? ReadPreset() { try { return Ddc.GetRaw(d.Key, Ddc.ColorPreset); } catch { return null; } }
+        public bool WritePreset(int value) { try { return Ddc.SetRaw(d.Key, Ddc.ColorPreset, value); } catch { return false; } }
+    }
+
+    /// Puts back what Daylit changed for this monitor, and only that (ColorRestorer has the steps):
     ///  - the profile Daylit set is replaced by the default it found, but only while it is still the default (a profile
     ///    picked by hand since stays), and only when per-user profiles were already on (when they were off, Daylit's own
-    ///    turning them on is undone below, which brings the system default back; nothing is written into the user scope);
+    ///    turning them on is undone, which brings the system default back; nothing is written into the user scope);
     ///  - the associations Daylit added are removed, except one the user has since made the default;
-    ///  - per-user profiles go back off when Daylit turned them on and the default is not a hand pick.
-    /// Null on success, else why not. The record stays until everything it holds is put back.
-    public static string? Restore(Display d) {
+    ///  - per-user profiles go back off when Daylit turned them on and the default is not a hand pick;
+    ///  - the color preset goes back to the one the monitor had, while it still shows the one Daylit sent.
+    /// Each step is read back. Null on success, else why not: the record stays until everything it holds is put back.
+    public static string? Restore(Display d, bool withPreset = true) {
         if (DeviceKey(d) is not string key) return "no device key for this monitor";
         ColorUndoRecord? u;
         lock (typeof(ColorProfiles)) Records.TryGetValue(d.DevicePath, out u);
         if (u == null) return null;
-        string? problem = null;
-        var current = CurrentOf(key);
-        if (current == null) return "could not read the monitor's current profile (the record stays, to be tried again)";   // not the same as "no profile": nothing is consumed
-        bool mine = ColorRule.ShouldRestore(u.Last, current);
-        if (mine && u.PerUserWas && u.DefaultWas != null && !ColorRule.Same(current, u.DefaultWas)
-            && !WcsSetDefaultColorProfile(ScopeUser, key, TypeIcc, SubNone, 0, u.DefaultWas)) problem = $"Windows would not put back \"{u.DefaultWas}\"";
-        foreach (var file in u.Added.ToList()) {
-            if (!mine && ColorRule.Same(file, current)) { u.Added.Remove(file); continue; }   // the user's own default now: keep it
-            if (WcsDisassociateColorProfileFromDevice(ScopeUser, file, key)) u.Added.Remove(file);
-            else problem ??= $"Windows would not remove the association with \"{file}\"";
-        }
-        if (!u.PerUserWas && mine && !WcsSetUsePerUserProfiles(key, ClassMonitor, false)) problem ??= "Windows would not turn per-user profiles back off";
-        if (problem == null) lock (typeof(ColorProfiles)) Records.Remove(d.DevicePath);
+        var problem = ColorRestorer.Run(u, new Os(d, key), withPreset);
+        if (problem == null && u.IsEmpty) lock (typeof(ColorProfiles)) Records.Remove(d.DevicePath);
         Save();
         return problem;
+    }
+
+    /// Quit: puts back every monitor that is connected and shows a picture the pickers could have changed. A monitor in HDR,
+    /// one sharing its screen name, or one that is gone keeps its record for the next launch. Returns what could not be put
+    /// back, by monitor label.
+    public static List<string> RestoreAtQuit(IEnumerable<(Display D, string Label)> monitors) {
+        var left = new List<string>();
+        foreach (var (d, label) in monitors) {
+            if (!HasChanges(d)) continue;
+            if (d.Hdr || d.SharedGdi) { left.Add($"{label}: HDR or a shared screen name, kept for the next launch"); continue; }
+            string? why;
+            try { why = Restore(d); } catch (Exception e) { why = e.Message; }
+            if (why != null) left.Add($"{label}: {why}");
+        }
+        return left;
     }
 }
 

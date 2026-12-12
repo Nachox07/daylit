@@ -428,6 +428,17 @@ public class ParityTests {
         }
     }
 
+    sealed class FakeProfile(string? shown, bool readable, bool putOk, bool stuck, bool unreadableAfter) : IColorProfileAccess {
+        public List<string?> Puts = new();
+        public (bool Readable, string? Name) Current() => (readable, shown);
+        bool IColorProfileAccess.Put(string? name) {
+            Puts.Add(name);
+            if (putOk && !stuck) shown = name;
+            if (unreadableAfter) readable = false;
+            return putOk;
+        }
+    }
+
     static JsonNode? ColorCases(string fn, JsonObject i) {
         switch (fn) {
             case "choice":
@@ -456,6 +467,13 @@ public class ParityTests {
                 }
                 return shown;
             case "shouldRestore": return ColorRule.ShouldRestore(OptStr(i["lastWritten"]), OptStr(i["current"]));
+            case "restoreStep": return ColorRule.RestoreStep(OptStr(i["lastWritten"]), OptStr(i["current"]), Bool(i["readable"])).ToString().ToLowerInvariant();
+            case "restoredAs": return ColorRule.RestoredAs(OptStr(i["wanted"]), OptStr(i["readBack"]));
+            case "colorRestore":
+                var fake = new FakeProfile(OptStr(i["current"]), Bool(i["readable"]), Bool(i["putOk"]), Bool(i["stuck"]), Bool(i["unreadableAfter"]));
+                var r = ColorRestore.Profile(OptStr(i["last"]), OptStr(i["before"]), fake);
+                var put = new JsonArray(); foreach (var n in fake.Puts) put.Add(n);
+                return new JsonObject { ["result"] = r.Kind switch { ColorRestore.Kind.Done => "done", ColorRestore.Kind.RetryLater => "retryLater", _ => "failed" }, ["put"] = put };
             case "profileCleared": return ColorRule.ProfileCleared(OptStr(i["profile"]), OptStr(i["darkProfile"]), Bool(i["byAppearance"]));
             case "presets": return ColorRule.PresetsFromCapabilities(Str(i["caps"])) is { } list ? new JsonArray(list.Select(n => (JsonNode)n).ToArray()) : null;
             case "presetToSend":

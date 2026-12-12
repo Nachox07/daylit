@@ -638,6 +638,16 @@ static class ColorRule {
     /// Clearing a profile choice puts back what was there before Daylit's first write, but only while the display still has
     /// the profile Daylit set: a different one was picked by hand since, and stays.
     public static bool ShouldRestore(string? lastWritten, string? current) => Clean(lastWritten) != null && Clean(current) != null && Same(lastWritten, current);
+    /// What to do with a recovery record when it is time to put the original back (Quit, a cleared choice, the next launch):
+    /// `Restore` while the monitor still has the profile Daylit set; `Drop` when it has another one (the user's own change
+    /// wins: Daylit does not fight it and forgets the record); `Keep` when the monitor cannot be read right now (absent,
+    /// HDR without a picker, Windows did not answer): the record stays and it is tried again later.
+    public enum RestoreStepKind { Restore, Drop, Keep }
+    public static RestoreStepKind RestoreStep(string? lastWritten, string? current, bool readable) =>
+        !readable ? RestoreStepKind.Keep : ShouldRestore(lastWritten, current) ? RestoreStepKind.Restore : RestoreStepKind.Drop;
+    /// A put-back counts only when reading the monitor again shows the original (none = none). A write Windows acknowledged
+    /// is not enough: the record is deleted only after this holds.
+    public static bool RestoredAs(string? wanted, string? readBack) => Same(wanted, readBack);
     /// The whole profile choice is "Don't change": no profile, and, when it follows the appearance, no dark profile either.
     /// A dark profile in the file is ignored while the switch is off.
     public static bool ProfileCleared(string? profile, string? darkProfile, bool byAppearance) =>
@@ -676,6 +686,32 @@ static class ColorRule {
     public static bool IsDisplayProfile(byte[] header) =>
         header.Length >= 40 && header.AsSpan(36, 4).SequenceEqual("acsp"u8) && header.AsSpan(12, 4).SequenceEqual("mntr"u8)
         && header.AsSpan(16, 4).SequenceEqual("RGB "u8);
+}
+
+/// The OS side of putting a profile back, so the order of steps can be tested with a fake.
+interface IColorProfileAccess {
+    /// The monitor's profile now, comparable by name; `Readable` is false when the OS did not answer.
+    (bool Readable, string? Name) Current();
+    /// Makes `name` the monitor's profile (null: the system's own); true when the OS took it.
+    bool Put(string? name);
+}
+
+/// Putting back the profile Daylit changed. `Done` means the record may be deleted: nothing to put back (the user changed
+/// it themselves) or the original is in place and was read back. Anything else keeps the record.
+static class ColorRestore {
+    public enum Kind { Done, RetryLater, Failed }
+    public sealed record Result(Kind Kind, string? Why = null);
+    public static Result Profile(string? last, string? before, IColorProfileAccess access) {
+        var now = access.Current();
+        switch (ColorRule.RestoreStep(last, now.Name, now.Readable)) {
+            case ColorRule.RestoreStepKind.Keep: return new(Kind.RetryLater);
+            case ColorRule.RestoreStepKind.Drop: return new(Kind.Done);
+        }
+        if (!access.Put(before)) return new(Kind.Failed, "the system refused it");
+        var back = access.Current();
+        if (!back.Readable) return new(Kind.RetryLater);
+        return ColorRule.RestoredAs(before, back.Name) ? new(Kind.Done) : new(Kind.Failed, "the display did not show the original profile afterwards");
+    }
 }
 
 /// Dimming below the monitor's own lowest level (config `dimBelow`, 0–90, default 0 = off). One scale per
