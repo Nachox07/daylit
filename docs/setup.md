@@ -71,12 +71,14 @@ being plugged in or out and the USB Power selection on macOS (USB Power saves wi
 the window (**Close** or **Cancel**, the red button, ⌘W, Alt+F4) with unsaved edits asks **Save**, **Discard** or
 **Keep Editing**. Save, **Reload Config** and the iCloud Drive switch never replace the draft behind your back: when
 the file changed under the window, or you reload with edits typed, a banner says "config.json changed on disk"
-and offers **Reload** (drops your edits) or **Keep My Edits** (the next Save writes them into the file as it is).
+and offers **Reload** (drops your edits) or **Keep My Edits**. Keep My Edits puts only the values you changed on top of the file as it is now, so a value that changed in the file and that you did not touch is not written back stale. If you and the file changed the same value, the banner says which, and you choose **Keep Mine** or **Use the File's**. The merged result is checked before Save is offered again.
 
 When config.json does not load cleanly (it is not valid JSON, or a value fails a check), a banner at the top says
 "config.json has a problem: …" with **Open File** and **Reload**, the pages show defaults, and Save is off until
 the file loads. Settings never writes those defaults over the file, and refuses to write over a file that exists
 but is empty. Numbers you did not touch (a level of 62.75, a latitude of 40.416775) stay as the file has them.
+
+On macOS a USB Power selection that cannot be saved (the hub is gone) can be dropped with **Discard USB Changes**, so it does not hold up the other pages. Nothing is written until the whole draft is valid.
 
 Two monitors of the same model that share one config entry show as one card ("Dell U2723QE ×2"). What you set
 there applies to both, because the file has one entry for them.

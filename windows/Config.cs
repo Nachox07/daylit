@@ -282,12 +282,17 @@ static class MonitorMatch {
     public static List<List<int>> Groups(IReadOnlyList<string> names, IReadOnlyList<string?> matches) {
         var keys = new List<string>(); var members = new Dictionary<string, List<int>>();
         for (int i = 0; i < names.Count; i++) {
-            var key = Best(names[i], matches) is int b ? $"entry {b}" : "new " + ConfigPatch.SuggestMatch(names[i]).ToLowerInvariant();
+            var key = EntryKey(names[i], matches);
             if (!members.ContainsKey(key)) { keys.Add(key); members[key] = []; }
             members[key].Add(i);
         }
         return keys.Select(k => members[k]).ToList();
     }
+
+    /// What a connected monitor saves into: its config entry (named by its match, not its position, so it does not move when the file
+    /// is edited), or the entry Save would create for it. Same rule as mac/ (MonitorMatch.entryKey).
+    public static string EntryKey(string name, IReadOnlyList<string?> matches) =>
+        Best(name, matches) is int i ? "entry " + matches[i]!.Trim().ToLowerInvariant() : "new " + ConfigPatch.SuggestMatch(name).ToLowerInvariant();
 
     /// The title of the card for monitors sharing an entry: "Model ×2" for the same model, the names joined otherwise.
     public static string CardTitle(IReadOnlyList<string> names) {
@@ -296,6 +301,71 @@ static class MonitorMatch {
         if (unique.Count == 1) return names.Count > 1 ? $"{unique[0]} ×{names.Count}" : unique[0];
         return string.Join(" + ", unique);
     }
+}
+
+/// A three-way merge of the settings window's edits into a config file that changed while the window was open. `Base` is the file as the
+/// window loaded it (as the form wrote it), `Mine` the form as it is now, `Theirs` the file now. A value only the user changed is theirs
+/// to keep; a value only the file changed is the file's; a value both changed to different things is a conflict, resolved by
+/// `preferMine`. Entries of "monitors" are matched by their "match", not by position. Same rule as mac/ ConfigMerge.
+static class ConfigMerge {
+    public sealed record Conflict(IReadOnlyList<string> Path, string? Theirs, string? Mine) {
+        public string Label => string.Join(" ", Path);
+        /// What to tell the user: "monitors u2720q night changed on disk to 35; yours is 20".
+        public string Text => $"{Label} changed on disk to {Theirs ?? "removed"}; yours is {Mine ?? "removed"}";
+    }
+
+    public static (JsonObject Merged, List<Conflict> Conflicts) Merge(JsonObject baseTree, JsonObject mine, JsonObject theirs, bool preferMine) {
+        var conflicts = new List<Conflict>();
+        var r = Node(baseTree, mine, theirs, [], preferMine, conflicts) as JsonObject ?? (JsonObject)theirs.DeepClone();
+        return (r, conflicts);
+    }
+
+    /// The same on JSON texts (comments allowed): for the shared test cases.
+    public static (JsonObject Merged, List<Conflict> Conflicts) Merge(string baseText, string mineText, string theirsText, bool preferMine) =>
+        Merge(ConfigPatch.RootObject(baseText), ConfigPatch.RootObject(mineText), ConfigPatch.RootObject(theirsText), preferMine);
+
+    static JsonNode? Node(JsonNode? b, JsonNode? m, JsonNode? t, List<string> path, bool preferMine, List<Conflict> conflicts) {
+        if (JsonNode.DeepEquals(m, b)) return t?.DeepClone();
+        if (JsonNode.DeepEquals(t, b)) return m?.DeepClone();
+        if (JsonNode.DeepEquals(m, t)) return m?.DeepClone();
+        if (m is JsonObject md && t is JsonObject td) {
+            var bd = b as JsonObject ?? new JsonObject();
+            var result = new JsonObject();
+            foreach (var k in md.Select(p => p.Key).Union(td.Select(p => p.Key)).OrderBy(x => x, StringComparer.Ordinal)) {
+                var r = Node(bd[k], md[k], td[k], [.. path, k], preferMine, conflicts);
+                if (r == null) continue;
+                if (path.Count == 0 && k == "monitors" && r is JsonArray ra && ra.Count == 0) continue;
+                result[k] = r;
+            }
+            return result;
+        }
+        if (Keyed(m) is { } mk && Keyed(t) is { } tk) {
+            var bk = Keyed(b) ?? [];
+            var result = new JsonArray();
+            foreach (var key in tk.Select(x => x.Key).Concat(mk.Select(x => x.Key).Where(k => !tk.Any(x => x.Key == k)))) {
+                var r = Node(bk.FirstOrDefault(x => x.Key == key).Value, mk.FirstOrDefault(x => x.Key == key).Value, tk.FirstOrDefault(x => x.Key == key).Value, [.. path, key], preferMine, conflicts);
+                if (r != null) result.Add(r);
+            }
+            return result;
+        }
+        conflicts.Add(new Conflict(path, Text(t), Text(m)));
+        return (preferMine ? m : t)?.DeepClone();
+    }
+
+    /// The entries of a "monitors"-like list, by their lowercased "match"; null when it is not such a list.
+    static List<(string Key, JsonObject Value)>? Keyed(JsonNode? v) {
+        if (v is not JsonArray a) return null;
+        var result = new List<(string, JsonObject)>();
+        foreach (var e in a) {
+            if (e is not JsonObject d || d["match"]?.GetValueKind() != JsonValueKind.String) return null;
+            var k = d["match"]!.GetValue<string>().Trim().ToLowerInvariant();
+            if (k == "" || result.Any(x => x.Item1 == k)) return null;
+            result.Add((k, d));
+        }
+        return result;
+    }
+
+    static string? Text(JsonNode? v) => v?.ToJsonString(new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
 }
 
 /// What the settings window decides, apart from drawing it (the same rules, with the same cases, as mac/ SettingsRule in ConfigEdit.swift).
@@ -340,7 +410,7 @@ static class ConfigPatch {
     /// The file's top-level object for a read-modify-write. No file (null) starts a new one. A file that exists but holds nothing
     /// (empty, or only spaces) is refused: it is more likely a sync or a crash than a config to start over, and writing a fallback
     /// config over it would hide that.
-    static JsonObject RootObject(string? original) {
+    internal static JsonObject RootObject(string? original) {
         if (original == null) return new JsonObject();
         if (string.IsNullOrWhiteSpace(original)) throw new InvalidDataException(SettingsRule.EmptyFileProblem);
         return JsonNode.Parse(original, documentOptions: Read) as JsonObject ?? throw new InvalidDataException("config.json is not a JSON object");
@@ -378,7 +448,17 @@ static class ConfigPatch {
     /// The file with the edit applied. Unknown keys, unplugged monitors and per-monitor settings the window
     /// does not show (Home Assistant helpers, control, contrast and nightLights where they have no box) are kept; comments are not. Throws when the result
     /// would not load, or when the file is not a JSON object.
-    public static string Apply(SettingsEdit e, string? original) {
+    public static string Apply(SettingsEdit e, string? original) => Serialize(ApplyTree(e, original));
+
+    /// The edit written as JSON text, checked to load.
+    public static string Serialize(JsonObject tree) {
+        var text = tree.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+        Check(text);
+        return text;
+    }
+
+    /// The file's JSON with the edit applied, before it is checked or written: the tree `Apply` saves, and what a three-way merge compares.
+    public static JsonObject ApplyTree(SettingsEdit e, string? original) {
         var root = RootObject(original);
         root["source"] = e.Source;
         if (e.Latitude is double lat && e.Longitude is double lon) {
@@ -439,8 +519,11 @@ static class ConfigPatch {
         foreach (var f in TuningField.All) {
             var group = tune[f.Group] as JsonObject ?? new JsonObject();
             tune.Remove(f.Group);
-            if (e.Tuning != null && e.Tuning.TryGetValue(f.Id, out var v) && v != f.Default)
-                group[f.Key] = v == Math.Round(v) ? (JsonNode)(long)v : (JsonNode)(decimal)v;
+            if (e.Tuning != null && e.Tuning.TryGetValue(f.Id, out var v) && v != f.Default) {
+                // untouched: the file's own spelling stays
+                if (!(group[f.Key] is JsonValue old && old.TryGetValue<double>(out var oldNumber) && oldNumber == v))
+                    group[f.Key] = v == Math.Round(v) ? (JsonNode)(long)v : (JsonNode)(decimal)v;
+            }
             else group.Remove(f.Key);
             if (group.Count > 0) tune[f.Group] = group;
         }
@@ -449,10 +532,7 @@ static class ConfigPatch {
         if (e.ThemeRoom == false) theme["room"] = false; else theme.Remove("room");
         if (theme.Count > 0) tune["theme"] = theme;
         if (tune.Count > 0) root["tuning"] = tune;
-
-        var text = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
-        Check(text);
-        return text;
+        return root;
     }
 
     static void SetOrRemove(JsonObject entry, string key, JsonNode? value) {

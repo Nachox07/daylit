@@ -48,8 +48,10 @@ sealed class SettingsWindow : Window {
     readonly List<(Mon mon, TextBox label, Slider day, Slider blind, Slider night, TextBlock now, TextBlock caption, bool haLevels, TextBox? contrast,
                    TextBox nightLights, FrameworkElement nightLightsRow, string contrastLoaded, string nightLightsLoaded, TextBox? dim, string dimLoaded, CheckBox? soft, bool softLoaded)> rows = new();
     string? opened;
+    SettingsEdit? loadedEdit;   // what the window wrote as it was loaded: what a three-way merge compares it against
+    List<string> conflictLines = [];   // Keep my edits found values both the user and the file changed
     string? loadProblem;   // why the file did not load cleanly: Save is off until it does
-    enum Conflict { None, ChangedOnDisk, ReloadAsked }
+    enum Conflict { None, ChangedOnDisk, ReloadAsked, Fields }
     Conflict conflict;     // the file changed (or a reload was asked) while there are unsaved edits
     bool closeConfirmed;   // the window may close without asking (it was saved, discarded or has nothing unsaved)
     readonly HashSet<string> shownMons = new();   // the external monitors the cards were built for (a card of an unplugged monitor stays while it has edits)
@@ -216,7 +218,7 @@ sealed class SettingsWindow : Window {
         void ShowPushStatus() => pushStatus.Text = app.PushStatusLine();
         ShowPushStatus();
         var pushTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        pushTimer.Tick += (_, _) => ShowPushStatus();
+        pushTimer.Tick += (_, _) => { ShowPushStatus(); CheckMonitors(); };   // also with automatic brightness off, when no tick reports a change
         pushTimer.Start();
         Closed += (_, _) => pushTimer.Stop();
         // The chart's "right now" follows each tick while the window is open.
@@ -878,9 +880,12 @@ sealed class SettingsWindow : Window {
     /// The banner above the page: the file changed under unsaved edits (keep them or reload), or the file did not load cleanly.
     void ShowBanner() {
         string? text; (string, Action) first, second;
-        if (conflict != Conflict.None) {
+        if (conflict == Conflict.Fields) {
+            text = "config.json changed on disk, and so did what you edited: " + string.Join("; ", conflictLines.Take(3)) + (conflictLines.Count > 3 ? $"; and {conflictLines.Count - 3} more" : "") + ".";
+            first = ("Keep mine", () => KeepMyEdits(true)); second = ("Use the file's", () => KeepMyEdits(false));
+        } else if (conflict != Conflict.None) {
             text = conflict == Conflict.ChangedOnDisk ? "config.json changed on disk. Your edits are still here; Reload discards them." : "Reloading config.json discards your unsaved edits.";
-            first = ("Reload", DiscardAndReload); second = ("Keep my edits", KeepMyEdits);
+            first = ("Reload", DiscardAndReload); second = ("Keep my edits", () => KeepMyEdits(null));
         } else if (SettingsRule.ProblemBanner(loadProblem) is string problem) {
             text = problem + ". Saving is off until it loads cleanly.";
             first = ("Open file", app.OpenConfig); second = ("Reload", ReloadConfig);
@@ -912,12 +917,51 @@ sealed class SettingsWindow : Window {
         Say("Reloaded config.json.", false);
     }
 
-    /// Keeps the typed edits over the file as it is now: the next Save writes them into it.
-    void KeepMyEdits() {
+    /// Keeps what the user edited, and only that, on top of the file as it is now: the edits are found by comparing the window with what it
+    /// wrote when it loaded, and a three-way merge puts them on the newest file (ConfigMerge), so a value only the file changed is not written
+    /// back stale. A value both changed asks which to keep (`preferMine` null asks; true keeps the user's, false the file's).
+    void KeepMyEdits(bool? preferMine) {
+        string? newest;
+        try { newest = File.Exists(path) ? File.ReadAllText(path) : null; } catch (Exception e) { Say("config.json could not be read: " + e.Message, true); return; }
+        if (newest == opened) { conflict = Conflict.None; ShowBanner(); return; }   // nothing changed after all
+        var mine = BuildEdit(report: true);
+        if (loadedEdit == null || mine == null) { if (mine != null) Say("Your edits cannot be merged into the changed file. Reload shows it; nothing was written.", true); return; }
+        System.Text.Json.Nodes.JsonObject baseTree, mineTree, theirs;
+        try { baseTree = ConfigPatch.ApplyTree(loadedEdit, opened); mineTree = ConfigPatch.ApplyTree(mine, opened); }
+        catch (Exception e) when (e is InvalidDataException or System.Text.Json.JsonException) { Say("Your edits cannot be merged into the changed file. Reload shows it; nothing was written.", true); return; }
+        try { theirs = ConfigPatch.RootObject(newest); }
+        catch (Exception e) when (e is InvalidDataException or System.Text.Json.JsonException) {   // the file is broken now: say so, and Save stays off
+            opened = newest; conflict = Conflict.None; loadProblem = Config.Load(path).error ?? "config.json is not valid"; ShowBanner(); return;
+        }
+        var (merged, conflicts) = ConfigMerge.Merge(baseTree, mineTree, theirs, preferMine ?? false);
+        if (preferMine == null && conflicts.Count > 0) { conflictLines = conflicts.Select(c => c.Text).ToList(); conflict = Conflict.Fields; ShowBanner(); return; }
+        // The merged file must load before Save is offered again: the file and the edits together can be invalid.
+        string text;
+        try { text = ConfigPatch.Serialize(merged); }
+        catch (InvalidDataException e) { Say("Your edits and the changed file do not fit together: " + e.Message + ". Reload shows the file.", true); return; }
+        // The window becomes the new file (a clean baseline), then takes the merged values as the draft, keeping the cards' own markers of
+        // "the file's number" so an untouched value stays as the file has it.
+        opened = newest;
+        var (cNow, errNow, problemNow) = Config.Parse(newest);
+        loadProblem = errNow != null && problemNow is Config.Problem.Json or Config.Problem.Value ? errNow : null;
+        Populate(cNow, asDraft: false);
+        TakeBaseline();
+        var keepRows = rows.ToList(); var keepWarm = new Dictionary<string, (Slider slider, double loaded, CheckBox night, bool nightLoaded)>(warm); var keepColors = new Dictionary<string, ColorBoxes>(colors);
+        Populate(Config.Parse(text).cfg, asDraft: true);
+        for (int i = 0; i < rows.Count; i++) {
+            var o = keepRows.FirstOrDefault(x => x.mon.Key == rows[i].mon.Key);
+            if (o.mon == null) continue;
+            var n = rows[i];
+            rows[i] = (n.mon, n.label, n.day, n.blind, n.night, n.now, n.caption, n.haLevels, n.contrast, n.nightLights, n.nightLightsRow, o.contrastLoaded, o.nightLightsLoaded, n.dim, o.dimLoaded, n.soft, o.softLoaded);
+            if (warm.TryGetValue(n.mon.Key, out var nw) && keepWarm.TryGetValue(n.mon.Key, out var ow)) warm[n.mon.Key] = (nw.slider, ow.loaded, nw.night, ow.nightLoaded);
+            if (colors.TryGetValue(n.mon.Key, out var nc) && keepColors.TryGetValue(n.mon.Key, out var oc)) {
+                nc.LoadedProfile = oc.LoadedProfile; nc.LoadedProfileDark = oc.LoadedProfileDark; nc.LoadedPreset = oc.LoadedPreset; nc.LoadedPresetDark = oc.LoadedPresetDark;
+            }
+        }
         conflict = Conflict.None;
-        try { opened = File.Exists(path) ? File.ReadAllText(path) : null; } catch { opened = null; }
+        status.Foreground = Palette.Secondary;
         ShowBanner();
-        Say("Your edits are kept. Save writes them into config.json as it is now.", false);
+        Say("Your edits are kept on top of the changed file.", false);
     }
 
     // MARK: closing
@@ -948,6 +992,18 @@ sealed class SettingsWindow : Window {
         // A source it cannot use yet (no location, no address) is not a problem: typing the missing part here is the fix.
         loadProblem = loadError != null && (opened != null ? Config.Parse(opened).problem is Config.Problem.Json or Config.Problem.Value : File.Exists(path)) ? loadError : null;
         conflict = Conflict.None;
+        Populate(c, asDraft: false);
+        status.Text = opened != null && ConfigPatch.HasComments(opened) ? "Saving removes the comments in config.json." : "";
+        status.Foreground = Palette.Secondary;
+        SourceChanged();
+        TakeBaseline();
+        ShowBanner(); UpdateFooter();
+    }
+
+
+    /// Puts a config's values in the window. `asDraft`: the values are the user's edits on top of a file already loaded, so what marks "the
+    /// file's own value" for the untouched numbers (loadedTune) is left as the file load set it; the caller restores the cards' own markers.
+    void Populate(Config c, bool asDraft) {
         string tag = SettingsRule.SourceTag(c.Source, c.Effective == Source.HomeAssistant ? "homeAssistant" : c.Effective == Source.Sun ? "sun" : "off");
         source.SelectedIndex = Math.Max(0, Array.FindIndex(Sources, x => string.Equals(x.tag, tag, StringComparison.OrdinalIgnoreCase)));
         lat.Text = c.Location?.Latitude.ToString("0.00", CultureInfo.InvariantCulture) ?? "";
@@ -962,7 +1018,7 @@ sealed class SettingsWindow : Window {
             roomBox.IsChecked = c.Tuning?.Theme?.Room ?? true;
         });
         var set = TuningField.SetValues(c.Tuning);
-        loadedTune = set;
+        if (!asDraft) loadedTune = set;
         foreach (var (id, r) in tuneRows) r.box.Text = set.TryGetValue(id, out var v) ? Fmt(v) : "";
 
         monitors.Children.Clear(); rows.Clear(); colors.Clear(); warm.Clear(); shownMons.Clear();
@@ -971,11 +1027,12 @@ sealed class SettingsWindow : Window {
         profileNames = ColorProfiles.FixedNames != null ? Task.FromResult(ColorProfiles.FixedNames) : Task.Run(ColorProfiles.Names);
         AddCards(external, c);
         seenMons = external.Select(x => x.Key).ToHashSet();
-        status.Text = opened != null && ConfigPatch.HasComments(opened) ? "Saving removes the comments in config.json." : "";
-        status.Foreground = Palette.Secondary;
-        SourceChanged();
+    }
+
+    /// The window as it is now is what the file says: a different window later is an unsaved edit.
+    void TakeBaseline() {
         loadedBase = BaseSignature(); RebaseRows();
-        ShowBanner(); UpdateFooter();
+        loadedEdit = BuildEdit(report: false);
     }
 
     List<Mon> ExternalMons() => app.Mons.Where(m => !m.D.Internal).ToList();
@@ -1131,12 +1188,12 @@ sealed class SettingsWindow : Window {
 
     // MARK: actions
 
-    void Save() {
-        if (!CanSave) return;
+    /// The window as an edit, or null when something typed is not valid (`report`: say what in the footer).
+    SettingsEdit? BuildEdit(bool report) {
         bool blank = lat.Text.Trim() == "" && lon.Text.Trim() == "";
-        if (!blank && Coords == null) { Say("Latitude is −90 to 90 and longitude −180 to 180, like 51.48 and 0.00.", true); return; }
-        if (SourceTag == "sun" && Coords == null) { Say("The sun needs a location: type it or use Locate me.", true); return; }
-        if (SourceTag == "homeAssistant" && haUrl.Text.Trim() == "") { Say("Home Assistant needs its URL.", true); return; }
+        if (!blank && Coords == null) { if (report) Say("Latitude is −90 to 90 and longitude −180 to 180, like 51.48 and 0.00.", true); return null; }
+        if (SourceTag == "sun" && Coords == null) { if (report) Say("The sun needs a location: type it or use Locate me.", true); return null; }
+        if (SourceTag == "homeAssistant" && haUrl.Text.Trim() == "") { if (report) Say("Home Assistant needs its URL.", true); return null; }
         var values = new Dictionary<string, double>();
         foreach (var f in TuningField.All) {
             if (!tuneRows.TryGetValue(f.Id, out var r)) {   // not in the window (timing): keep what the file has
@@ -1145,7 +1202,8 @@ sealed class SettingsWindow : Window {
             }
             string text = r.box.Text.Trim();
             if (text == "") continue;
-            if (Num(text) is not double v) { Say($"{f.Label} {f.Unit}: \"{text}\" is not a number.", true); return; }
+            if (loadedTune.TryGetValue(f.Id, out var untouched) && text == Fmt(untouched)) { values[f.Id] = untouched; continue; }   // untouched: the file's own number, not the one the box shows
+            if (Num(text) is not double v) { if (report) Say($"{f.Label} {f.Unit}: \"{text}\" is not a number.", true); return null; }
             values[f.Id] = v;
         }
         var mons = new List<SettingsEdit.Monitor>();
@@ -1154,13 +1212,13 @@ sealed class SettingsWindow : Window {
             bool contrastKeep = false, litKeep = false;
             if (r.contrast != null) {
                 var (ok, v, keep) = ContrastRule.ParseField(r.contrast.Text, r.contrastLoaded);
-                if (!ok) { Say($"Contrast for {r.label.Text} is 0 to 100, or empty to leave it unset.", true); return; }
+                if (!ok) { if (report) Say($"Contrast for {r.label.Text} is 0 to 100, or empty to leave it unset.", true); return null; }
                 contrast = v; contrastKeep = keep;
             }
             int? dimBelow = null; bool dimKeep = true;
             if (r.dim != null) {
                 var (dimOk, dimValue, keepDim) = DimBelow.ParseField(r.dim.Text, r.dimLoaded);
-                if (!dimOk) { Say($"Dim below minimum for {r.label.Text} is 0 to {(int)DimBelow.MaxDim}, or empty for off.", true); return; }
+                if (!dimOk) { if (report) Say($"Dim below minimum for {r.label.Text} is 0 to {(int)DimBelow.MaxDim}, or empty for off.", true); return null; }
                 dimBelow = dimValue; dimKeep = keepDim;
             }
             int? warmth = null; bool warmEditable = false, warmNight = false, warmNightEditable = false;
@@ -1174,7 +1232,7 @@ sealed class SettingsWindow : Window {
             if (ShowsNightLights) {
                 // The same rule as contrast: 0 to 100, or empty for none.
                 var (litOk, litValue, keepLit) = ContrastRule.ParseField(r.nightLights.Text, r.nightLightsLoaded);
-                if (!litOk) { Say($"Lights on for {r.label.Text} is 0 to 100, or empty to keep Night plus the room-lights boost.", true); return; }
+                if (!litOk) { if (report) Say($"Lights on for {r.label.Text} is 0 to 100, or empty to keep Night plus the room-lights boost.", true); return null; }
                 lit = litValue; litKeep = keepLit;
             }
             mons.Add(new SettingsEdit.Monitor(r.mon.D.Friendly, ConfigPatch.SuggestMatch(r.mon.D.Friendly), r.label.Text,
@@ -1188,9 +1246,15 @@ sealed class SettingsWindow : Window {
                 ColorPresetDark = colors.TryGetValue(r.mon.Key, out var c4) ? PresetOf(c4.PresetDark, c4.PresetShown, c4.LoadedPresetDark) : null,
                 ColorByAppearance = colors.TryGetValue(r.mon.Key, out var c5) && c5.ByAppearance.IsChecked == true });
         }
-        var edit = new SettingsEdit(SourceTag, Coords?.lat, Coords?.lon, mons,
+        return new SettingsEdit(SourceTag, Coords?.lat, Coords?.lon, mons,
             haUrl.Text, autoSwitch.Text, sun.Text, cover.Text, lights.Text, values, roomBox.IsChecked == true) {
             Light = daylightSensor.Text };
+    }
+
+    void Save() {
+        if (!CanSave) return;
+        var edit = BuildEdit(report: true);
+        if (edit == null) return;
         try {
             string? now = File.Exists(path) ? File.ReadAllText(path) : null;
             if (now != opened) {

@@ -117,7 +117,7 @@ public struct Config: Decodable {
     }
 
     /// The config in the file's text, or nil when it is not valid JSON for a config, plus the problem to show.
-    static func parse(_ d: Data) -> (Config?, String?) {
+    public static func parse(_ d: Data) -> (Config?, String?) {
         let c: Config
         do { c = try JSONDecoder().decode(Config.self, from: ConfigText.relaxed(d)) }
         catch { return (nil, "config.json is not valid: \(Self.describe(error))") }
@@ -249,11 +249,18 @@ public enum MonitorMatch {
     public static func groups(names: [String], matches: [String]) -> [[Int]] {
         var keys: [String] = [], members: [String: [Int]] = [:]
         for (i, n) in names.enumerated() {
-            let key = best(name: n, matches: matches).map { "entry \($0)" } ?? "new " + suggest(n).lowercased()
+            let key = entryKey(name: n, matches: matches)
             if members[key] == nil { keys.append(key) }
             members[key, default: []].append(i)
         }
         return keys.compactMap { members[$0] }
+    }
+
+    /// What a connected monitor saves into: its config entry (named by its match, not its position, so it does not move when the file
+    /// is edited), or the entry Save would create for it. Stable while a monitor is plugged in and out.
+    public static func entryKey(name: String, matches: [String]) -> String {
+        if let i = best(name: name, matches: matches) { return "entry " + matches[i].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        return "new " + suggest(name).lowercased()
     }
 
     /// The title of the card for monitors sharing an entry: "Model ×2" for the same model, the names joined otherwise.

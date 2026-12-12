@@ -147,7 +147,8 @@ enum SettingsPane: String, CaseIterable, Identifiable {
 }
 
 struct MonitorDraft: Identifiable {
-    let id: String                 // display uuid (of the first monitor, when several share this card)
+    var id: String                 // display uuid (of the first connected monitor that shares this card)
+    var entry = ""                 // the config entry the card saves into (MonitorMatch.entryKey): what the draft belongs to, whichever monitors are connected
     var name: String
     var cardTitle = ""            // the card's title: the name, or "Model ×2" for identical monitors sharing one config entry
     var count = 1                  // connected monitors this card stands for
@@ -182,7 +183,7 @@ struct MonitorDraft: Identifiable {
     }
     /// What the user can type here, as text (not the installed profile names, which arrive after the window opens).
     var signature: String {
-        [id, label, "\(day)", "\(blindDown)", "\(night)", contrast, nightLights, dimBelow, "\(softwareDim)", warmth, "\(warmthNightOnly)",
+        [entry, label, "\(day)", "\(blindDown)", "\(night)", contrast, nightLights, dimBelow, "\(softwareDim)", warmth, "\(warmthNightOnly)",
          colorProfile ?? "-", colorProfileDark ?? "-", "\(colorByAppearance)"].joined(separator: "/")
     }
     /// A value the "More" group holds is set: the group starts open, so a set value is never hidden.
@@ -192,7 +193,11 @@ struct MonitorDraft: Identifiable {
 }
 
 /// Why Settings is asking whether to keep the typed edits.
-enum FileConflict: Equatable { case changedOnDisk, reloadAsked }
+enum FileConflict: Equatable {
+    case changedOnDisk, reloadAsked
+    /// Keep My Edits found values both the user and the file changed: what each side did, one line per value.
+    case fields([String])
+}
 
 /// What the window's close guard asks the open Settings view (the window delegate cannot see the view's state).
 @MainActor final class SettingsSession {
@@ -235,7 +240,8 @@ struct SettingsView: View {
     @State private var turnOffTarget: String? = nil   // what the file said; Keyboard Shortcuts applies a change at once (setTurnOffTarget)
     @State private var moreOpen: Set<String> = []   // monitors whose "More" is open (open from the start when one of its values is set)
     @State private var loadedSignature = ""         // the draft as load left it: a different one is an unsaved edit
-    @State private var loadedMonitors: [String: String] = [:]   // each card's signature as it was loaded (monitors come and go while the window is open)
+    @State private var loadedMonitors: [String: String] = [:]   // each card's signature as it was loaded, by entry (monitors come and go while the window is open)
+    @State private var loadedEdit: SettingsEdit? = nil   // what the form wrote as it was loaded: what a three-way merge compares the form against
     @State private var loadProblem: String? = nil   // why the file did not load cleanly: Save is off until it does
     @State private var fileConflict: FileConflict? = nil   // the file changed (or a reload was asked) while there are unsaved edits
     @StateObject private var virtualDraft = VirtualScreenDraft()
@@ -335,7 +341,7 @@ struct SettingsView: View {
                             pollSeconds: m.config.tuned.pollSeconds, batteryPollSeconds: m.config.tuned.batteryPollSeconds)
     }
     /// A monitor card differs from how it was loaded (a card that came with a monitor plugged in later starts clean).
-    var monitorsDirty: Bool { monitors.contains { loadedMonitors[$0.id] != $0.signature } }
+    var monitorsDirty: Bool { monitors.contains { loadedMonitors[$0.entry] != $0.signature } }
     /// Something typed in the pages that save with Save.
     var settingsDirty: Bool { !loadedSignature.isEmpty && (draftSignature != loadedSignature || monitorsDirty) }
     var usbDirty: Bool { usb.changed }
@@ -396,8 +402,14 @@ struct SettingsView: View {
     /// The banner above the page: the file changed under unsaved edits (keep them or reload), or the file did not load cleanly.
     @ViewBuilder var banner: some View {
         if let c = fileConflict {
-            bannerRow(c == .changedOnDisk ? "config.json changed on disk. Your edits are still here; Reload discards them." : "Reloading config.json discards your unsaved edits.",
-                      first: ("Reload", discardAndReload), second: ("Keep My Edits", keepMyEdits))
+            switch c {
+            case .fields(let lines):
+                bannerRow("config.json changed on disk, and so did what you edited: " + lines.prefix(3).joined(separator: "; ") + (lines.count > 3 ? "; and \(lines.count - 3) more" : "") + ".",
+                          first: ("Keep Mine", { keepMyEdits(preferMine: true) }), second: ("Use the File's", { keepMyEdits(preferMine: false) }))
+            default:
+                bannerRow(c == .changedOnDisk ? "config.json changed on disk. Your edits are still here; Reload discards them." : "Reloading config.json discards your unsaved edits.",
+                          first: ("Reload", discardAndReload), second: ("Keep My Edits", { keepMyEdits(preferMine: nil) }))
+            }
         } else if let text = SettingsRule.problemBanner(loadProblem) {
             bannerRow(text + ". Saving is off until it loads cleanly.", first: ("Open File", { m.openConfig() }), second: ("Reload", reloadConfig))
         }
@@ -1035,30 +1047,43 @@ struct SettingsView: View {
         let (c, loadError) = Config.load(from: path)
         loadProblem = opened.blockedReason ?? loadError   // a config that did not load cleanly shows defaults here: the banner says so and Save stays off
         fileConflict = nil
+        usbConfig = c.usbSwitch
+        usb = UsbDraft(config: c.usbSwitch)
+        populate(c, asDraft: false)
+        error = nil
+        note = opened.data.map(ConfigText.hasComments) == true ? "Saving removes the comments in config.json." : nil
+        takeBaseline()
+    }
+
+    /// The form as it is now is what the file says: a different form later is an unsaved edit.
+    func takeBaseline() {
+        loadedSignature = draftSignature
+        loadedMonitors = Dictionary(monitors.map { ($0.entry, $0.signature) }, uniquingKeysWith: { a, _ in a })
+        loadedEdit = edit(report: false)
+    }
+
+    /// Puts a config's values in the form. `asDraft`: the values are the user's edits on top of a file already loaded, so what marks "the
+    /// file's own value" (the Loaded fields that keep an untouched number as it was) is left as the file load set it.
+    func populate(_ c: Config, asDraft: Bool) {
         tokenStored = Self.fixedTokenStored ?? HAClient.tokenStored(c.homeAssistant?.tokenName ?? "daylit-home-assistant")
         let (src, _) = c.resolvedSource()
         source = SettingsRule.sourceTag(c.source, resolved: src == .homeAssistant ? "homeAssistant" : src == .sun ? "sun" : "off")
         if let l = c.location { lat = String(format: "%.2f", l.latitude); lon = String(format: "%.2f", l.longitude) } else { lat = ""; lon = "" }
         let h = c.homeAssistant
-        haURL = h?.url ?? ""; haURLLoaded = haURL; tokenNameLoaded = h?.tokenName; autoSwitch = h?.autoSwitch ?? ""; sun = h?.sun ?? ""; cover = h?.cover ?? ""; lights = h?.lights ?? ""; daylightSensor = h?.light ?? ""
+        haURL = h?.url ?? ""; autoSwitch = h?.autoSwitch ?? ""; sun = h?.sun ?? ""; cover = h?.cover ?? ""; lights = h?.lights ?? ""; daylightSensor = h?.light ?? ""
+        if !asDraft { haURLLoaded = haURL; tokenNameLoaded = h?.tokenName }
         checkUpdatesOn = c.checkUpdates ?? true
-        usbConfig = c.usbSwitch
-        usb = UsbDraft(config: c.usbSwitch)
         sleepDelay = c.sleepDelay; sleepWake = c.wakeOnDevices
         turnOffTarget = c.turnOffTarget.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
         tune = (c.tuning?.setValues ?? [:]).mapValues(Self.fmt)
         themeRoom = c.tuning?.theme?.room ?? true
         let tvNumbers: [String: Double?] = ["width": c.tv?.width, "height": c.tv?.height, "refresh": c.tv?.refresh, "dim": c.tv?.dim, "grace": c.tv?.grace]
-        tvLoaded = tvNumbers.compactMapValues { $0 }.mapValues { abs($0) < 1e9 ? Self.fmt($0) : String($0) }   // fmt traps on a huge value
-        tvText = tvLoaded
-        tvHiDPILoaded = c.tv?.hiDPI; tvHiDPI = c.tv?.hiDPI ?? true
+        let tvShown = tvNumbers.compactMapValues { $0 }.mapValues { abs($0) < 1e9 ? Self.fmt($0) : String($0) }   // fmt traps on a huge value
+        tvText = tvShown; tvHiDPI = c.tv?.hiDPI ?? true
+        if !asDraft { tvLoaded = tvShown; tvHiDPILoaded = c.tv?.hiDPI }
         monitors = monitorDrafts(c)
         moreOpen = Set(monitors.filter(\.moreHasValue).map(\.id))
         if ColorProfiles.fixedNames == nil { loadColorNames() }
-        error = nil
-        note = opened.data.map(ConfigText.hasComments) == true ? "Saving removes the comments in config.json." : nil
-        loadedSignature = draftSignature
-        loadedMonitors = Dictionary(monitors.map { ($0.id, $0.signature) }, uniquingKeysWith: { a, _ in a })
     }
 
     /// A level from the file as the sliders take it: finite and within 0 to 100, so a bad file never breaks the page.
@@ -1097,6 +1122,7 @@ struct SettingsView: View {
                                  colorNames: ColorProfiles.fixedNames ?? [], colorProfile: cfg?.colorProfile, colorProfileDark: cfg?.colorProfileDark,
                                  colorByAppearance: cfg?.colorByAppearance ?? false, warmthOff: overlaps, colorPreset: cfg?.colorPreset, colorPresetDark: cfg?.colorPresetDark)
             d.cardTitle = MonitorMatch.cardTitle(members.map(\.name)); d.count = members.count
+            d.entry = MonitorMatch.entryKey(name: mon.name, matches: matches)
             return d
         }
     }
@@ -1109,18 +1135,19 @@ struct SettingsView: View {
         let fresh = monitorDrafts(c)
         var merged: [MonitorDraft] = []
         for f in fresh {
-            if var e = monitors.first(where: { $0.id == f.id }) {
-                e.name = f.name; e.cardTitle = f.cardTitle; e.count = f.count
+            // A draft belongs to its config entry: it stays when the monitor that opened the card is unplugged and another one shares it.
+            if var e = monitors.first(where: { $0.entry == f.entry }) {
+                e.id = f.id; e.name = f.name; e.cardTitle = f.cardTitle; e.count = f.count
                 merged.append(e)
             } else {
                 merged.append(f)
-                loadedMonitors[f.id] = f.signature
+                loadedMonitors[f.entry] = f.signature
                 if f.moreHasValue { moreOpen.insert(f.id) }
             }
         }
-        merged += monitors.filter { e in !fresh.contains { $0.id == e.id } && loadedMonitors[e.id] != e.signature }
+        merged += monitors.filter { e in !fresh.contains { $0.entry == e.entry } && loadedMonitors[e.entry] != e.signature }
         monitors = merged
-        loadedMonitors = loadedMonitors.filter { k, _ in merged.contains { $0.id == k } }
+        loadedMonitors = loadedMonitors.filter { k, _ in merged.contains { $0.entry == k } }
         if ColorProfiles.fixedNames == nil { loadColorNames() }
     }
 
@@ -1148,14 +1175,53 @@ struct SettingsView: View {
         }
     }
 
-    /// Keeps the typed edits over the file as it is now: the next Save writes them into it.
-    func keepMyEdits() {
-        fileConflict = nil
-        opened = ConfigLocation.open(at: path)
-        let (c, loadError) = Config.load(from: path)
-        usbConfig = c.usbSwitch
-        loadProblem = opened.blockedReason ?? loadError
-        note = "Your edits are kept. Save writes them into config.json as it is now."
+    /// Keeps what the user edited, and only that, on top of the file as it is now: the edits are found by comparing the form with what it
+    /// wrote when it loaded, and a three-way merge puts them on the newest file (ConfigMerge), so a value only the file changed is not
+    /// written back stale. A value both changed asks which to keep (`preferMine` nil asks; true keeps the user's, false the file's).
+    func keepMyEdits(preferMine: Bool?) {
+        let now = ConfigLocation.open(at: path)
+        if now == opened { fileConflict = nil; return }   // nothing changed after all
+        if let why = now.blockedReason { error = why; return }
+        guard let baseEdit = loadedEdit, let mine = edit(),
+              let baseTree = try? ConfigPatch.applied(baseEdit, to: opened.data), let mineTree = try? ConfigPatch.applied(mine, to: opened.data) else {
+            if error == nil { error = "Your edits cannot be merged into the changed file. Reload shows it; nothing was written." }
+            return
+        }
+        let theirs: [String: Any]
+        do { theirs = try ConfigPatch.rootObject(of: now.data) }
+        catch { fileConflict = nil; opened = now; loadProblem = Config.parse(now.data ?? Data()).1 ?? "config.json is not a JSON object"; return }
+        let (merged, conflicts) = ConfigMerge.merge(base: baseTree, mine: mineTree, theirs: theirs, preferMine: preferMine ?? false)
+        if preferMine == nil, !conflicts.isEmpty { fileConflict = .fields(conflicts.map(\.text)); error = nil; return }
+        // The merged file must load before Save is offered again: the file and the edits together can be invalid.
+        let data: Data
+        do { data = try ConfigPatch.serialize(merged) }
+        catch ConfigEditError.invalid(let why) { error = "Your edits and the changed file do not fit together: " + why.replacingOccurrences(of: "config.json: ", with: "") + ". Reload shows the file."; return }
+        catch { self.error = "Your edits cannot be merged into the changed file. Reload shows it."; return }
+        guard let cMerged = Config.parse(data).0 else { return }
+        // The window becomes the new file (a clean baseline), then takes the merged values as the draft. The USB selection stays as edited,
+        // against the selection the file has now, so its old-port check and removal prompt look at what is saved now.
+        let keptUsb = usb
+        opened = now
+        let (cNow, errNow) = Config.parse(now.data ?? Data("{}".utf8))
+        let newest = cNow ?? Config()
+        loadProblem = errNow
+        usbConfig = newest.usbSwitch
+        populate(newest, asDraft: false)
+        takeBaseline()
+        usb = UsbDraft(config: newest.usbSwitch)
+        if keptUsb.changed { usb.ticked = keptUsb.ticked; usb.name = keptUsb.name; usb.nameEdited = keptUsb.nameEdited }
+        let fileDrafts = monitors
+        populate(cMerged, asDraft: true)
+        monitors = monitors.map { d in
+            var d = d
+            if let f = fileDrafts.first(where: { $0.entry == d.entry }) {
+                d.contrastLoaded = f.contrastLoaded; d.nightLightsLoaded = f.nightLightsLoaded; d.dimBelowLoaded = f.dimBelowLoaded
+                d.softwareDimLoaded = f.softwareDimLoaded; d.warmthLoaded = f.warmthLoaded; d.warmthNightOnlyLoaded = f.warmthNightOnlyLoaded
+            }
+            return d
+        }
+        fileConflict = nil; error = nil
+        note = "Your edits are kept on top of the changed file."
     }
 
     // MARK: saving
@@ -1165,8 +1231,23 @@ struct SettingsView: View {
     func saveAll(closing: Bool) {
         guard canSave else { return }
         guard usbDirty else { save(); return }
+        // Nothing is written until the whole draft is known to save: the other pages are checked now, the USB selection is checked on its page.
+        if settingsDirty, !preflight() { return }
         usbContinue = true; usbClosing = closing
         if current == .usb { usbSaveTick += 1 } else { usbAutoSave = true; pane = .usb }
+    }
+
+    /// Dry run of the Save of the typed pages against the file as it is now: validation, a changed file, a result that would not load.
+    func preflight() -> Bool {
+        guard let e = edit() else { return false }
+        let now = ConfigLocation.open(at: path)
+        if let why = now.blockedReason { error = why + "; nothing was saved"; return false }
+        if now != opened { fileConflict = .changedOnDisk; error = nil; return false }
+        do { _ = try ConfigPatch.apply(e, to: now.data); return true }
+        catch ConfigEditError.invalid(let why) { error = why.replacingOccurrences(of: "config.json: ", with: "") }
+        catch ConfigEditError.notAnObject { error = "config.json is not a JSON object; fix it with Open Config File." }
+        catch { self.error = "config.json could not be read or saved: \(error.localizedDescription)" }
+        return false
     }
 
     /// The USB page's save attempt ended: when the one Save started it, the other pages' edits follow once the USB selection is written.
@@ -1194,7 +1275,15 @@ struct SettingsView: View {
         }
     }
 
-    func edit() -> SettingsEdit? {
+    /// The form as an edit, or nil when something typed is not valid (`report`: say what in the footer).
+    func edit(report: Bool = true) -> SettingsEdit? {
+        let before = error
+        let e = buildEdit()
+        if !report { error = before }
+        return e
+    }
+
+    func buildEdit() -> SettingsEdit? {
         let blank = lat.trimmingCharacters(in: .whitespaces).isEmpty && lon.trimmingCharacters(in: .whitespaces).isEmpty
         if !blank && coords == nil { error = "Latitude is −90 to 90 and longitude −180 to 180, like 51.48 and 0.00."; return nil }
         if source == "sun" && coords == nil { error = "The sun needs a location: type it or use Locate Me."; return nil }

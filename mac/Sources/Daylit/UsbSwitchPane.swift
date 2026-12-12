@@ -68,6 +68,16 @@ struct UsbSwitchPane: View {
     var body: some View {
         Form {
             Section { Text(Self.intro).foregroundStyle(.secondary) }
+            if draft.changed {
+                // Always possible, even when the devices cannot be read: a selection that cannot be saved must not hold up the other pages' Save.
+                Section {
+                    HStack {
+                        Text("The USB Power selection here is not saved.").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Discard USB Changes") { draft = UsbDraft(config: config) }.disabled(saving || confirm != nil)
+                    }
+                }
+            }
             if !installed { missingSection } else {
                 switch phase {
                 case .loading:

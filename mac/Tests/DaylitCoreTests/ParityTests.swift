@@ -329,7 +329,9 @@ final class ParityTests: XCTestCase {
             let edit = SettingsEdit(source: str(e["source"]), latitude: optNum(e["latitude"]), longitude: optNum(e["longitude"]), monitors: monitors,
                                     haURL: optStr(e["haURL"]) ?? "", autoSwitch: optStr(e["autoSwitch"]) ?? "", sun: optStr(e["sun"]) ?? "",
                                     cover: optStr(e["cover"]) ?? "", lights: optStr(e["lights"]) ?? "")
-            return saved { try ConfigPatch.apply(edit, to: original) }
+            var edit2 = edit
+            edit2.tuning = (e["tuning"] as? [String: Any] ?? [:]).mapValues { num($0) }
+            return saved { try ConfigPatch.apply(edit2, to: original) }
         case "setCheckUpdates": return saved { try ConfigPatch.setCheckUpdates(bool(i["on"]), in: original) }
         case "setTurnOffTarget": return saved { try ConfigPatch.setTurnOffTarget(optStr(i["target"]), in: original) }
         case "setSleepScreens": return saved { try ConfigPatch.setSleepScreens(delay: int(i["delay"]), wakeOnDevices: bool(i["wakeOnDevices"]), in: original) }
@@ -342,6 +344,12 @@ final class ParityTests: XCTestCase {
         case "canSave": return SettingsRule.canSave(problem: optStr(i["problem"]), fileConflict: bool(i["fileConflict"]))
         case "monitorGroups": return MonitorMatch.groups(names: strs(i["names"]), matches: strs(i["matches"]))
         case "cardTitle": return MonitorMatch.cardTitle(strs(i["names"]))
+        case "merge":
+            guard let r = try? ConfigMerge.merge(baseText: str(i["base"]), mineText: str(i["mine"]), theirsText: str(i["theirs"]), preferMine: bool(i["preferMine"])) else { return ["error": true] }
+            return ["merged": r.merged, "conflicts": r.conflicts.map(\.label)]
+        case "conflictText":
+            return ConfigMerge.Conflict(path: strs(i["path"]), theirs: optStr(i["theirs"]), mine: optStr(i["mine"])).text
+        case "entryKey": return MonitorMatch.entryKey(name: str(i["name"]), matches: strs(i["matches"]))
         default: throw UnknownFunction(fn: fn)
         }
     }

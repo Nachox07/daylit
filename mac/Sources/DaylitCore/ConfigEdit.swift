@@ -117,6 +117,20 @@ public enum ConfigPatch {
     /// window does not show (control, Home Assistant helpers, contrast and nightLights where they have no box) are kept. Comments are not: the file is
     /// written back as plain JSON. Throws when the result would not load.
     public static func apply(_ e: SettingsEdit, to original: Data?) throws -> Data {
+        try serialize(try applied(e, to: original))
+    }
+
+    /// The edit written as JSON text, checked to load.
+    public static func serialize(_ tree: [String: Any]) throws -> Data {
+        let root = asTyped(tree) as? [String: Any] ?? tree   // numbers the window did not touch are written as they were typed
+        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        let c = try JSONDecoder().decode(Config.self, from: out)
+        if let err = c.validate() { throw ConfigEditError.invalid(err) }
+        return out
+    }
+
+    /// The file's JSON with the edit applied, before it is checked or written: the tree `apply` saves, and what a three-way merge compares.
+    public static func applied(_ e: SettingsEdit, to original: Data?) throws -> [String: Any] {
         var root = try rootObject(of: original)
         root["source"] = e.source
         if let lat = e.latitude, let lon = e.longitude {
@@ -176,7 +190,7 @@ public enum ConfigPatch {
         var tune = root["tuning"] as? [String: Any] ?? [:]   // unknown keys in it are kept
         for f in Tuning.allFields {
             var group = tune[f.group] as? [String: Any] ?? [:]
-            if let v = e.tuning[f.id], v != f.defaultValue { group[f.key] = number(v) } else { group[f.key] = nil }
+            if let v = e.tuning[f.id], v != f.defaultValue { if plain(group[f.key]) != v { group[f.key] = number(v) } } else { group[f.key] = nil }   // untouched: the file's own spelling stays
             tune[f.group] = group.isEmpty ? nil : group
         }
         var theme = tune["theme"] as? [String: Any] ?? [:]
@@ -186,11 +200,7 @@ public enum ConfigPatch {
 
         if let t = e.tv, t.changesAnything { try applyTV(t, to: &root) }
 
-        root = asTyped(root) as? [String: Any] ?? root   // numbers the window did not touch are written as they were typed
-        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        let c = try JSONDecoder().decode(Config.self, from: out)
-        if let err = c.validate() { throw ConfigEditError.invalid(err) }
-        return out
+        return root
     }
 
     /// The "tv" block with the window's changes: only the keys it changed, written as typed; unknown keys and
@@ -236,10 +246,10 @@ extension ConfigPatch {
     /// The file's top-level object for a read-modify-write. No file (nil) starts a new one. A file that exists but holds nothing
     /// (empty, or only spaces) is refused: it is more likely a sync or a crash than a config to start over, and writing a fallback
     /// config over it would hide that.
-    static func rootObject(of original: Data?) throws -> [String: Any] {
+    public static func rootObject(of original: Data?) throws -> [String: Any] {
         guard let d = original else { return [:] }
         if SettingsRule.isBlank(d) { throw ConfigEditError.invalid(SettingsRule.emptyFileProblem) }
-        guard let o = try JSONSerialization.jsonObject(with: ConfigText.relaxed(d)) as? [String: Any] else { throw ConfigEditError.notAnObject }
+        guard let o = try JSONRead.parse(ConfigText.relaxed(d)) as? [String: Any] else { throw ConfigEditError.notAnObject }
         return o
     }
 
@@ -321,6 +331,7 @@ extension ConfigPatch {
     static func asTyped(_ v: Any) -> Any {
         if let d = v as? [String: Any] { return d.mapValues(asTyped) }
         if let a = v as? [Any] { return a.map(asTyped) }
+        if v is NSDecimalNumber { return v }   // already exact: not through a Double
         if let n = v as? NSNumber, !(n === kCFBooleanTrue || n === kCFBooleanFalse), "dfDF".contains(String(cString: n.objCType)) {
             let x = n.doubleValue
             if x.isFinite, x != x.rounded() { return NSDecimalNumber(string: "\(x)") }
@@ -394,5 +405,218 @@ extension ConfigPatch {
         let c = try JSONDecoder().decode(Config.self, from: out)
         if let err = c.validate() { throw ConfigEditError.invalid(err) }
         return out
+    }
+}
+
+/// A JSON reader that keeps decimals exact: a number with a fraction or exponent becomes an NSDecimalNumber from its own digits, never a
+/// Double, so a number the window did not touch is written back as it was (62.7500 reads and writes as 62.75, 12.3456789012345678 as is).
+enum JSONRead {
+    static func parse(_ d: Data) throws -> Any {
+        var p = Parser(s: Array(d))
+        p.skip()
+        let v = try p.value(0)
+        p.skip()
+        if p.i != p.s.count { throw p.fail("unexpected text after the value") }
+        return v
+    }
+
+    struct Parser {
+        let s: [UInt8]
+        var i = 0
+        func fail(_ why: String) -> ConfigEditError { .invalid("config.json is not valid: \(why) at byte \(i)") }
+        mutating func skip() { while i < s.count, [0x20, 0x09, 0x0A, 0x0D].contains(s[i]) { i += 1 } }
+
+        mutating func value(_ depth: Int) throws -> Any {
+            if depth > 256 { throw fail("nested too deeply") }
+            guard i < s.count else { throw fail("unexpected end") }
+            switch s[i] {
+            case UInt8(ascii: "{"):
+                i += 1; skip()
+                var o: [String: Any] = [:]
+                if i < s.count, s[i] == UInt8(ascii: "}") { i += 1; return o }
+                while true {
+                    skip()
+                    guard i < s.count, s[i] == UInt8(ascii: "\"") else { throw fail("expected a key") }
+                    let k = try string()
+                    skip()
+                    guard i < s.count, s[i] == UInt8(ascii: ":") else { throw fail("expected :") }
+                    i += 1; skip()
+                    o[k] = try value(depth + 1)
+                    skip()
+                    guard i < s.count else { throw fail("unexpected end") }
+                    if s[i] == UInt8(ascii: ",") { i += 1; continue }
+                    if s[i] == UInt8(ascii: "}") { i += 1; return o }
+                    throw fail("expected , or }")
+                }
+            case UInt8(ascii: "["):
+                i += 1; skip()
+                var a: [Any] = []
+                if i < s.count, s[i] == UInt8(ascii: "]") { i += 1; return a }
+                while true {
+                    skip()
+                    a.append(try value(depth + 1))
+                    skip()
+                    guard i < s.count else { throw fail("unexpected end") }
+                    if s[i] == UInt8(ascii: ",") { i += 1; continue }
+                    if s[i] == UInt8(ascii: "]") { i += 1; return a }
+                    throw fail("expected , or ]")
+                }
+            case UInt8(ascii: "\""): return try string()
+            case UInt8(ascii: "t"): try word("true"); return NSNumber(value: true)
+            case UInt8(ascii: "f"): try word("false"); return NSNumber(value: false)
+            case UInt8(ascii: "n"): try word("null"); return NSNull()
+            default: return try number()
+            }
+        }
+
+        mutating func word(_ w: String) throws {
+            let b = Array(w.utf8)
+            guard i + b.count <= s.count, Array(s[i..<i + b.count]) == b else { throw fail("unexpected text") }
+            i += b.count
+        }
+
+        mutating func number() throws -> Any {
+            let start = i
+            while i < s.count, "+-0123456789.eE".utf8.contains(s[i]) { i += 1 }
+            let tok = String(decoding: s[start..<i], as: UTF8.self)
+            guard !tok.isEmpty else { throw fail("unexpected character") }
+            if !tok.contains(where: { ".eE".contains($0) }), let n = Int64(tok) { return NSNumber(value: n) }
+            let d = NSDecimalNumber(string: tok, locale: Locale(identifier: "en_US_POSIX"))
+            guard d != NSDecimalNumber.notANumber else { throw fail("not a number") }
+            return d
+        }
+
+        mutating func string() throws -> String {
+            i += 1   // the opening quote
+            var out: [UInt8] = []
+            while i < s.count {
+                let c = s[i]
+                if c == UInt8(ascii: "\"") { i += 1; return String(decoding: out, as: UTF8.self) }
+                if c == UInt8(ascii: "\\") {
+                    i += 1
+                    guard i < s.count else { break }
+                    switch s[i] {
+                    case UInt8(ascii: "n"): out.append(0x0A)
+                    case UInt8(ascii: "t"): out.append(0x09)
+                    case UInt8(ascii: "r"): out.append(0x0D)
+                    case UInt8(ascii: "b"): out.append(0x08)
+                    case UInt8(ascii: "f"): out.append(0x0C)
+                    case UInt8(ascii: "u"):
+                        var unit = try hex4()
+                        if (0xD800..<0xDC00).contains(unit), i + 2 < s.count, s[i + 1] == UInt8(ascii: "\\"), s[i + 2] == UInt8(ascii: "u") {
+                            i += 2
+                            let low = try hex4()
+                            unit = 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00)
+                        }
+                        out.append(contentsOf: Array(String(UnicodeScalar(unit) ?? "\u{FFFD}").utf8))
+                    default: out.append(s[i])   // " \ / and anything else stand for themselves
+                    }
+                    i += 1
+                } else { out.append(c); i += 1 }
+            }
+            throw fail("a string is not closed")
+        }
+
+        /// Reads the four hex digits after \u; leaves `i` on the last one.
+        mutating func hex4() throws -> UInt32 {
+            guard i + 4 < s.count else { throw fail("bad \\u escape") }
+            var v: UInt32 = 0
+            for k in 1...4 {
+                guard let h = Character(UnicodeScalar(s[i + k])).hexDigitValue else { throw fail("bad \\u escape") }
+                v = v * 16 + UInt32(h)
+            }
+            i += 4
+            return v
+        }
+    }
+}
+
+/// A three-way merge of the settings window's edits into a config file that changed while the window was open. `base` is the file as the
+/// window loaded it (as the form wrote it), `mine` the form as it is now, `theirs` the file now. A value only the user changed is
+/// theirs to keep; a value only the file changed is the file's; a value both changed to different things is a conflict, resolved by
+/// `preferMine`. Entries of "monitors" are matched by their "match", not by position. Same rule as windows/Config.cs ConfigMerge.
+public enum ConfigMerge {
+    public struct Conflict: Equatable {
+        public var path: [String]
+        public var theirs: String?   // the file's value as JSON text; nil: removed
+        public var mine: String?
+        public var label: String { path.joined(separator: " ") }
+        /// What to tell the user: "monitors U2720Q night changed on disk to 35; yours is 20".
+        public var text: String { "\(label) changed on disk to \(theirs ?? "removed"); yours is \(mine ?? "removed")" }
+    }
+
+    public static func merge(base: [String: Any], mine: [String: Any], theirs: [String: Any], preferMine: Bool) -> (merged: [String: Any], conflicts: [Conflict]) {
+        var conflicts: [Conflict] = []
+        let r = node(base, mine, theirs, [], preferMine, &conflicts) as? [String: Any] ?? theirs
+        return (r, conflicts)
+    }
+
+    /// The same on JSON texts (comments allowed): for the shared test cases.
+    public static func merge(baseText: String, mineText: String, theirsText: String, preferMine: Bool) throws -> (merged: [String: Any], conflicts: [Conflict]) {
+        func tree(_ t: String) throws -> [String: Any] { try ConfigPatch.rootObject(of: Data(t.utf8)) }
+        return merge(base: try tree(baseText), mine: try tree(mineText), theirs: try tree(theirsText), preferMine: preferMine)
+    }
+
+    static func node(_ b: Any?, _ m: Any?, _ t: Any?, _ path: [String], _ preferMine: Bool, _ conflicts: inout [Conflict]) -> Any? {
+        if same(m, b) { return t }
+        if same(t, b) { return m }
+        if same(m, t) { return m }
+        if let md = m as? [String: Any], let td = t as? [String: Any] {
+            let bd = b as? [String: Any] ?? [:]
+            var out: [String: Any] = [:]
+            for k in Set(md.keys).union(td.keys).sorted() {
+                if let r = node(bd[k], md[k], td[k], path + [k], preferMine, &conflicts) {
+                    if path.isEmpty, k == "monitors", let a = r as? [Any], a.isEmpty { continue }
+                    out[k] = r
+                }
+            }
+            return out
+        }
+        if let mk = keyed(m), let tk = keyed(t) {
+            let bk = keyed(b) ?? []
+            var out: [Any] = []
+            for key in tk.map(\.key) + mk.map(\.key).filter({ k in !tk.contains { $0.key == k } }) {
+                let r = node(bk.first { $0.key == key }?.value, mk.first { $0.key == key }?.value, tk.first { $0.key == key }?.value, path + [key], preferMine, &conflicts)
+                if let r { out.append(r) }
+            }
+            return out
+        }
+        conflicts.append(Conflict(path: path, theirs: text(t), mine: text(m)))
+        return preferMine ? m : t
+    }
+
+    /// The entries of a "monitors"-like list, by their lowercased "match"; nil when it is not such a list.
+    static func keyed(_ v: Any?) -> [(key: String, value: [String: Any])]? {
+        guard let a = v as? [Any] else { return nil }
+        var out: [(key: String, value: [String: Any])] = []
+        for e in a {
+            guard let d = e as? [String: Any], let k = (d["match"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !k.isEmpty,
+                  !out.contains(where: { $0.key == k }) else { return nil }
+            out.append((k, d))
+        }
+        return out
+    }
+
+    static func same(_ a: Any?, _ b: Any?) -> Bool {
+        switch (a, b) {
+        case (nil, nil): return true
+        case (nil, _), (_, nil): return false
+        case (let x as [String: Any], let y as [String: Any]):
+            return x.count == y.count && x.allSatisfy { k, v in y[k].map { same(v, $0) } ?? false }
+        case (let x as [Any], let y as [Any]):
+            return x.count == y.count && zip(x, y).allSatisfy { same($0, $1) }
+        case (let x as String, let y as String): return x == y
+        case (is NSNull, is NSNull): return true
+        case (let x as NSNumber, let y as NSNumber):
+            let xb = x === kCFBooleanTrue || x === kCFBooleanFalse, yb = y === kCFBooleanTrue || y === kCFBooleanFalse
+            return xb == yb && (xb ? x.boolValue == y.boolValue : x.decimalValue == y.decimalValue)
+        default: return false
+        }
+    }
+
+    static func text(_ v: Any?) -> String? {
+        guard let v, let d = try? JSONSerialization.data(withJSONObject: [v], options: [.withoutEscapingSlashes]),
+              let s = String(data: d, encoding: .utf8) else { return nil }
+        return String(s.dropFirst().dropLast())
     }
 }

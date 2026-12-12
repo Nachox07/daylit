@@ -421,7 +421,8 @@ public class ParityTests {
                         Warmth = OptInt(m["warmth"]), WarmthEditable = Bool(m["warmthEditable"]), WarmthNightOnly = Bool(m["warmthNightOnly"]), WarmthNightOnlyEditable = Bool(m["warmthNightOnlyEditable"]),
                     }).ToList();
                 var edit = new SettingsEdit(Str(e["source"]), OptNum(e["latitude"]), OptNum(e["longitude"]), monitors, OptStr(e["haURL"]) ?? "",
-                                            OptStr(e["autoSwitch"]) ?? "", OptStr(e["sun"]) ?? "", OptStr(e["cover"]) ?? "", OptStr(e["lights"]) ?? "");
+                                            OptStr(e["autoSwitch"]) ?? "", OptStr(e["sun"]) ?? "", OptStr(e["cover"]) ?? "", OptStr(e["lights"]) ?? "",
+                                            (e["tuning"]?.AsObject() ?? new JsonObject()).ToDictionary(p => p.Key, p => Num(p.Value)));
                 return Saved(() => ConfigPatch.Apply(edit, original));
             case "hasComments": return ConfigPatch.HasComments(Str(i["text"]));
             case "percent": return SettingsRule.Percent(Num(i["v"]));
@@ -433,6 +434,13 @@ public class ParityTests {
             case "monitorGroups":
                 return new JsonArray(MonitorMatch.Groups(Strs(i["names"]), Strs(i["matches"])).Select(g => (JsonNode)new JsonArray(g.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray())).ToArray());
             case "cardTitle": return MonitorMatch.CardTitle(Strs(i["names"]));
+            case "merge":
+                try {
+                    var r = ConfigMerge.Merge(Str(i["base"]), Str(i["mine"]), Str(i["theirs"]), Bool(i["preferMine"]));
+                    return new JsonObject { ["merged"] = r.Merged, ["conflicts"] = new JsonArray(r.Conflicts.Select(c => (JsonNode?)JsonValue.Create(c.Label)).ToArray()) };
+                } catch (Exception ex) when (ex is InvalidDataException or JsonException) { return new JsonObject { ["error"] = true }; }
+            case "conflictText": return new ConfigMerge.Conflict(Strs(i["path"]), OptStr(i["theirs"]), OptStr(i["mine"])).Text;
+            case "entryKey": return MonitorMatch.EntryKey(Str(i["name"]), Strs(i["matches"]));
             default: throw new UnknownFunction(fn);
         }
     }
