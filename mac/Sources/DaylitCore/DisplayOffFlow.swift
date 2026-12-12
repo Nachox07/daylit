@@ -119,6 +119,11 @@ public enum DisplayOffFlow {
         !allAsleep(s) && DisplayOff.mustRestoreNow(active: s.filter(\.shows).count, off: off)
     }
 
+    /// The screens that keep a picture for the launch turn-off of remembered screens: they show one and Daylit does not hold them off.
+    /// A screen Daylit has just turned off can still be listed active for a moment, and there it must not count as the picture that
+    /// stays. Ordinary Turn Off does not use this: a held screen that is visibly back (replugged) does count there.
+    public static func picture(_ s: [ScreenState], off: [String]) -> [String] { s.filter(\.shows).map(\.uuid).filter { !off.contains($0) } }
+
     public static let asleepText = "The displays are asleep. Wake them first: macOS cannot turn a screen off or on while the displays sleep."
 
     /// Why `uuid` may not be turned off on this reading, or nil. `off` is what Daylit held off BEFORE this operation.
