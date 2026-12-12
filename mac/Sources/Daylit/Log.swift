@@ -28,7 +28,8 @@ enum Log {
                 try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: folderMode)
                 // Tighten permissions on logs made by earlier versions before appending or rotating.
                 try fm.setAttributes(folderMode, ofItemAtPath: folder.path)
-                if fm.fileExists(atPath: old.path) { try fm.setAttributes(fileMode, ofItemAtPath: old.path) }
+                // A locked rotated log must not stop appends to the current log.
+                if fm.fileExists(atPath: old.path) { try? fm.setAttributes(fileMode, ofItemAtPath: old.path) }
                 if fm.fileExists(atPath: url.path) {
                     try fm.setAttributes(fileMode, ofItemAtPath: url.path)
                     if let size = (try fm.attributesOfItem(atPath: url.path))[.size] as? Int, size > 512 * 1024 {
