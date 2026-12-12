@@ -409,17 +409,14 @@ import DaylitCore
 /// The Keep / Go Back question of a layout being tried, and the last refusal. Shown on both screen panes, because a
 /// trial changes the screens whichever pane it was started from, and its countdown must stay in view.
 struct LayoutTrialBanner: View {
+    static let scrollID = "layout-confirmation"
     @ObservedObject var c: ScreenLayouts
     var body: some View {
-        if let t = c.trial.trying {
+        if let t = c.trial.trying, let left = c.trial.secondsLeft(now: c.now) {
             Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("Keep \"\(t.name)\"? Going back in \(c.trial.secondsLeft(now: c.now) ?? 0) s.", systemImage: "timer").font(.callout.weight(.semibold))
-                    HStack {
-                        Button("Keep") { c.keep() }   // not the default button: Return must not confirm by accident
-                        Button("Go Back") { c.goBack() }.keyboardShortcut(.defaultAction)
-                    }
-                }
+                DisplayTrialConfirmation(question: "Keep \"\(t.name)\"?", subject: "layout \(t.name)",
+                                         seconds: left, preview: c.preview, keep: { c.keep() }, goBack: { c.goBack() })
+                    .id(Self.scrollID)
             }
         }
         if let m = c.message {
@@ -443,28 +440,37 @@ struct ScreensPane: View {
     }
 
     var body: some View {
+        let names = InputRule.menuLabels(c.screens.map(\.name))
+        let choices = windowChoices ?? displays
+        let choiceNames = InputRule.menuLabels(choices.map(\.name))
         Form {
             LayoutTrialBanner(c: c)
             Section {
                 if c.screens.isEmpty {
                     Label("No screens could be read.", systemImage: "display.trianglebadge.exclamationmark").foregroundStyle(.secondary)
                 }
-                ForEach(c.screens) { s in
+                ForEach(Array(c.screens.enumerated()), id: \.element.id) { index, s in
+                    let displayName = names[index]
                     HStack {
                         Label(s.name, systemImage: s.builtIn ? "laptopcomputer" : "display")
                         Text(status(s)).font(.callout).foregroundStyle(.secondary)
                         Spacer()
                         if s.pictureOff {
                             Button("Turn On") { c.turnOnPicture(s.id) }
+                                .accessibilityLabel("Turn On \(displayName)")
                         } else if s.off {
-                            Button("Turn On") { c.turnOn(s.id) }.disabled(c.busy)
+                            Button("Turn On") { c.turnOn(s.id) }
+                                .accessibilityLabel("Turn On \(displayName)")
+                                .disabled(c.busy)
                         } else if !s.builtIn {
                             Button("Mirror") { c.turnOff(s.id) }
+                                .accessibilityLabel("Mirror \(displayName)")
                                 .disabled(s.turnOffProblem != nil || !c.canAct)
                                 .help(s.turnOffProblem?.text ?? "Mirror this screen into the main one. The monitor stays on and keeps its picture.")
                             // The last screen that shows a picture is slept instead of turned off (not read in previews: no real screens).
                             let sleeps = !c.preview && ScreenOff.shared.sleepsInstead(s.id)
                             Button(sleeps ? "Sleep Screens" : "Turn Off (Keep USB)") { c.turnOffPicture(s.id) }
+                                .accessibilityLabel(sleeps ? "Sleep Screens" : "Turn Off \(displayName) (Keep USB)")
                                 .disabled((s.turnOffProblem == .onlyScreen && !sleeps) || s.mirrors || !c.canAct)
                                 .help(sleeps ? DisplayOff.sleepHelp : "Take this screen out of the desktop so the monitor goes to standby with its USB hub still on")
                         }
@@ -475,11 +481,13 @@ struct ScreensPane: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
-                ForEach(windowChoices ?? displays, id: \.id) { d in
+                ForEach(Array(choices.enumerated()), id: \.element.id) { index, d in
+                    let open = PictureWindows.open.contains { $0.displayID == d.id }
                     LabeledContent(d.name) {
-                        Button(PictureWindows.open.contains { $0.displayID == d.id } ? "Show Window" : "Open in Window") {
+                        Button(open ? "Show Window" : "Open in Window") {
                             PictureWindows.show(displayID: d.id, name: d.name)
                         }
+                        .accessibilityLabel(open ? "Show window for \(choiceNames[index])" : "Open \(choiceNames[index]) in a window")
                     }
                 }
             } header: { Text("Show a screen in a window") } footer: {
@@ -512,30 +520,38 @@ struct LayoutsPane: View {
     @State private var name = ""
 
     var body: some View {
-        Form {
-            LayoutTrialBanner(c: c)
-            Section {
-                if c.layouts.isEmpty {
-                    Text("No layouts yet. Arrange your screens, then save them here.").foregroundStyle(.secondary)
-                }
-                ForEach(c.layouts, id: \.name) { l in
-                    HStack {
-                        Label(l.name, systemImage: "rectangle.3.group")
-                        Text("\(l.displays.count) screen\(l.displays.count == 1 ? "" : "s")").font(.callout).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Apply") { c.apply(l.name) }.disabled(!c.canAct || !c.turnedOff.isEmpty)
-                        Button { c.delete(l.name) } label: { Image(systemName: "trash") }
-                            .help("Delete \"\(l.name)\"")
-                            .disabled(c.busy)
+        ScrollViewReader { scroll in
+            Form {
+                LayoutTrialBanner(c: c)
+                Section {
+                    if c.layouts.isEmpty {
+                        Text("No layouts yet. Arrange your screens, then save them here.").foregroundStyle(.secondary)
                     }
+                    ForEach(c.layouts, id: \.name) { l in
+                        HStack {
+                            Label(l.name, systemImage: "rectangle.3.group")
+                            Text("\(l.displays.count) screen\(l.displays.count == 1 ? "" : "s")").font(.callout).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Apply") { c.apply(l.name) }
+                                .accessibilityLabel("Apply layout \(l.name)")
+                                .disabled(!c.canAct || !c.turnedOff.isEmpty)
+                            Button { c.delete(l.name) } label: { Image(systemName: "trash") }
+                                .accessibilityLabel("Delete layout \(l.name)")
+                                .help("Delete \"\(l.name)\"")
+                                .disabled(c.busy)
+                        }
+                    }
+                    HStack {
+                        TextField("Name", text: $name).onSubmit(save)
+                        Button("Save Current Layout", action: save).disabled(DisplayLayouts.cleanName(name) == nil)
+                    }
+                } header: { Text("Saved layouts") } footer: {
+                    Text("A layout holds which screen is main, where each sits, what mirrors what and each screen's resolution and refresh rate, by screen. It applies only when every screen in it is connected, and then changes everything or nothing. It goes back by itself in \(Int(ModeSession.window)) seconds unless you keep it.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                HStack {
-                    TextField("Name", text: $name).onSubmit(save)
-                    Button("Save Current Layout", action: save).disabled(DisplayLayouts.cleanName(name) == nil)
-                }
-            } header: { Text("Saved layouts") } footer: {
-                Text("A layout holds which screen is main, where each sits, what mirrors what and each screen's resolution and refresh rate, by screen. It applies only when every screen in it is connected, and then changes everything or nothing. It goes back by itself in \(Int(ModeSession.window)) seconds unless you keep it.")
-                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .onChange(of: c.trial.isTrying, initial: true) { _, isTrying in
+                if isTrying, !c.preview { scroll.scrollTo(LayoutTrialBanner.scrollID) }
             }
         }
         .onAppear { c.refresh() }

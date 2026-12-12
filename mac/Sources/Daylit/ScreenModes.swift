@@ -30,7 +30,7 @@ import DaylitCore
     private var observer: NSObjectProtocol?
     private var rollingBack = false
     /// Snapshots and tests: made-up displays, and nothing is ever applied.
-    private let preview: Bool
+    let preview: Bool
 
     init(preview entries: [Entry]? = nil, waiting: String? = nil) {
         self.preview = entries != nil
@@ -218,26 +218,82 @@ struct ResolutionPane: View {
     @ObservedObject var c: ScreenModes
 
     var body: some View {
-        Form {
-            if c.entries.isEmpty {
-                Section {
-                    Label("No external monitor connected. Plug one in to change its resolution.", systemImage: "display.trianglebadge.exclamationmark")
-                        .foregroundStyle(.secondary)
+        let names = InputRule.menuLabels(c.entries.map(\.name))
+        let trying = c.entries.first { c.session($0.id).isTrying }?.id
+        ScrollViewReader { scroll in
+            Form {
+                if c.entries.isEmpty {
+                    Section {
+                        Label("No external monitor connected. Plug one in to change its resolution.", systemImage: "display.trianglebadge.exclamationmark")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let m = c.message {
+                    Section { Label(m, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.callout) }
+                }
+                ForEach(Array(c.entries.enumerated()), id: \.element.id) { index, e in
+                    ScreenSection(c: c, e: e, displayName: names[index])
                 }
             }
-            if let m = c.message {
-                Section { Label(m, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.callout) }
+            .onChange(of: trying, initial: true) { _, id in
+                if let id, !c.preview { scroll.scrollTo(id) }
             }
-            ForEach(c.entries) { e in ScreenSection(c: c, e: e) }
         }
         .onAppear { c.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in c.refresh() }
     }
 }
 
+/// One confirmation for both resolution and layout trials.
+struct DisplayTrialConfirmation: View {
+    let question: String
+    let subject: String
+    let seconds: Int
+    let preview: Bool
+    let keep: () -> Void
+    let goBack: () -> Void
+    @FocusState private var backHasFocus: Bool
+    @AccessibilityFocusState private var backHasAccessibilityFocus: Bool
+
+    private var countdown: String { "Going back in \(seconds) \(seconds == 1 ? "second" : "seconds")." }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("\(question) Going back in \(seconds) s.", systemImage: "timer")
+                .font(.callout.weight(.semibold))
+                .accessibilityLabel(question)
+                .accessibilityValue(countdown)
+            HStack {
+                Button("Keep", action: keep)
+                    .accessibilityLabel("Keep \(subject)")
+                    .keyboardShortcut("k", modifiers: .command)
+                Button("Go Back", action: goBack)
+                    .accessibilityLabel("Go Back from \(subject)")
+                    .keyboardShortcut(.defaultAction)
+                    .focused($backHasFocus)
+                    .accessibilityFocused($backHasAccessibilityFocus)
+            }
+        }
+        .task {
+            guard !preview else { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            backHasFocus = true
+            backHasAccessibilityFocus = true
+            AccessibilityNotification.Announcement("Keep \(subject)? \(countdown) Press Command K to keep, or Return to go back.").post()
+        }
+        // Give one warning even if a delayed tick skips five seconds.
+        .onChange(of: seconds) { previous, left in
+            guard !preview, previous > 5, (1...5).contains(left) else { return }
+            AccessibilityNotification.Announcement(countdown).post()
+        }
+    }
+}
+
 private struct ScreenSection: View {
     @ObservedObject var c: ScreenModes
     let e: ScreenModes.Entry
+    let displayName: String
     /// The slider's position while it moves: the mode changes when the drag ends (or, for the keyboard, a
     /// moment after the last key), not at every stop.
     @State private var dragging: Double?
@@ -266,17 +322,15 @@ private struct ScreenSection: View {
     var body: some View {
         Section {
             if let left = session.secondsLeft(now: c.now) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("Keep this screen setting? Going back in \(left) s.", systemImage: "timer").font(.callout.weight(.semibold))
-                    HStack {
-                        Button("Keep") { dropSlider(); c.keep(e.id) }   // not the default button: Return must not confirm by accident
-                        Button("Go Back") { dropSlider(); c.revert(e.id) }.keyboardShortcut(.defaultAction)
-                    }
-                }
+                DisplayTrialConfirmation(question: "Keep this screen setting?", subject: "settings for \(displayName)",
+                                         seconds: left, preview: c.preview,
+                                         keep: { dropSlider(); c.keep(e.id) }, goBack: { dropSlider(); c.revert(e.id) })
+                    .id(e.id)
             }
             if stops.count > 1 {
+                let size = stops[shown]
                 LabeledContent {
-                    Text(stops[shown].text).monospacedDigit().foregroundStyle(.secondary)
+                    Text(size.text).monospacedDigit().foregroundStyle(.secondary)
                 } label: { Row("Looks like", "arrow.up.left.and.arrow.down.right") }
                 Slider(value: Binding(get: { dragging ?? Double(here) }, set: { dragging = $0 }),
                        in: 0...Double(stops.count - 1), step: 1, onEditingChanged: { isEditing in
@@ -285,6 +339,8 @@ private struct ScreenSection: View {
                     if !isEditing { applySlider() }
                 })
                 .labelsHidden()
+                .accessibilityLabel("Resolution for \(displayName)")
+                .accessibilityValue("\(size.width) by \(size.height) points")
                 .disabled(locked)
                 // Arrow keys may move the slider without an "editing" phase: apply once they stop.
                 .onChange(of: dragging) { _, v in
@@ -303,6 +359,7 @@ private struct ScreenSection: View {
                 guard let i = DisplayModes.nearestStop(other, to: e.current.size) else { return }
                 c.choose(e.id, size: other[i], hiDPI: on, refresh: e.current.refresh)
             })) { Row("Sharp text", "textformat.size") }
+            .accessibilityLabel("Sharp text for \(displayName)")
             .disabled(!hasSharp || locked)
             if rates.count > 1, e.current.knownRefresh {
                 Picker(selection: Binding(get: { rates.first { abs($0 - e.current.refresh) < 0.01 } ?? e.current.refresh }, set: { hz in
@@ -311,11 +368,14 @@ private struct ScreenSection: View {
                 })) {
                     ForEach(rates, id: \.self) { Text(DisplayModes.rateText($0)).tag($0) }
                 } label: { Row("Refresh rate", "gauge.with.dots.needle.33percent") }
+                .accessibilityLabel("Refresh rate for \(displayName)")
                 .disabled(locked)
             }
             HStack {
                 Spacer()
-                Button("Undo Last Change") { dropSlider(); c.undo(e.id) }.disabled(!c.trials.canUndo(e.id) || locked)
+                Button("Undo Last Change") { dropSlider(); c.undo(e.id) }
+                    .accessibilityLabel("Undo last resolution change for \(displayName)")
+                    .disabled(!c.trials.canUndo(e.id) || locked)
             }
         } header: {
             Label(e.name, systemImage: "display")
