@@ -14,7 +14,7 @@ This page covers everything else: automatic mode, Home Assistant, permissions an
    if enabled) and click **Save**. This clears your saved choices. If you plan to keep your config,
    use step 4. On Windows, Daylit hides the profile picker and skips profile restoration while the
    monitor is in HDR. Use step 4 for those monitors too.
-3. If Daylit's USB switch has ports off on macOS, choose **Turn On** for that switch in the gear menu.
+3. If Daylit's USB Power has ports off on macOS, choose **Turn On** for that switch in the gear menu.
    Wait until you confirm all its ports are on and the devices are back. Keep
    `~/Library/Application Support/Daylit/usb-switch.json` until then. Choose **Quit Daylit** from
    the gear menu (or **Quit** from the Windows tray menu).
