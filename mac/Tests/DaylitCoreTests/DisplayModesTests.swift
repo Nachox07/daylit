@@ -37,10 +37,18 @@ final class DisplayModesTests: XCTestCase {
         XCTAssertEqual(DisplayModes.stops(modes, hiDPI: false).map(\.width), [1600, 1920])
     }
 
-    func testSharpTextIsOfferedOnlyWhereMacOSListsDoubleDensity() {
-        XCTAssertTrue(DisplayModes.hasHiDPI(wide))
-        XCTAssertFalse(DisplayModes.hasHiDPI([m(1, 1920, 1080), m(2, 1280, 720)]))
-        XCTAssertFalse(DisplayModes.hasHiDPI([m(1, 1920, 1080), m(2, 1280, 720, hi: true, usable: false)]))
+    func testSharpTextCanSwitchInBothDirectionsWithUsableModes() {
+        XCTAssertTrue(DisplayModes.canSwitchDensity(wide, fromHiDPI: false))
+        XCTAssertTrue(DisplayModes.canSwitchDensity(wide, fromHiDPI: true))
+    }
+
+    func testSharpTextCannotSwitchWithoutAUsableModeAtTheOtherDensity() {
+        let standard = m(1, 1920, 1080)
+        let sharp = m(2, 1280, 720, hi: true)
+        XCTAssertFalse(DisplayModes.canSwitchDensity([standard], fromHiDPI: false))
+        XCTAssertFalse(DisplayModes.canSwitchDensity([sharp], fromHiDPI: true))
+        XCTAssertFalse(DisplayModes.canSwitchDensity([standard, m(3, 1280, 720, hi: true, usable: false)], fromHiDPI: false))
+        XCTAssertFalse(DisplayModes.canSwitchDensity([sharp, m(4, 1920, 1080, usable: false)], fromHiDPI: true))
     }
 
     func testRatesAreListedOnceLowestFirstAndFiftyNinePointNineFourIsItsOwnRate() {

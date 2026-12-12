@@ -252,7 +252,7 @@ private struct ScreenSection: View {
 
     var session: ModeSession { c.session(e.id) }
     var locked: Bool { !c.canChange(e.id) }
-    var hasSharp: Bool { DisplayModes.hasHiDPI(e.modes) }
+    var canSwitchDensity: Bool { DisplayModes.canSwitchDensity(e.modes, fromHiDPI: sharp) }
     var sharp: Bool { e.current.hiDPI }
     var stops: [DisplaySize] { DisplayModes.stops(e.modes, hiDPI: sharp) }
     var here: Int { DisplayModes.nearestStop(stops, to: e.current.size) ?? 0 }
@@ -304,12 +304,12 @@ private struct ScreenSection: View {
             }
             Toggle(isOn: Binding(get: { sharp }, set: { on in
                 dropSlider()
-                // Same look, doubled pixels: the nearest size the other density offers.
+                // Pick the closest size at the other density.
                 let other = DisplayModes.stops(e.modes, hiDPI: on)
                 guard let i = DisplayModes.nearestStop(other, to: e.current.size) else { return }
                 c.choose(e.id, size: other[i], hiDPI: on, refresh: e.current.refresh)
             })) { Row("Sharp text", "textformat.size") }
-            .disabled(!hasSharp || locked)
+            .disabled(!canSwitchDensity || locked)
             if rates.count > 1, e.current.knownRefresh {
                 Picker(selection: Binding(get: { rates.first { abs($0 - e.current.refresh) < 0.01 } ?? e.current.refresh }, set: { hz in
                     dropSlider()
@@ -333,8 +333,10 @@ private struct ScreenSection: View {
     var footer: String {
         let rate = e.current.knownRefresh ? ", \(DisplayModes.rateText(e.current.refresh))" : ""
         let now = "Now \(e.current.width) × \(e.current.height) points, \(e.current.pixelWidth) × \(e.current.pixelHeight) pixels\(rate)."
-        let note = hasSharp ? "" : " This monitor offers no sharp (double density) modes in macOS."
+        let densityNote = sharp
+            ? " This monitor offers only sharp (double density) modes in macOS."
+            : " This monitor offers no sharp (double density) modes in macOS."
         let other = locked && !session.isTrying ? " Another screen is waiting for Keep or to go back." : ""
-        return now + note + other + " A change goes back by itself in \(Int(ModeSession.window)) seconds unless you keep it."
+        return now + (canSwitchDensity ? "" : densityNote) + other + " A change goes back by itself in \(Int(ModeSession.window)) seconds unless you keep it."
     }
 }

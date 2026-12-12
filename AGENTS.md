@@ -163,12 +163,13 @@ computer right now, or no token stored yet) and which config entry matched which
   `--screen add <width>x<height> [--hidpi] [--refresh <Hz>] [--force]`, `--screen list`, `--screen remove <number>` do the screens
   from a script ([docs/setup.md → Extra screens](docs/setup.md#extra-screens-and-picture-in-picture-macos)). Virtual screens vanish when
   Daylit quits. Run `add` only when the user asks: it changes their display arrangement. With no monitor plugged in it refuses
-  unless `--force` (macOS may keep the screen until a restart): do not pass `--force` without telling the user why. Never open a window or start a
+  unless `--force` (macOS may keep the screen until a restart). The macOS placeholder counts as no monitor. Do not pass `--force` without telling the user why. Never open a window or start a
   capture yourself: it needs the user's Screen Recording permission.
 - On macOS, right-click or control-click on the menu-bar icon shows the gear menu's items (one list in
   `GearMenu.swift` feeds both); a left click opens the panel.
 - The gear menu's *Settings…* window (sidebar: Brightness, Automatic, Home Assistant, Appearance; Screens, Resolution, Layouts, Virtual Screens & TV Mode, USB Switch; General) lets the user change the source, location, levels, contrast (DDC
   monitors), dim below minimum, software brightness and Home Assistant entities later without editing JSON; it keeps every other key in the file.
+  In Resolution, *Sharp text* can switch when the other pixel density has a usable mode.
 - "Open at sign-in" / "Open at login" and *Pause on battery* are in Settings → General (they apply at once; so does
   *Automatically check for updates*); *Light or dark mode from daylight* is in the gear menu and in Settings → Appearance. The gear menu
   also has each monitor's own actions (*Turn Off (Keep USB)*, *Switch to <input>*: flat with one monitor, a submenu per monitor with more), light/dark mode,

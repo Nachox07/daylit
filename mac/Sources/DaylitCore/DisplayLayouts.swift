@@ -31,11 +31,14 @@ public struct LayoutDisplay: Codable, Equatable, Hashable, Sendable {
     /// Width and height on the desktop, in points, as the screen sits (rotation included).
     public func size(of m: DisplayMode? = nil) -> (w: Int, h: Int) {
         let m = m ?? mode
-        return rotated ? (m.height, m.width) : (m.width, m.height)
+        return quarterTurn ? (m.height, m.width) : (m.width, m.height)
     }
-    /// Whether macOS's bounds (in points) say the display is turned a quarter in this mode.
-    public static func isRotated(boundsWidth: Int, boundsHeight: Int, mode: DisplayMode) -> Bool {
-        mode.width != mode.height && boundsWidth == mode.height && boundsHeight == mode.width
+
+    fileprivate var quarterTurn: Bool { rotation.map(Self.swapsAxes) ?? rotated ?? false }
+    private static func swapsAxes(_ angle: Double) -> Bool { abs(angle.truncatingRemainder(dividingBy: 180)) == 90 }
+
+    fileprivate func matchesRotation(_ angle: Double) -> Bool {
+        rotation.map { $0 == angle } ?? (quarterTurn == Self.swapsAxes(angle))
     }
 }
 
