@@ -61,13 +61,17 @@ struct Panel: View {
                     }
                     .controlSize(.small)
                 }
-            } else if m.accessibilityNeeded {   // lower priority than any real problem
-                Label(AccessibilityPrompt.message, systemImage: "keyboard")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button("Open Settings") {
-                    if let u = URL(string: AccessibilityPrompt.settingsURL) { NSWorkspace.shared.open(u) }
+            } else if AccessibilityPrompt.shouldExplain(trusted: !m.accessibilityNeeded, dismissed: m.accessibilityHintDismissed, hasControllableMonitor: m.hasControllableMonitor) {   // lower priority than any real problem
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(AccessibilityPrompt.message, systemImage: "keyboard").font(.caption.weight(.semibold))
+                    Text(m.accessibilityDetail).font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Button(AccessibilityPrompt.buttonTitle) { Keys.shared.requestAccess() }
+                        Button("Not now") { m.dismissAccessibilityHint() }
+                    }
+                    .controlSize(.small)
                 }
-                .controlSize(.small)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(14)
@@ -452,9 +456,23 @@ struct ShortcutsPane: View {
     @State var monitor: Any? = nil
     /// The list of fixed shortcuts (ShortcutList.rows), made by the caller from the model's current state.
     let fixedRows: [ShortcutRow]
+    /// True while the Accessibility permission for the keyboard's brightness keys is missing.
+    var accessibilityNeeded = false
+    /// The explanation for it, made by the caller from the registered shortcuts.
+    var accessibilityDetail = ""
+    /// The Turn Off shortcut's choices (ConfigPatch key `turnOffTarget`): value kept in config.json and the name shown. The target
+    /// is nil for the screen with the active window; a target not among the choices is shown as not connected.
+    var turnOffChoices: [(value: String, label: String)] = []
+    @Binding var turnOffTarget: String?
 
     var body: some View {
         Form {
+            if accessibilityNeeded {
+                Section {
+                    Text(accessibilityDetail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button(AccessibilityPrompt.buttonTitle) { Keys.shared.requestAccess() }
+                } header: { Text(AccessibilityPrompt.message) }
+            }
             Section {
                 LabeledContent("Brighter") { box(0, up) }
                 LabeledContent("Dimmer") { box(1, down) }
@@ -482,12 +500,29 @@ struct ShortcutsPane: View {
                     }
                     .opacity(r.available ? 1 : 0.5)
                     .accessibilityElement(children: .combine)
+                    if r.shortcut == .turnOff { turnOffPicker }
                 }
             } header: { Text("Fixed shortcuts") } footer: {
                 Text("These cannot be changed.").font(.caption).foregroundStyle(.secondary)
             }
         }
         .onDisappear { stop() }
+    }
+
+    /// "Turn Off shortcut acts on": the screen with the active window, or one chosen monitor (it is then toggled on its own).
+    @ViewBuilder var turnOffPicker: some View {
+        let current = turnOffTarget.flatMap { t in turnOffChoices.first { $0.value.caseInsensitiveCompare(t) == .orderedSame }?.value ?? t }
+        Picker(selection: Binding(get: { current ?? "" }, set: { turnOffTarget = $0.isEmpty ? nil : $0 })) {
+            Text("Screen with the active window").tag("")
+            ForEach(turnOffChoices, id: \.value) { Text($0.label).tag($0.value) }
+            if let c = current, !turnOffChoices.contains(where: { $0.value == c }) { Text("\(c) (not connected)").tag(c) }
+        } label: {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Turn Off shortcut acts on")
+                Text("A chosen monitor is turned off, or back on, whichever screen has the active window. If it is not connected, the screen with the active window is used.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     func box(_ i: Int, _ c: HotKeys.Combo) -> some View {

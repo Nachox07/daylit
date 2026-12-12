@@ -1,6 +1,7 @@
 name: build
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -8,10 +9,67 @@ on:
         description: "Record new UI snapshot baselines (uploaded as the snapshots-* artifacts; commit them, see CONTRIBUTING.md)"
         type: boolean
         default: true
+      platform:
+        description: "Platform to record (ignored when record is off)"
+        type: choice
+        options: [both, macos, windows]
+        default: both
+concurrency:
+  # A shared group can replace queued runs even with cancel-in-progress off.
+  group: >-
+    ${{ (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
+        && format('build-run-{0}', github.run_id)
+        || format('build-{0}-{1}-{2}', github.event_name, github.ref, inputs.record && inputs.platform || 'compare') }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref_type != 'tag' }}
 permissions:
   contents: read
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      macos: ${{ steps.pick.outputs.macos }}
+      windows: ${{ steps.pick.outputs.windows }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: pick
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RECORD: ${{ inputs.record }}
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          set -euo pipefail
+          macos=true windows=true
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            # Compare the checked-out PR merge with its base. Count both sides of renames.
+            if [[ $(git rev-parse HEAD^1) != "$BASE_SHA" ]]; then
+              echo '::error::PR merge first parent does not match the event base'
+              exit 1
+            fi
+            git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/paths"
+            macos=false windows=false
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                docs/*|README.md|AGENTS.md|CLAUDE.md|CONTRIBUTING.md|SECURITY.md|LICENSE) ;;
+                mac/*) macos=true ;;
+                windows/*) windows=true ;;
+                *) macos=true windows=true ;;
+              esac
+            done < "$RUNNER_TEMP/paths"
+          elif [[ $GITHUB_EVENT_NAME == workflow_dispatch && $RECORD == true ]]; then
+            case "$PLATFORM" in
+              macos) windows=false ;;
+              windows) macos=false ;;
+            esac
+          fi
+          printf 'macos=%s\nwindows=%s\n' "$macos" "$windows" >> "$GITHUB_OUTPUT"
   macos:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.macos != 'false') }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -23,6 +81,8 @@ jobs:
           set -o pipefail   # tee must not hide a failed build
           DAYLIT_UNIVERSAL=1 mac/build.sh "$RUNNER_TEMP" 2>&1 | tee "$RUNNER_TEMP/build.log"
           if grep -E "warning:" "$RUNNER_TEMP/build.log"; then echo "::error::the Mac build has warnings"; exit 1; fi
+      - name: Test snapshot comparison without baselines
+        run: python3 -I scripts/test_snapshot_compare.py "$RUNNER_TEMP/Daylit.app/Contents/MacOS/Daylit"
       - name: UI snapshots
         env:
           RECORD: ${{ inputs.record && 'record' || '' }}
@@ -34,6 +94,9 @@ jobs:
           name: snapshots-mac
           path: ${{ runner.temp }}/snapshots
           if-no-files-found: ignore
+      - name: Check that the build left tracked files unchanged
+        if: ${{ !cancelled() }}
+        run: git diff --exit-code --name-status HEAD --
       - name: Zip (ditto keeps the signature)
         run: ditto -c -k --keepParent "$RUNNER_TEMP/Daylit.app" "$RUNNER_TEMP/Daylit-mac.zip"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -41,16 +104,24 @@ jobs:
           name: Daylit-mac
           path: ${{ runner.temp }}/Daylit-mac.zip
   windows:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.windows != 'false') }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
+          global-json-file: ${{ hashFiles('global.json') && 'global.json' || '' }}
+          check-latest: false # Reuse an installed .NET 10 SDK when available.
+      - name: Report selected .NET SDK
+        run: dotnet --version
       - name: Test (Rules, Config)
         run: dotnet test windows/tests/Daylit.Tests.csproj --nologo
       - name: Build Daylit.exe (0 warnings)
         run: dotnet publish windows/Daylit.csproj -c Release -o out --nologo -p:DebugType=none -warnaserror
+      - name: Test snapshot comparison without baselines
+        run: python -I scripts/test_snapshot_compare.py ./out/Daylit.exe
       - name: UI snapshots
         shell: pwsh
         env:
@@ -63,6 +134,9 @@ jobs:
           name: snapshots-windows
           path: ${{ runner.temp }}/snapshots
           if-no-files-found: ignore
+      - name: Check that the build left tracked files unchanged
+        if: ${{ !cancelled() }}
+        run: git diff --exit-code --name-status HEAD --
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Daylit-windows

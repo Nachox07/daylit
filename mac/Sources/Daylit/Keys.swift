@@ -36,15 +36,21 @@ final class Keys {
 
     private var asked = false
 
-    /// Asks for Accessibility once per launch (macOS shows its dialog), then checks quietly every 5 s
-    /// until it is granted. Until then the panel shows a hint instead of the dialog coming back.
-    @MainActor func start(_ m: Daylit) {
-        model = m
+    /// Shows macOS's dialog (first press of a launch) or opens System Settings. Only the "Allow Brightness Keys…" button calls it.
+    @MainActor func requestAccess() {
         if AccessibilityPrompt.shouldPrompt(alreadyAsked: asked) {
             asked = true
             let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
             _ = AXIsProcessTrustedWithOptions(opts)
+        } else if let u = URL(string: AccessibilityPrompt.settingsURL) {
+            NSWorkspace.shared.open(u)
         }
+    }
+
+    /// Never asks: checks quietly every 5 s until Accessibility is granted (the panel explains meanwhile), then
+    /// installs the key tap. The permission dialog only comes from requestAccess().
+    @MainActor func start(_ m: Daylit) {
+        model = m
         let trusted = AXIsProcessTrusted()
         m.accessibilityNeeded = !trusted
         if !trusted {

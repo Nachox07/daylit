@@ -189,7 +189,7 @@ import VirtualDisplay
         for sig in [SIGTERM, SIGINT, SIGHUP] {
             signal(sig, SIG_IGN)
             let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-            src.setEventHandler { MainActor.assumeIsolated { Log.write("quit: signal \(sig)"); NSApp.terminate(nil) } }
+            src.setEventHandler { MainActor.assumeIsolated { Log.write("quit: signal \(sig)"); ScreenOff.endedByTheSystem = true; NSApp.terminate(nil) } }
             src.resume()
             signalSources.append(src)
         }
