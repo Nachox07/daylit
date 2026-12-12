@@ -84,8 +84,8 @@ final class VirtualScreenTests: XCTestCase {
         XCTAssertEqual(VirtualScreen.freeSerial(preferred: 1, used: [1]), 2)
     }
 
-    private func display(builtIn: Bool = false, vendor: UInt32 = 0x10ac, daylit: Bool = false) -> VirtualScreen.DisplayInfo {
-        VirtualScreen.DisplayInfo(isBuiltIn: builtIn, vendor: vendor, isDaylitScreen: daylit)
+    private func display(builtIn: Bool = false, vendor: UInt32 = 0x10ac, model: UInt32 = 0, daylit: Bool = false) -> VirtualScreen.DisplayInfo {
+        VirtualScreen.DisplayInfo(isBuiltIn: builtIn, vendor: vendor, model: model, isDaylitScreen: daylit)
     }
 
     func testAMonitorWithAVendorCountsAsPhysical() {
@@ -106,6 +106,14 @@ final class VirtualScreenTests: XCTestCase {
         XCTAssertFalse(VirtualScreen.hasPhysicalDisplay([display(vendor: 0)]))
         XCTAssertFalse(VirtualScreen.hasPhysicalDisplay([display(vendor: 0xFFFF_FFFF)]))
         XCTAssertFalse(VirtualScreen.hasPhysicalDisplay([]))
+    }
+
+    func testTheHeadlessPlaceholderDoesNotCountAsAMonitor() {
+        let placeholder = display(vendor: 0x756E_6B6E, model: 0x7669_7274)
+        XCTAssertFalse(VirtualScreen.hasPhysicalDisplay([placeholder]))
+        XCTAssertTrue(VirtualScreen.hasPhysicalDisplay([placeholder, display()]))
+        XCTAssertTrue(VirtualScreen.hasPhysicalDisplay([display(vendor: placeholder.vendor)]))
+        XCTAssertTrue(VirtualScreen.hasPhysicalDisplay([display(model: placeholder.model)]))
     }
 
     func testForceIsParsedAndTravelsInTheRequest() {

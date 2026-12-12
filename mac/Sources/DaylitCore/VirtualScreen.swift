@@ -106,16 +106,20 @@ public enum VirtualScreen {
 
     /// What the app reads about one online display, so "is it a real monitor?" can be decided (and tested) here.
     public struct DisplayInfo: Equatable, Sendable {
-        public let isBuiltIn: Bool, vendor: UInt32, isDaylitScreen: Bool
-        public init(isBuiltIn: Bool, vendor: UInt32, isDaylitScreen: Bool) { self.isBuiltIn = isBuiltIn; self.vendor = vendor; self.isDaylitScreen = isDaylitScreen }
+        public let isBuiltIn: Bool, vendor: UInt32, model: UInt32, isDaylitScreen: Bool
+        public init(isBuiltIn: Bool, vendor: UInt32, model: UInt32, isDaylitScreen: Bool) {
+            self.isBuiltIn = isBuiltIn; self.vendor = vendor; self.model = model; self.isDaylitScreen = isDaylitScreen
+        }
     }
 
-    /// A real monitor or the built-in panel. Not Daylit's own screens, and not a display with no vendor (0 or
-    /// "unknown", 0xFFFFFFFF): that is how a virtual screen or a headless Mac's placeholder reports itself, while
-    /// a real monitor reports the vendor from its EDID. A monitor with no EDID counts as not physical, which only
-    /// costs a warning.
+    /// macOS lists a stand-in display ("unkn" / "virt") when no real screen is left.
+    public static func isPlaceholder(vendor: UInt32, model: UInt32) -> Bool {
+        vendor == 0x756E_6B6E && model == 0x7669_7274
+    }
+
+    /// A real monitor or the built-in panel. An external monitor with no EDID vendor can also trigger the warning.
     public static func isPhysical(_ d: DisplayInfo) -> Bool {
-        if d.isDaylitScreen { return false }
+        if d.isDaylitScreen || isPlaceholder(vendor: d.vendor, model: d.model) { return false }
         return d.isBuiltIn || (d.vendor != 0 && d.vendor != 0xFFFF_FFFF)
     }
 
