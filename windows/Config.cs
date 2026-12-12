@@ -275,10 +275,89 @@ static class MonitorMatch {
         }
         return best;
     }
+
+    /// Connected monitors that save into the same config entry (the one that matches them, or the one Save would create for the
+    /// same suggested match), as lists of positions in `names`, in the order each entry is first seen. Settings shows one card
+    /// for each, so no card is a copy whose edits are dropped. Same rule as mac/ (MonitorMatch.groups).
+    public static List<List<int>> Groups(IReadOnlyList<string> names, IReadOnlyList<string?> matches) {
+        var keys = new List<string>(); var members = new Dictionary<string, List<int>>();
+        for (int i = 0; i < names.Count; i++) {
+            var key = Best(names[i], matches) is int b ? $"entry {b}" : "new " + ConfigPatch.SuggestMatch(names[i]).ToLowerInvariant();
+            if (!members.ContainsKey(key)) { keys.Add(key); members[key] = []; }
+            members[key].Add(i);
+        }
+        return keys.Select(k => members[k]).ToList();
+    }
+
+    /// The title of the card for monitors sharing an entry: "Model ×2" for the same model, the names joined otherwise.
+    public static string CardTitle(IReadOnlyList<string> names) {
+        var seen = new HashSet<string>(); var unique = new List<string>();
+        foreach (var n in names) if (seen.Add(n.ToLowerInvariant())) unique.Add(n);
+        if (unique.Count == 1) return names.Count > 1 ? $"{unique[0]} ×{names.Count}" : unique[0];
+        return string.Join(" + ", unique);
+    }
+}
+
+/// What the settings window decides, apart from drawing it (the same rules, with the same cases, as mac/ SettingsRule in ConfigEdit.swift).
+static class SettingsRule {
+    public const string EmptyFileProblem = "config.json is empty; nothing was written. Restore it, or delete the file to start again";
+
+    /// A level as a whole number from 0 to 100, rounded half away from zero. A number that is not finite is 0, and a huge one is 100.
+    public static int Percent(double v) => double.IsFinite(v) ? (int)Math.Min(100, Math.Max(0, Math.Round(v, MidpointRounding.AwayFromZero))) : 0;
+
+    /// The Brightness-follows choice for what the file says: its source, ignoring case and spaces, or what the file resolves to
+    /// when it has none or one Daylit does not know.
+    public static string SourceTag(string? raw, string resolved) => raw?.Trim().ToLowerInvariant() switch {
+        "off" => "off", "sun" => "sun", "homeassistant" => "homeAssistant", _ => resolved };
+
+    /// Closing the window (Cancel, the close button, Alt+F4): with unsaved edits it asks Save, Discard or Keep Editing.
+    public static string CloseAction(bool dirty) => dirty ? "ask" : "close";
+
+    /// What Save, Reload config and a changed file do about the draft. `replacesDraft`: the action would put the file's values in
+    /// the window (Reload config). Edits are never replaced without asking; a window with no edits just shows the new file.
+    public static string DiskAction(bool fileChanged, bool dirty, bool replacesDraft) {
+        if (replacesDraft) return dirty ? "ask" : "reload";
+        if (!fileChanged) return "proceed";
+        return dirty ? "ask" : "reload";
+    }
+
+    /// The banner for a config that did not load cleanly, or null. `problem` is what Config.Load reported.
+    public static string? ProblemBanner(string? problem) {
+        var p = problem?.Trim();
+        if (string.IsNullOrEmpty(p)) return null;
+        if (p.StartsWith("config.json: ", StringComparison.Ordinal)) p = p["config.json: ".Length..];
+        else if (p.StartsWith("config.json ", StringComparison.Ordinal)) p = "the file " + p["config.json ".Length..];
+        return "config.json has a problem: " + p;
+    }
+
+    /// Save needs a config that loaded cleanly and a draft that is not waiting on an answer about a changed file.
+    public static bool CanSave(string? problem, bool fileConflict) => problem == null && !fileConflict;
 }
 
 static class ConfigPatch {
     static readonly JsonDocumentOptions Read = new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
+
+    /// The file's top-level object for a read-modify-write. No file (null) starts a new one. A file that exists but holds nothing
+    /// (empty, or only spaces) is refused: it is more likely a sync or a crash than a config to start over, and writing a fallback
+    /// config over it would hide that.
+    static JsonObject RootObject(string? original) {
+        if (original == null) return new JsonObject();
+        if (string.IsNullOrWhiteSpace(original)) throw new InvalidDataException(SettingsRule.EmptyFileProblem);
+        return JsonNode.Parse(original, documentOptions: Read) as JsonObject ?? throw new InvalidDataException("config.json is not a JSON object");
+    }
+
+    /// A level the window shows as a whole number: written only when the number differs from the file's, so an untouched 62.75 stays 62.75.
+    static void KeepOrSetLevel(JsonObject entry, string key, int v) {
+        int c = Math.Clamp(v, 0, 100);
+        if (entry[key] is JsonValue old && old.TryGetValue<double>(out var o) && o is >= 0 and <= 100 && SettingsRule.Percent(o) == c) return;
+        entry[key] = c;
+    }
+
+    /// A latitude or longitude the window shows to two decimals: the file's number is kept when it shows as the same two decimals.
+    static void KeepOrSetCoordinate(JsonObject loc, string key, double v) {
+        if (loc[key] is JsonValue old && old.TryGetValue<double>(out var o) && double.IsFinite(o) && Round2(o) == Round2(v)) return;
+        loc[key] = Round2(v);
+    }
 
     /// True when the file has // or /* */ comments outside strings, which saving does not keep.
     public static bool HasComments(string text) {
@@ -300,13 +379,12 @@ static class ConfigPatch {
     /// does not show (Home Assistant helpers, control, contrast and nightLights where they have no box) are kept; comments are not. Throws when the result
     /// would not load, or when the file is not a JSON object.
     public static string Apply(SettingsEdit e, string? original) {
-        var root = string.IsNullOrWhiteSpace(original) ? new JsonObject()
-                 : JsonNode.Parse(original, documentOptions: Read) as JsonObject ?? throw new InvalidDataException("config.json is not a JSON object");
+        var root = RootObject(original);
         root["source"] = e.Source;
         if (e.Latitude is double lat && e.Longitude is double lon) {
             var loc = root["location"] as JsonObject ?? new JsonObject();   // keeps any other key in it
             root.Remove("location");
-            loc["latitude"] = Round2(lat); loc["longitude"] = Round2(lon);
+            KeepOrSetCoordinate(loc, "latitude", lat); KeepOrSetCoordinate(loc, "longitude", lon);
             root["location"] = loc;
         } else root.Remove("location");
 
@@ -330,7 +408,7 @@ static class ConfigPatch {
             if (entry == null) { entry = new JsonObject { ["match"] = m.SuggestedMatch }; list.Add(entry); claimed.Add(entry); }
             var label = m.Label.Trim();
             if (label == "" || label == m.Name) entry.Remove("label"); else entry["label"] = label;
-            entry["day"] = Math.Clamp(m.Day, 0, 100); entry["blindDown"] = Math.Clamp(m.BlindDown, 0, 100); entry["night"] = Math.Clamp(m.Night, 0, 100);
+            KeepOrSetLevel(entry, "day", m.Day); KeepOrSetLevel(entry, "blindDown", m.BlindDown); KeepOrSetLevel(entry, "night", m.Night);
             if (m.ContrastEditable) {
                 if (m.Contrast is int ct) entry["contrast"] = Math.Clamp(ct, 0, 100); else entry.Remove("contrast");
             }
@@ -392,8 +470,7 @@ static class ConfigPatch {
     /// it (its match is part of `display`, the monitor's name); without one, an entry with `suggestedMatch` is added.
     /// Comments are not kept (check HasComments first). Throws when the file is not a JSON object or the result would not load.
     public static string SetLevels(IReadOnlyDictionary<string, int> levels, string display, string suggestedMatch, string? original) {
-        var root = string.IsNullOrWhiteSpace(original) ? new JsonObject()
-                 : JsonNode.Parse(original, documentOptions: Read) as JsonObject ?? throw new InvalidDataException("config.json is not a JSON object");
+        var root = RootObject(original);
         if (root["monitors"] is { } raw && (raw is not JsonArray arr || arr.Any(x => x is not JsonObject)))
             throw new InvalidDataException("monitors must be a list of objects; fix it with Open config file");
         var list = root["monitors"] as JsonArray ?? new JsonArray();
@@ -411,8 +488,7 @@ static class ConfigPatch {
     /// The file with only `checkUpdates` changed: on removes the key (on is the default), off writes false. Everything else is
     /// kept; comments are not (check HasComments first). Throws when the file is not a JSON object or the result would not load.
     public static string SetCheckUpdates(bool on, string? original) {
-        var root = string.IsNullOrWhiteSpace(original) ? new JsonObject()
-                 : JsonNode.Parse(original, documentOptions: Read) as JsonObject ?? throw new InvalidDataException("config.json is not a JSON object");
+        var root = RootObject(original);
         if (on) root.Remove("checkUpdates"); else root["checkUpdates"] = false;
         var text = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
         Check(text);
@@ -423,8 +499,7 @@ static class ConfigPatch {
     /// active window is the default). Everything else is kept; comments are not (check HasComments first). Throws when the file is
     /// not a JSON object or the result would not load.
     public static string SetTurnOffTarget(string? target, string? original) {
-        var root = string.IsNullOrWhiteSpace(original) ? new JsonObject()
-                 : JsonNode.Parse(original, documentOptions: Read) as JsonObject ?? throw new InvalidDataException("config.json is not a JSON object");
+        var root = RootObject(original);
         var t = target?.Trim() ?? "";
         if (t == "") root.Remove("turnOffTarget"); else root["turnOffTarget"] = t;
         var text = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
@@ -436,8 +511,7 @@ static class ConfigPatch {
     /// defaults leave no key behind, and an empty block goes). Other keys in the block and everything else are kept; comments
     /// are not (check HasComments first). Throws when the file is not a JSON object or the result would not load.
     public static string SetSleepScreens(int delay, bool wakeOnDevices, string? original) {
-        var root = string.IsNullOrWhiteSpace(original) ? new JsonObject()
-                 : JsonNode.Parse(original, documentOptions: Read) as JsonObject ?? throw new InvalidDataException("config.json is not a JSON object");
+        var root = RootObject(original);
         var block = root["sleepScreens"] as JsonObject ?? new JsonObject();
         int wait = SleepScreensRule.Delay(delay);
         if (wait == SleepScreensRule.DefaultDelay) block.Remove("delay"); else block["delay"] = wait;

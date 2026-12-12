@@ -322,3 +322,43 @@ final class UsbSetupTests: XCTestCase {
         XCTAssertTrue(UsbSwitch.networkUnknownWarning.contains("network connection will drop"))
     }
 }
+
+final class UsbDraftTests: XCTestCase {
+    func testADraftFromTheFileIsNotChanged() {
+        let c = UsbSwitchConfig(name: "Webcam", devices: ["046d:085c"])
+        XCTAssertFalse(UsbDraft(config: c).changed)
+        XCTAssertFalse(UsbDraft(config: nil).changed)
+    }
+
+    func testTickingOrUntickingADeviceIsAnEdit() {
+        let c = UsbSwitchConfig(devices: ["046d:085c"])
+        var d = UsbDraft(config: c)
+        d.ticked.insert("0fd9:0070")
+        XCTAssertTrue(d.changed)
+        d.ticked.remove("0fd9:0070")
+        XCTAssertFalse(d.changed)
+        d.ticked.removeAll()
+        XCTAssertTrue(d.changed)
+    }
+
+    func testANameOnlyCountsWhileSomethingIsTicked() {
+        var d = UsbDraft(config: nil)
+        d.name = "Desk"; d.nameEdited = true
+        XCTAssertFalse(d.changed)
+        d.ticked.insert("046d:085c")
+        XCTAssertTrue(d.changed)
+    }
+
+    func testSavingMakesTheDraftTheNewBaseline() {
+        var d = UsbDraft(config: nil)
+        d.ticked.insert("046d:085c")
+        d.saved(name: "Webcam")
+        XCTAssertFalse(d.changed)
+        XCTAssertEqual(d.name, "Webcam")
+        d.ticked.removeAll()
+        XCTAssertTrue(d.changed)
+        d.saved(name: "")
+        XCTAssertFalse(d.changed)
+        XCTAssertEqual(d.name, "")
+    }
+}

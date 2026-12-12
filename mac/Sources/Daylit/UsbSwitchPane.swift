@@ -19,6 +19,8 @@ struct UsbFooter: Equatable {
 struct UsbSwitchPane: View {
     /// The block as the file has it now.
     let config: UsbSwitchConfig?
+    /// The selection being edited. It lives in the Settings window, so it survives showing another page and counts as an unsaved edit.
+    @Binding var draft: UsbDraft
     /// The connected monitors' names, to title a hub with its monitor.
     let monitors: [String]
     /// Writes the devices and the name; true when the file was written.
@@ -26,6 +28,8 @@ struct UsbSwitchPane: View {
     /// The footer's button: this pane sets what it says, the window bumps the counter when it is pressed.
     @Binding var footer: UsbFooter?
     let saveTick: Int
+    /// Set when Save was pressed on another page: this page starts the save as soon as it has read the devices and checked the selection.
+    @Binding var autoSave: Bool
     /// Told when a save attempt ends: true when the file was written, false when it was cancelled, refused or failed.
     var done: (Bool) -> Void = { _ in }
     /// Snapshots pass a made-up inventory and install state; otherwise uhubctl and ioreg are asked.
@@ -47,11 +51,10 @@ struct UsbSwitchPane: View {
     }
     @State private var phase: Phase = .loading
     @State private var installed = true
-    @State private var ticked: Set<String> = []
-    @State private var name = ""
-    @State private var nameEdited = false
-    @State private var loadedTicked: Set<String> = []
-    @State private var loadedName = ""
+    private var ticked: Set<String> { get { draft.ticked } nonmutating set { draft.ticked = newValue } }
+    private var name: String { get { draft.name } nonmutating set { draft.name = newValue } }
+    private var nameEdited: Bool { get { draft.nameEdited } nonmutating set { draft.nameEdited = newValue } }
+    private var loadedTicked: Set<String> { draft.loadedTicked }
     @State private var generation = 0
     @State private var copied = false
     @State private var verdict: UsbSaveVerdict? = nil   // nil while it is being worked out
@@ -81,10 +84,10 @@ struct UsbSwitchPane: View {
         }
         .onChange(of: ticked) { _, _ in verdict = nil }   // never save on the answer to a different selection
         .task(id: checkKey) { await recheck() }
-        .onChange(of: config) { _, c in adopt(c) }   // the window reads the file after this pane appears; a save writes what the draft already says
         .onChange(of: footerState) { _, f in footer = f }
+        .onChange(of: autoState) { _, _ in startPendingSave() }
         .onChange(of: saveTick) { _, t in if t != handledTick { handledTick = t; startSave() } }
-        .onAppear { handledTick = saveTick; installed = fixedInstalled ?? UsbSwitchController.shared.installed; adopt(config); reload(); footer = footerState }
+        .onAppear { handledTick = saveTick; installed = fixedInstalled ?? UsbSwitchController.shared.installed; reload(); footer = footerState; startPendingSave() }
         .onDisappear { footer = nil }
         .alert(confirm?.title ?? "", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), presenting: confirm) { c in
             switch c {
@@ -244,7 +247,7 @@ struct UsbSwitchPane: View {
     func effectiveName(_ m: UsbSetupModel) -> String { nameEdited && !name.isEmpty ? name : defaultName(m) }
     func setName(_ v: String) { name = String(v.prefix(UsbSwitch.maxName)); nameEdited = !name.isEmpty }
 
-    func changed(_ m: UsbSetupModel) -> Bool { ticked != loadedTicked || (!ticked.isEmpty && nameEdited && name != loadedName) }
+    func changed(_ m: UsbSetupModel) -> Bool { draft.changed }
 
     /// What the footer's button says and whether it can be pressed now.
     var footerState: UsbFooter? {
@@ -255,12 +258,21 @@ struct UsbSwitchPane: View {
                          pending: changed(m))
     }
 
-    /// Starts from what the file says.
-    func adopt(_ c: UsbSwitchConfig?) {
-        ticked = Set(UsbSwitch.deviceIDs(c ?? UsbSwitchConfig()))
-        name = c?.name ?? ""; nameEdited = !name.isEmpty
-        loadedTicked = ticked
-        loadedName = c?.name ?? ""
+    /// Changes when a save asked for from another page may be able to start, or has to give up.
+    var autoState: String {
+        let p: String
+        switch phase { case .loading: p = "loading"; case .ready: p = "ready"; case .failed: p = "failed" }
+        return [String(autoSave), p, footerState.map { "\($0.enabled)" } ?? "-", "\(saving)", "\(confirm != nil)", verdict == nil ? "-" : "v"].joined(separator: "|")
+    }
+
+    /// A Save pressed on another page shows this page and lands here: start it once the selection can be checked, or give up and leave the
+    /// reason on screen (the devices could not be read, or the selection cannot be saved).
+    func startPendingSave() {
+        guard autoSave else { return }
+        if case .loading = phase, installed { return }
+        guard let f = footerState else { autoSave = false; done(false); return }
+        if f.enabled { autoSave = false; startSave() }
+        else if !saving, confirm == nil, ticked.isEmpty || verdict != nil { autoSave = false; done(false) }
     }
 
     /// The footer's button. A save that changes or removes the selection first checks the ports the user saw (the loaded config): when
@@ -303,7 +315,7 @@ struct UsbSwitchPane: View {
             let ok = await save(devices, n)
             saving = false
             done(ok)
-            if ok, ticked == sent { loadedTicked = ticked; if !ticked.isEmpty { name = n; nameEdited = true; loadedName = n } else { name = ""; nameEdited = false; loadedName = "" } }
+            if ok, ticked == sent { draft.saved(name: n) }
         }
     }
 

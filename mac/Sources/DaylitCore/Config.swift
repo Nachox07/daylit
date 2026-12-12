@@ -237,6 +237,32 @@ public enum MonitorMatch {
         }
         return best?.index
     }
+
+    /// A short, stable part of a monitor's name: the model ("AW3821DW") rather than the brand.
+    public static func suggest(_ name: String) -> String {
+        name.split(separator: " ").last { t in t.contains(where: \.isNumber) && t.contains(where: \.isLetter) }.map(String.init) ?? name
+    }
+
+    /// Connected monitors that save into the same config entry (the one that matches them, or the one Save would create for
+    /// the same suggested match), as lists of positions in `names`, in the order each entry is first seen. Settings shows one
+    /// card for each, so no card is a copy whose edits are dropped.
+    public static func groups(names: [String], matches: [String]) -> [[Int]] {
+        var keys: [String] = [], members: [String: [Int]] = [:]
+        for (i, n) in names.enumerated() {
+            let key = best(name: n, matches: matches).map { "entry \($0)" } ?? "new " + suggest(n).lowercased()
+            if members[key] == nil { keys.append(key) }
+            members[key, default: []].append(i)
+        }
+        return keys.compactMap { members[$0] }
+    }
+
+    /// The title of the card for monitors sharing an entry: "Model ×2" for the same model, the names joined otherwise.
+    public static func cardTitle(_ names: [String]) -> String {
+        var seen = Set<String>(), unique: [String] = []
+        for n in names where seen.insert(n.lowercased()).inserted { unique.append(n) }
+        if unique.count == 1 { return names.count > 1 ? "\(unique[0]) ×\(names.count)" : unique[0] }
+        return unique.joined(separator: " + ")
+    }
 }
 
 extension Config {

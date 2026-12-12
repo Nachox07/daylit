@@ -117,17 +117,11 @@ public enum ConfigPatch {
     /// window does not show (control, Home Assistant helpers, contrast and nightLights where they have no box) are kept. Comments are not: the file is
     /// written back as plain JSON. Throws when the result would not load.
     public static func apply(_ e: SettingsEdit, to original: Data?) throws -> Data {
-        var root: [String: Any] = [:]
-        if let d = original, !d.isEmpty {
-            guard let o = try JSONSerialization.jsonObject(with: ConfigText.relaxed(d)) as? [String: Any] else {
-                throw ConfigEditError.notAnObject
-            }
-            root = o
-        }
+        var root = try rootObject(of: original)
         root["source"] = e.source
         if let lat = e.latitude, let lon = e.longitude {
             var loc = root["location"] as? [String: Any] ?? [:]   // keeps any other key in it
-            loc["latitude"] = round2(lat); loc["longitude"] = round2(lon)
+            loc["latitude"] = keepOrSetCoordinate(loc["latitude"], lat); loc["longitude"] = keepOrSetCoordinate(loc["longitude"], lon)
             root["location"] = loc
         } else {
             root["location"] = nil
@@ -152,7 +146,7 @@ public enum ConfigPatch {
             var entry = i.map { list[$0] } ?? ["match": m.suggestedMatch]
             let label = m.label.trimmingCharacters(in: .whitespacesAndNewlines)
             entry["label"] = label.isEmpty || label == m.name ? nil : label
-            entry["day"] = clamp(m.day); entry["blindDown"] = clamp(m.blindDown); entry["night"] = clamp(m.night)
+            keepOrSetLevel(&entry, "day", m.day); keepOrSetLevel(&entry, "blindDown", m.blindDown); keepOrSetLevel(&entry, "night", m.night)
             if m.contrastEditable {
                 if let c = m.contrast { entry["contrast"] = clamp(c) } else { entry["contrast"] = nil }
             }
@@ -192,6 +186,7 @@ public enum ConfigPatch {
 
         if let t = e.tv, t.changesAnything { try applyTV(t, to: &root) }
 
+        root = asTyped(root) as? [String: Any] ?? root   // numbers the window did not touch are written as they were typed
         let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         let c = try JSONDecoder().decode(Config.self, from: out)
         if let err = c.validate() { throw ConfigEditError.invalid(err) }
@@ -238,6 +233,89 @@ public enum ConfigPatch {
 }
 
 extension ConfigPatch {
+    /// The file's top-level object for a read-modify-write. No file (nil) starts a new one. A file that exists but holds nothing
+    /// (empty, or only spaces) is refused: it is more likely a sync or a crash than a config to start over, and writing a fallback
+    /// config over it would hide that.
+    static func rootObject(of original: Data?) throws -> [String: Any] {
+        guard let d = original else { return [:] }
+        if SettingsRule.isBlank(d) { throw ConfigEditError.invalid(SettingsRule.emptyFileProblem) }
+        guard let o = try JSONSerialization.jsonObject(with: ConfigText.relaxed(d)) as? [String: Any] else { throw ConfigEditError.notAnObject }
+        return o
+    }
+
+    /// A level the window shows as a whole number: written only when the number differs from the file's, so an untouched 62.75 stays 62.75.
+    static func keepOrSetLevel(_ entry: inout [String: Any], _ key: String, _ v: Int) {
+        let c = clamp(v)
+        if let old = plain(entry[key]), (0...100).contains(old), SettingsRule.percent(old) == c { return }
+        entry[key] = c
+    }
+
+    /// A latitude or longitude the window shows to two decimals: the file's number is kept when it shows as the same two decimals.
+    static func keepOrSetCoordinate(_ old: Any?, _ v: Double) -> Any {
+        let new = round2(v)
+        if let o = plain(old), o.isFinite, round2(o) == new { return asTyped(old as Any) }
+        return new
+    }
+
+    /// A JSON number as a Double (not a true or false, which Foundation also reads as numbers).
+    static func plain(_ v: Any?) -> Double? {
+        guard let n = v as? NSNumber, !(n === kCFBooleanTrue || n === kCFBooleanFalse) else { return nil }
+        return n.doubleValue
+    }
+}
+
+/// What the settings window decides, apart from drawing it (the same rules, with the same cases, as windows/Config.cs SettingsRule).
+public enum SettingsRule {
+    public static let emptyFileProblem = "config.json is empty; nothing was written. Restore it, or delete the file to start again"
+
+    /// A file with no content: empty or only spaces and line breaks.
+    public static func isBlank(_ d: Data) -> Bool { d.allSatisfy { [0x20, 0x09, 0x0A, 0x0D].contains($0) } }
+
+    /// A level as a whole number from 0 to 100, rounded half away from zero. Never traps: a number that is not finite is 0, and a
+    /// huge one is 100 (Int(1e30) would crash).
+    public static func percent(_ v: Double) -> Int {
+        guard v.isFinite else { return 0 }
+        return Int(min(100, max(0, v.rounded())))
+    }
+
+    /// The Brightness-follows choice for what the file says: its source, ignoring case and spaces, or what the file resolves to
+    /// when it has none or one Daylit does not know.
+    public static func sourceTag(_ raw: String?, resolved: String) -> String {
+        switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "off": return "off"
+        case "sun": return "sun"
+        case "homeassistant": return "homeAssistant"
+        default: return resolved
+        }
+    }
+
+    public enum CloseAction: String { case close, ask }
+    /// Closing the window (Close, the red button, Cmd-W, Alt+F4): with unsaved edits it asks Save, Discard or Keep Editing.
+    public static func closeAction(dirty: Bool) -> CloseAction { dirty ? .ask : .close }
+
+    public enum DiskAction: String { case proceed, reload, ask }
+    /// What Save, the iCloud switch and Reload Config do about the draft. `replacesDraft`: the action would put the file's values
+    /// in the window (Reload Config, the iCloud switch). Edits are never replaced without asking; a window with no edits just
+    /// shows the new file.
+    public static func diskAction(fileChanged: Bool, dirty: Bool, replacesDraft: Bool) -> DiskAction {
+        if replacesDraft { return dirty ? .ask : .reload }
+        if !fileChanged { return .proceed }
+        return dirty ? .ask : .reload
+    }
+
+    /// The banner for a config that did not load cleanly, or nil. `problem` is what Config.load or the file read reported.
+    public static func problemBanner(_ problem: String?) -> String? {
+        guard var p = problem?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty else { return nil }
+        if p.hasPrefix("config.json: ") { p.removeFirst("config.json: ".count) }
+        else if p.hasPrefix("config.json ") { p = "the file " + p.dropFirst("config.json ".count) }
+        return "config.json has a problem: " + p
+    }
+
+    /// Save needs a config that loaded cleanly and a draft that is not waiting on an answer about a changed file.
+    public static func canSave(problem: String?, fileConflict: Bool) -> Bool { problem == nil && !fileConflict }
+}
+
+extension ConfigPatch {
     /// Every non-integer number as a decimal with the shortest text that reads back the same, so values this
     /// function does not own are written as they were typed.
     static func asTyped(_ v: Any) -> Any {
@@ -256,13 +334,7 @@ extension ConfigPatch {
     /// an entry with `suggestedMatch` is added. Comments are not kept (check ConfigText.hasComments first).
     /// Throws when the file is not a JSON object or the result would not load.
     public static func setLevels(_ levels: [String: Int], display: String, suggestedMatch: String, in original: Data?) throws -> Data {
-        var root: [String: Any] = [:]
-        if let d = original, !d.isEmpty {
-            guard let o = try JSONSerialization.jsonObject(with: ConfigText.relaxed(d)) as? [String: Any] else {
-                throw ConfigEditError.notAnObject
-            }
-            root = o
-        }
+        var root = try rootObject(of: original)
         if let raw = root["monitors"], !(raw is NSNull), !(raw is [[String: Any]]) {
             throw ConfigEditError.invalid("monitors must be a list of objects; fix it with Open Config File")
         }
@@ -284,13 +356,7 @@ extension ConfigPatch {
     /// kept; comments are not (the file is written back as plain JSON, as every Settings write does). Throws when the file is
     /// not a JSON object or the result would not load.
     public static func setCheckUpdates(_ on: Bool, in original: Data?) throws -> Data {
-        var root: [String: Any] = [:]
-        if let d = original, !d.isEmpty {
-            guard let o = try JSONSerialization.jsonObject(with: ConfigText.relaxed(d)) as? [String: Any] else {
-                throw ConfigEditError.notAnObject
-            }
-            root = o
-        }
+        var root = try rootObject(of: original)
         root["checkUpdates"] = on ? nil : false
         root = asTyped(root) as? [String: Any] ?? root
         let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
@@ -303,13 +369,7 @@ extension ConfigPatch {
     /// active window is the default). Everything else is kept; comments are not. Throws when the file is not a JSON object or the
     /// result would not load.
     public static func setTurnOffTarget(_ target: String?, in original: Data?) throws -> Data {
-        var root: [String: Any] = [:]
-        if let d = original, !d.isEmpty {
-            guard let o = try JSONSerialization.jsonObject(with: ConfigText.relaxed(d)) as? [String: Any] else {
-                throw ConfigEditError.notAnObject
-            }
-            root = o
-        }
+        var root = try rootObject(of: original)
         let t = target?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         root["turnOffTarget"] = t.isEmpty ? nil : t
         root = asTyped(root) as? [String: Any] ?? root
@@ -323,13 +383,7 @@ extension ConfigPatch {
     /// defaults leave no key behind, and an empty block goes). Other keys in the block and everything else are kept; comments
     /// are not. Throws when the file is not a JSON object or the result would not load.
     public static func setSleepScreens(delay: Int, wakeOnDevices: Bool, in original: Data?) throws -> Data {
-        var root: [String: Any] = [:]
-        if let d = original, !d.isEmpty {
-            guard let o = try JSONSerialization.jsonObject(with: ConfigText.relaxed(d)) as? [String: Any] else {
-                throw ConfigEditError.notAnObject
-            }
-            root = o
-        }
+        var root = try rootObject(of: original)
         var block = root["sleepScreens"] as? [String: Any] ?? [:]
         let wait = SleepScreensRule.delay(Double(delay))
         block["delay"] = wait == SleepScreensRule.defaultDelay ? nil : wait

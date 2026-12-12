@@ -424,6 +424,15 @@ public class ParityTests {
                                             OptStr(e["autoSwitch"]) ?? "", OptStr(e["sun"]) ?? "", OptStr(e["cover"]) ?? "", OptStr(e["lights"]) ?? "");
                 return Saved(() => ConfigPatch.Apply(edit, original));
             case "hasComments": return ConfigPatch.HasComments(Str(i["text"]));
+            case "percent": return SettingsRule.Percent(Num(i["v"]));
+            case "sourceTag": return SettingsRule.SourceTag(OptStr(i["raw"]), Str(i["resolved"]));
+            case "closeAction": return SettingsRule.CloseAction(Bool(i["dirty"]));
+            case "diskAction": return SettingsRule.DiskAction(Bool(i["fileChanged"]), Bool(i["dirty"]), Bool(i["replacesDraft"]));
+            case "problemBanner": return SettingsRule.ProblemBanner(OptStr(i["problem"]));
+            case "canSave": return SettingsRule.CanSave(OptStr(i["problem"]), Bool(i["fileConflict"]));
+            case "monitorGroups":
+                return new JsonArray(MonitorMatch.Groups(Strs(i["names"]), Strs(i["matches"])).Select(g => (JsonNode)new JsonArray(g.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray())).ToArray());
+            case "cardTitle": return MonitorMatch.CardTitle(Strs(i["names"]));
             default: throw new UnknownFunction(fn);
         }
     }
@@ -534,6 +543,7 @@ public class ParityTests {
         return v.GetValue<double>();
     }
     static double? OptNum(JsonNode? n) => IsNull(n) ? null : Num(n);
+    static string[] Strs(JsonNode? n) => (n?.AsArray() ?? new JsonArray()).Select(Str).ToArray();
     static double[] Nums(JsonNode? n) => (n?.AsArray() ?? new JsonArray()).Select(Num).ToArray();
     static int Int(JsonNode? n) => (int)Num(n);
     static int? OptInt(JsonNode? n) => IsNull(n) ? null : Int(n);

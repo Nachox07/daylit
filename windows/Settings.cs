@@ -48,6 +48,16 @@ sealed class SettingsWindow : Window {
     readonly List<(Mon mon, TextBox label, Slider day, Slider blind, Slider night, TextBlock now, TextBlock caption, bool haLevels, TextBox? contrast,
                    TextBox nightLights, FrameworkElement nightLightsRow, string contrastLoaded, string nightLightsLoaded, TextBox? dim, string dimLoaded, CheckBox? soft, bool softLoaded)> rows = new();
     string? opened;
+    string? loadProblem;   // why the file did not load cleanly: Save is off until it does
+    enum Conflict { None, ChangedOnDisk, ReloadAsked }
+    Conflict conflict;     // the file changed (or a reload was asked) while there are unsaved edits
+    bool closeConfirmed;   // the window may close without asking (it was saved, discarded or has nothing unsaved)
+    readonly HashSet<string> shownMons = new();   // the external monitors the cards were built for (a card of an unplugged monitor stays while it has edits)
+    HashSet<string> seenMons = new();             // the external monitors connected at the last look
+    readonly Border banner = new() { Visibility = Visibility.Collapsed, Padding = new Thickness(32, 10, 32, 10), BorderThickness = new Thickness(0, 0, 0, 1) };
+    readonly TextBlock bannerText = new() { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+    readonly Button bannerFirst = new() { Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(12, 3, 12, 3) };
+    readonly Button bannerSecond = new() { Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(12, 3, 12, 3) };
     /// The evening warmth controls of each monitor shown, by Mon.Key: the strength box, the "only after sunset" switch, and what each held on load.
     readonly Dictionary<string, (Slider slider, double loaded, CheckBox night, bool nightLoaded)> warm = new();   // loaded: the slider's own position at load, so an untouched one keeps the file's value
     /// The color pickers of each monitor shown, by Mon.Key.
@@ -104,7 +114,7 @@ sealed class SettingsWindow : Window {
         void ShowNames(string[] names) {
             if (!Current() || names.Length == 0) return;
             var choices = names.Select(n => (n, n));
-            FillClean(() => {
+            FillClean(m.Key, () => {
                 Fill(cb.Profile, choices, spec?.ColorProfile, "(not installed)");
                 Fill(cb.ProfileDark, choices, spec?.ColorProfileDark, "(not installed)");
             });
@@ -115,7 +125,7 @@ sealed class SettingsWindow : Window {
         void ShowPresets(List<int>? presets) {
             if (!Current() || presets == null || presets.Count == 0) return;
             var list = presets.Select(v => (v.ToString(), ColorRule.PresetName(v))).ToList();
-            FillClean(() => {
+            FillClean(m.Key, () => {
                 Fill(cb.Preset, list, spec?.ColorPreset?.ToString(), "(not listed)");
                 Fill(cb.PresetDark, list, spec?.ColorPresetDark?.ToString(), "(not listed)");
             });
@@ -153,7 +163,9 @@ sealed class SettingsWindow : Window {
 
     readonly string path;
     /// A level as a whole number, rounded as macOS does: a 62.75 in the file is saved as 63, not cut to 62.
-    static int Whole(double v) => (int)Math.Round(v, MidpointRounding.AwayFromZero);
+    static int Whole(double v) => SettingsRule.Percent(v);
+    /// A level from the file as the slider takes it: finite and within 0 to 100, so a bad file never breaks the page.
+    static double SliderLevel(double? v, double fallback) => v is double d ? (double.IsFinite(d) ? Math.Clamp(d, 0, 100) : fallback) : fallback;
     /// Snapshots: a fixed time, so "Sun now" and the previews do not change between runs.
     public static DateTimeOffset? FixedNow;
     /// Snapshots: a made-up token state, so the machine that renders them does not matter.
@@ -208,7 +220,7 @@ sealed class SettingsWindow : Window {
         pushTimer.Start();
         Closed += (_, _) => pushTimer.Stop();
         // The chart's "right now" follows each tick while the window is open.
-        void ShowLive() => (dayCurve.Content as BrightnessChart)?.Update();
+        void ShowLive() { CheckMonitors(); (dayCurve.Content as BrightnessChart)?.Update(); }
         app.LiveChanged += ShowLive;
         Activated += (_, _) => ShowTokenState(tokenName);   // the token dialog may have saved one meanwhile
         Closed += (_, _) => app.LiveChanged -= ShowLive;
@@ -237,7 +249,7 @@ sealed class SettingsWindow : Window {
         var checkNow = new Button { Content = "Check now", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };
         checkNow.Click += (_, _) => app.CheckUpdatesNow();
         var reload = new Button { Content = "Reload config", Margin = new Thickness(8, 0, 0, 0) };
-        reload.Click += (_, _) => { app.Reload(); Load(); UpdateFooter(); Say("Reloaded config.json.", false); };
+        reload.Click += (_, _) => ReloadConfig();
         var generalPane = Pane(Card("About", AboutRow()),
             Card("Startup", login, pause),
             Card("Sleep screens", new StackPanel { Orientation = Orientation.Horizontal, Children = {
@@ -273,6 +285,7 @@ sealed class SettingsWindow : Window {
 
         saveButton = new Button { Content = "Save", IsDefault = true, MinWidth = 90, Margin = new Thickness(8, 0, 0, 0), Style = AccentStyle() };
         saveButton.Click += (_, _) => Save();
+        Closing += (_, e) => ConfirmClose(e);
         cancelButton = new Button { Content = "Cancel", IsCancel = true, MinWidth = 90, Margin = new Thickness(8, 0, 0, 0) };
         cancelButton.Click += (_, _) => Close();
         var footer = new Grid { Margin = new Thickness(32, 12, 32, 16) };
@@ -285,10 +298,18 @@ sealed class SettingsWindow : Window {
         // Add the form before the footer so Tab follows the visible order.
         var right = new Grid();
         right.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        right.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         right.RowDefinitions.Add(new RowDefinition());
         right.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        Grid.SetRow(paneHost, 1); Grid.SetRow(footer, 2);
-        right.Children.Add(paneTitle); right.Children.Add(paneHost); right.Children.Add(footer);
+        var bannerButtons = new StackPanel { Orientation = Orientation.Horizontal, Children = { bannerFirst, bannerSecond } };
+        var bannerGrid = new Grid();
+        bannerGrid.ColumnDefinitions.Add(new ColumnDefinition());
+        bannerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(bannerButtons, 1);
+        bannerGrid.Children.Add(bannerText); bannerGrid.Children.Add(bannerButtons);
+        banner.Child = bannerGrid;
+        Grid.SetRow(paneTitle, 1); Grid.SetRow(paneHost, 2); Grid.SetRow(footer, 3);
+        right.Children.Add(banner); right.Children.Add(paneTitle); right.Children.Add(paneHost); right.Children.Add(footer);
         var sidebar = new Border { Child = nav, Padding = new Thickness(8, 16, 8, 8), Width = 220 };
         var root = new Grid();
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -305,7 +326,8 @@ sealed class SettingsWindow : Window {
 
     Button saveButton = null!, cancelButton = null!;
     const string ImmediateNote = "Changes apply right away.";
-    string loadedSignature = "";
+    string loadedBase = "";   // the pages' text as Load left it
+    readonly Dictionary<string, string> loadedRows = new();   // each monitor card as it was loaded (monitors come and go while the window is open)
 
     // Narrator can change the checked state without raising Click.
     void OnToggle(CheckBox box, Action<bool> apply) {
@@ -321,28 +343,39 @@ sealed class SettingsWindow : Window {
         finally { syncingToggles = wasSyncing; }
     }
 
-    /// Everything typed in the window, as one text: it differs from what Load left when there is something to save.
-    string DraftSignature() => string.Join("|", new[] { SourceTag, lat.Text, lon.Text, haUrl.Text, cover.Text, lights.Text, autoSwitch.Text, sun.Text, daylightSensor.Text,
-        roomBox.IsChecked.ToString(), string.Join(",", tuneRows.OrderBy(r => r.Key).Select(r => r.Key + "=" + r.Value.box.Text)),
-        string.Join(";", rows.Select(r => string.Join("/", r.label.Text, r.day.Value, r.blind.Value, r.night.Value, r.contrast?.Text, r.nightLights.Text, r.dim?.Text, r.soft?.IsChecked,
-            warm.TryGetValue(r.mon.Key, out var w) ? w.slider.Value + "/" + w.night.IsChecked : ""))),
-        // the color pickers too: Save writes them, so a change there is an unsaved edit
-        string.Join(";", colors.OrderBy(c => c.Key).Select(c => string.Join("/", Pick(c.Value.Profile), Pick(c.Value.ProfileDark), Pick(c.Value.Preset), Pick(c.Value.PresetDark), c.Value.ByAppearance.IsChecked))) });
+    /// Everything typed in the pages except the monitor cards, as one text: it differs from what Load left when there is something to save.
+    string BaseSignature() => string.Join("|", new[] { SourceTag, lat.Text, lon.Text, haUrl.Text, cover.Text, lights.Text, autoSwitch.Text, sun.Text, daylightSensor.Text,
+        roomBox.IsChecked.ToString(), string.Join(",", tuneRows.OrderBy(r => r.Key).Select(r => r.Key + "=" + r.Value.box.Text)) });
+
+    /// One monitor card's text: the levels and boxes, the warmth and the color pickers (Save writes them, so a change there is an unsaved edit).
+    string RowSignature(string key) {
+        var r = rows.FirstOrDefault(x => x.mon.Key == key);
+        if (r.mon == null) return "";
+        return string.Join("/", r.label.Text, r.day.Value, r.blind.Value, r.night.Value, r.contrast?.Text, r.nightLights.Text, r.dim?.Text, r.soft?.IsChecked,
+            warm.TryGetValue(key, out var w) ? w.slider.Value + "/" + w.night.IsChecked : "",
+            colors.TryGetValue(key, out var c) ? string.Join("/", Pick(c.Profile), Pick(c.ProfileDark), Pick(c.Preset), Pick(c.PresetDark), c.ByAppearance.IsChecked) : "");
+    }
+
+    void RebaseRows() { loadedRows.Clear(); foreach (var r in rows) loadedRows[r.mon.Key] = RowSignature(r.mon.Key); }
+    bool RowDirty(string key) => loadedRows.GetValueOrDefault(key) != RowSignature(key);
+    bool Dirty => loadedBase != "" && (BaseSignature() != loadedBase || rows.Any(r => RowDirty(r.mon.Key)));
+    bool CanSave => SettingsRule.CanSave(loadProblem, conflict != Conflict.None);
 
     /// The color pickers fill in after the window opens (profiles and presets are read in the background): that is not an edit,
-    /// so when the window was clean before, it is clean after.
-    void FillClean(Action fill) {
-        bool clean = loadedSignature == "" || loadedSignature == DraftSignature();
+    /// so when the card was clean before, it is clean after.
+    void FillClean(string key, Action fill) {
+        bool clean = loadedBase == "" || !RowDirty(key);
         fill();
-        if (clean && loadedSignature != "") loadedSignature = DraftSignature();
+        if (clean && loadedBase != "") loadedRows[key] = RowSignature(key);
         UpdateFooter();
     }
 
     /// On General and Keyboard shortcuts nothing waits for Save: the footer says so and only offers Close, unless another page has edits that would be lost.
     void UpdateFooter() {
         bool atOnce = (nav.SelectedItem as ListBoxItem)?.Tag as string is "general" or "shortcuts";
-        bool dirty = loadedSignature != "" && DraftSignature() != loadedSignature;
+        bool dirty = Dirty;
         saveButton.Visibility = atOnce && !dirty ? Visibility.Collapsed : Visibility.Visible;
+        saveButton.IsEnabled = CanSave;   // off while the config has a problem or a changed-file question is open
         saveButton.IsDefault = !atOnce;   // on an at-once page Return must not save and close
         cancelButton.Content = atOnce ? "Close" : "Cancel";
         if (status.Text == ImmediateNote || status.Text == "") {
@@ -840,15 +873,82 @@ sealed class SettingsWindow : Window {
         return g;
     }
 
+    // MARK: the draft against the file
+
+    /// The banner above the page: the file changed under unsaved edits (keep them or reload), or the file did not load cleanly.
+    void ShowBanner() {
+        string? text; (string, Action) first, second;
+        if (conflict != Conflict.None) {
+            text = conflict == Conflict.ChangedOnDisk ? "config.json changed on disk. Your edits are still here; Reload discards them." : "Reloading config.json discards your unsaved edits.";
+            first = ("Reload", DiscardAndReload); second = ("Keep my edits", KeepMyEdits);
+        } else if (SettingsRule.ProblemBanner(loadProblem) is string problem) {
+            text = problem + ". Saving is off until it loads cleanly.";
+            first = ("Open file", app.OpenConfig); second = ("Reload", ReloadConfig);
+        } else { banner.Visibility = Visibility.Collapsed; UpdateFooter(); return; }
+        bannerText.Text = text;
+        bannerFirst.Content = first.Item1; bannerSecond.Content = second.Item1;
+        bannerFirst.Click -= OnBannerFirst; bannerSecond.Click -= OnBannerSecond;
+        bannerAction1 = first.Item2; bannerAction2 = second.Item2;
+        bannerFirst.Click += OnBannerFirst; bannerSecond.Click += OnBannerSecond;
+        bannerText.Foreground = Palette.Error;
+        banner.BorderBrush = Palette.Secondary;
+        banner.Visibility = Visibility.Visible;
+        UpdateFooter();
+    }
+    Action bannerAction1 = () => { }, bannerAction2 = () => { };
+    void OnBannerFirst(object? s, RoutedEventArgs e) => bannerAction1();
+    void OnBannerSecond(object? s, RoutedEventArgs e) => bannerAction2();
+
+    /// Reload config (General, or the banner): shows the file again. With unsaved edits it asks first.
+    void ReloadConfig() {
+        string? now; try { now = File.Exists(path) ? File.ReadAllText(path) : null; } catch { now = null; }
+        if (SettingsRule.DiskAction(now != opened, Dirty, replacesDraft: true) == "ask") { conflict = Conflict.ReloadAsked; ShowBanner(); return; }
+        DiscardAndReload();
+    }
+
+    /// Shows the file and drops what was typed.
+    void DiscardAndReload() {
+        app.Reload(); Load(); UpdateFooter();
+        Say("Reloaded config.json.", false);
+    }
+
+    /// Keeps the typed edits over the file as it is now: the next Save writes them into it.
+    void KeepMyEdits() {
+        conflict = Conflict.None;
+        try { opened = File.Exists(path) ? File.ReadAllText(path) : null; } catch { opened = null; }
+        ShowBanner();
+        Say("Your edits are kept. Save writes them into config.json as it is now.", false);
+    }
+
+    // MARK: closing
+
+    /// Close, Cancel and Alt+F4 all come here. With unsaved edits the window asks Save, Discard or Keep Editing (SettingsRule.CloseAction).
+    void ConfirmClose(System.ComponentModel.CancelEventArgs e) {
+        if (closeConfirmed || SettingsRule.CloseAction(Dirty) == "close") return;
+        e.Cancel = true;
+        // WPF does not allow closing, or showing a dialog, from inside the Closing event: ask once it has returned.
+        Dispatcher.BeginInvoke(() => {
+            switch (CloseChoice.Ask(this)) {
+                case CloseChoice.Result.Save: if (CanSave) Save(); else Say("Saving is off until config.json loads cleanly. Reload it, or discard the changes.", true); break;
+                case CloseChoice.Result.Discard: CloseNow(); break;
+            }
+        });
+    }
+
+    void CloseNow() { closeConfirmed = true; Close(); }
+
     // MARK: state
 
     string SourceTag => (source.SelectedItem as ComboBoxItem)?.Tag as string ?? "off";
 
     void Load() {
         try { opened = File.Exists(path) ? File.ReadAllText(path) : null; } catch { opened = null; }
-        var (c, _) = Config.Load(path);
-        string tag = c.Source?.Trim() is { Length: > 0 } s ? s
-                   : c.Effective == Source.HomeAssistant ? "homeAssistant" : c.Effective == Source.Sun ? "sun" : "off";
+        var (c, loadError) = Config.Load(path);
+        // A file that is not valid, or has a value that fails a check, shows defaults here: the banner says so and Save stays off.
+        // A source it cannot use yet (no location, no address) is not a problem: typing the missing part here is the fix.
+        loadProblem = loadError != null && (opened != null ? Config.Parse(opened).problem is Config.Problem.Json or Config.Problem.Value : File.Exists(path)) ? loadError : null;
+        conflict = Conflict.None;
+        string tag = SettingsRule.SourceTag(c.Source, c.Effective == Source.HomeAssistant ? "homeAssistant" : c.Effective == Source.Sun ? "sun" : "off");
         source.SelectedIndex = Math.Max(0, Array.FindIndex(Sources, x => string.Equals(x.tag, tag, StringComparison.OrdinalIgnoreCase)));
         lat.Text = c.Location?.Latitude.ToString("0.00", CultureInfo.InvariantCulture) ?? "";
         lon.Text = c.Location?.Longitude.ToString("0.00", CultureInfo.InvariantCulture) ?? "";
@@ -865,91 +965,125 @@ sealed class SettingsWindow : Window {
         loadedTune = set;
         foreach (var (id, r) in tuneRows) r.box.Text = set.TryGetValue(id, out var v) ? Fmt(v) : "";
 
-        monitors.Children.Clear(); rows.Clear(); colors.Clear(); warm.Clear();
-        var external = app.Mons.Where(m => !m.D.Internal).ToList();
+        monitors.Children.Clear(); rows.Clear(); colors.Clear(); warm.Clear(); shownMons.Clear();
+        var external = ExternalMons();
         if (external.Count == 0) monitors.Children.Add(Card("Monitors", new TextBlock { Text = "No external monitor connected. Plug one in to set its levels.", TextWrapping = TextWrapping.Wrap, Opacity = 0.75 }));
         profileNames = ColorProfiles.FixedNames != null ? Task.FromResult(ColorProfiles.FixedNames) : Task.Run(ColorProfiles.Names);
-        var entryKeys = new HashSet<string>();   // the config entry each monitor saves into (ConfigPatch gives it to the first one only)
-        var matches = (c.Monitors ?? []).Select(x => x.Match).ToList();
-        foreach (var m in external) {
-            var spec = Mon.Match(m.D, c.Monitors);
-            var label = new TextBox { Text = !string.IsNullOrWhiteSpace(spec?.Label) ? spec!.Label! : m.D.Friendly };
-            label.TextChanged += (_, _) => RebuildCurves();   // the chart's monitor picker shows the names
-            var day = new Slider { Value = spec?.Day ?? Config.DefaultDay };
-            var blind = new Slider { Value = spec?.BlindDown ?? Config.DefaultBlindDown };
-            var night = new Slider { Value = spec?.Night ?? Config.DefaultNight };
-            var caption = Hint("");
-            bool haLevels = spec?.HomeAssistant is { } mh && (mh.Day != null || mh.BlindDown != null || mh.Night != null || mh.NightLights != null);
-            var now = new TextBlock { FontSize = 20, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-            Typography.SetNumeralAlignment(now, FontNumeralAlignment.Tabular);
-            var nowRow = new Grid { Margin = new Thickness(0, 6, 0, 0) };
-            nowRow.ColumnDefinitions.Add(new ColumnDefinition());
-            nowRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            Grid.SetColumn(now, 1);
-            nowRow.Children.Add(new TextBlock { Text = "Right now", VerticalAlignment = VerticalAlignment.Center }); nowRow.Children.Add(now);
-            // Contrast goes over DDC/CI only: no box for a monitor in HDR (SDR white level).
-            TextBox? contrast = m.D.Hdr ? null : new TextBox { Text = spec?.Contrast is double ct ? Fmt(ct) : "" };
-            var nightLights = new TextBox { Text = spec?.NightLights is double nlv ? Fmt(nlv) : "" };
-            nightLights.TextChanged += (_, _) => Refresh();   // "How Daylit decides" and "Right now" use it
-            var nightLightsRow = OptionalNumber("Lights on", nightLights, NightLightsHelp);
-            // Software dimming uses the display's gamma ramp, which does nothing in HDR: no box there either.
-            TextBox? dim = m.D.Hdr || m.SoftCapable ? null : new TextBox { Text = spec?.DimBelow is double db ? Fmt(db) : "" };
-            // No hardware control and no HDR: the picture itself can be dimmed (Rules.cs SoftDim).
-            CheckBox? soft = m.SoftCapable || m.Soft ? new CheckBox { Content = "Software brightness", IsChecked = spec?.SoftwareDim == true, Margin = new Thickness(0, 4, 0, 4),
-                ToolTip = "This monitor has no brightness control Daylit can use. Dim the picture itself instead: 100 is the full picture, 0 keeps 10% of its light. Off while the display is in HDR." } : null;
-            rows.Add((m, label, day, blind, night, now, caption, haLevels, contrast, nightLights, nightLightsRow, contrast?.Text ?? "", nightLights.Text, dim, dim?.Text ?? "", soft, spec?.SoftwareDim == true));
-            var card = new List<UIElement> { Field("Name", label), Level("Day", day), Level("Blind closed", blind), Level("Night", night), nightLightsRow };
-            // Software brightness is a monitor's only brightness control when it has none of its own: it stays in view. The rest is under More.
-            if (soft != null) card.Add(soft);
-            var more = new List<UIElement>();
-            if (contrast != null) more.Add(Contrast(contrast));
-            if (dim != null) more.Add(DimBelowBox(dim));
-            bool sharedEntry = !entryKeys.Add(MonitorMatch.Best(m.D.Friendly, matches) is int mi ? $"entry {mi}" : "new " + ConfigPatch.SuggestMatch(m.D.Friendly).ToLowerInvariant());
-            // Another connected monitor whose name contains this one's match (or the other way round) could take the same entry when
-            // Save creates them: the warmth box would then change the wrong monitor or nothing, so it is not offered (the colour
-            // pickers keep the rule they had); set `warmth` in config.json for such monitors.
-            bool overlaps = MonitorMatch.Best(m.D.Friendly, matches) == null
-                && external.Any(o => o != m && MonitorMatch.Best(o.D.Friendly, matches) == null && NamesOverlap(m.D.Friendly, o.D.Friendly));
-            if (sharedEntry || overlaps) more.Add(Hint(sharedEntry ? "Evening warmth is set on the first monitor that uses this entry in config.json." : "This monitor's name overlaps another monitor's, so evening warmth is set in config.json."));
-            else {
-            var warmSlider = new Slider { Minimum = 0, Maximum = 100, SmallChange = 1, LargeChange = 10, IsSnapToTickEnabled = true, TickFrequency = 1,
-                                          Value = spec?.Warmth is double wv && double.IsFinite(wv) ? Math.Clamp(wv, 0, 100) : 0,
-                                          VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), ToolTip = WarmthHelp };
-            System.Windows.Automation.AutomationProperties.SetName(warmSlider, "Evening warmth");
-            var warmPct = new TextBlock { MinWidth = 44, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Opacity = 0.75 };
-            var warmNight = new CheckBox { Content = "Only after sunset", IsChecked = spec?.WarmthNightOnly == true, Margin = new Thickness(0, 4, 0, 4),
-                ToolTip = "Warm only once the sun has set, instead of from just before sunset." };
-            warm[m.Key] = (warmSlider, warmSlider.Value, warmNight, spec?.WarmthNightOnly == true);
-            void ShowWarm() { warmPct.Text = warmSlider.Value == 0 ? "Off" : $"{Whole(warmSlider.Value)}%"; warmNight.Visibility = warmSlider.Value > 0 ? Visibility.Visible : Visibility.Collapsed; }
-            warmSlider.ValueChanged += (_, _) => ShowWarm();
-            ShowWarm();
-            var warmRow = new Grid { Margin = new Thickness(0, 4, 0, 4) };
-            warmRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
-            warmRow.ColumnDefinitions.Add(new ColumnDefinition());
-            warmRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var warmLabel = new TextBlock { Text = "Evening warmth", VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(warmSlider, 1); Grid.SetColumn(warmPct, 2);
-            warmRow.Children.Add(warmLabel); warmRow.Children.Add(warmSlider); warmRow.Children.Add(warmPct);
-            more.Add(warmRow); more.Add(Hint(WarmthHelp)); more.Add(warmNight);
-            }
-            string? blocked = m.D.SharedGdi ? "Color settings are off while another display has the same screen name (Duplicate mode)."
-                : m.D.Hdr ? "Color profiles and presets are off while the display is in HDR."
-                : sharedEntry ? "Another monitor with the same name uses the same entry in config.json, so color choices are saved for the first one only."
-                : null;
-            more.Add(BuildColor(m, spec, blocked).Panel);
-            // Open from the start when one of its values is set, so a set value is never hidden.
-            bool moreSet = !string.IsNullOrEmpty(contrast?.Text) || !string.IsNullOrEmpty(dim?.Text) || spec?.ColorProfile != null || spec?.ColorProfileDark != null
-                || spec?.ColorPreset != null || spec?.ColorPresetDark != null || spec?.ColorByAppearance == true || spec?.Warmth > 0;
-            var moreStack = new StackPanel();
-            foreach (var u in more) moreStack.Children.Add(u);
-            card.Add(new Expander { Header = "More", IsExpanded = moreSet, Margin = new Thickness(0, 6, 0, 0), Content = moreStack });
-            card.Add(nowRow); card.Add(caption);
-            monitors.Children.Add(Card("\uE7F4  " + m.D.Friendly, card.ToArray()));
-        }
+        AddCards(external, c);
+        seenMons = external.Select(x => x.Key).ToHashSet();
         status.Text = opened != null && ConfigPatch.HasComments(opened) ? "Saving removes the comments in config.json." : "";
         status.Foreground = Palette.Secondary;
         SourceChanged();
-        loadedSignature = DraftSignature();
+        loadedBase = BaseSignature(); RebaseRows();
+        ShowBanner(); UpdateFooter();
+    }
+
+    List<Mon> ExternalMons() => app.Mons.Where(m => !m.D.Internal).ToList();
+
+    /// One card for each config entry the monitors save into: identical monitors share a card ("Model ×2") that edits the shared entry,
+    /// so there is never a second card whose edits would be dropped. Monitors already shown are skipped.
+    void AddCards(List<Mon> external, Config c) {
+        var matches = (c.Monitors ?? []).Select(x => (string?)x.Match).ToList();
+        var names = external.Select(x => x.D.Friendly).ToList();
+        foreach (var group in MonitorMatch.Groups(names, matches)) {
+            var members = group.Select(i => external[i]).ToList();
+            if (members.Any(x => shownMons.Contains(x.Key))) continue;
+            foreach (var x in members) shownMons.Add(x.Key);
+            AddCard(members[0], members.Count, MonitorMatch.CardTitle(members.Select(x => x.D.Friendly).ToList()), external, matches, c);
+        }
+    }
+
+    /// The monitors change while the window is open: with nothing typed it shows the new set; with edits it keeps every card and
+    /// adds the new monitors' (a monitor unplugged keeps its card).
+    void CheckMonitors() {
+        if (loadedBase == "") return;
+        var external = ExternalMons();
+        var keys = external.Select(x => x.Key).ToHashSet();
+        if (keys.SetEquals(seenMons)) return;
+        seenMons = keys;
+        if (!Dirty) { Load(); return; }
+        var c = Config.Parse(opened).cfg;
+        int before = rows.Count;
+        AddCards(external, c);
+        foreach (var r in rows.Skip(before)) loadedRows[r.mon.Key] = RowSignature(r.mon.Key);
+        SourceChanged(); UpdateFooter();
+    }
+
+    /// One card for the monitors that save into the same config entry (`count` of them, titled `title`): the first is `m`, and its
+    /// controls stand for all. `matches` are the config entries' matches; `external` every external monitor shown.
+    void AddCard(Mon m, int count, string title, IReadOnlyList<Mon> external, List<string?> matches, Config c) {
+        var spec = Mon.Match(m.D, c.Monitors);
+        var label = new TextBox { Text = !string.IsNullOrWhiteSpace(spec?.Label) ? spec!.Label! : m.D.Friendly };
+        label.TextChanged += (_, _) => RebuildCurves();   // the chart's monitor picker shows the names
+        var day = new Slider { Value = SliderLevel(spec?.Day, Config.DefaultDay) };
+        var blind = new Slider { Value = SliderLevel(spec?.BlindDown, Config.DefaultBlindDown) };
+        var night = new Slider { Value = SliderLevel(spec?.Night, Config.DefaultNight) };
+        var caption = Hint("");
+        bool haLevels = spec?.HomeAssistant is { } mh && (mh.Day != null || mh.BlindDown != null || mh.Night != null || mh.NightLights != null);
+        var now = new TextBlock { FontSize = 20, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        Typography.SetNumeralAlignment(now, FontNumeralAlignment.Tabular);
+        var nowRow = new Grid { Margin = new Thickness(0, 6, 0, 0) };
+        nowRow.ColumnDefinitions.Add(new ColumnDefinition());
+        nowRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(now, 1);
+        nowRow.Children.Add(new TextBlock { Text = "Right now", VerticalAlignment = VerticalAlignment.Center }); nowRow.Children.Add(now);
+        // Contrast goes over DDC/CI only: no box for a monitor in HDR (SDR white level).
+        TextBox? contrast = m.D.Hdr ? null : new TextBox { Text = spec?.Contrast is double ct ? Fmt(ct) : "" };
+        var nightLights = new TextBox { Text = spec?.NightLights is double nlv ? Fmt(nlv) : "" };
+        nightLights.TextChanged += (_, _) => Refresh();   // "How Daylit decides" and "Right now" use it
+        var nightLightsRow = OptionalNumber("Lights on", nightLights, NightLightsHelp);
+        // Software dimming uses the display's gamma ramp, which does nothing in HDR: no box there either.
+        TextBox? dim = m.D.Hdr || m.SoftCapable ? null : new TextBox { Text = spec?.DimBelow is double db ? Fmt(db) : "" };
+        // No hardware control and no HDR: the picture itself can be dimmed (Rules.cs SoftDim).
+        CheckBox? soft = m.SoftCapable || m.Soft ? new CheckBox { Content = "Software brightness", IsChecked = spec?.SoftwareDim == true, Margin = new Thickness(0, 4, 0, 4),
+            ToolTip = "This monitor has no brightness control Daylit can use. Dim the picture itself instead: 100 is the full picture, 0 keeps 10% of its light. Off while the display is in HDR." } : null;
+        rows.Add((m, label, day, blind, night, now, caption, haLevels, contrast, nightLights, nightLightsRow, contrast?.Text ?? "", nightLights.Text, dim, dim?.Text ?? "", soft, spec?.SoftwareDim == true));
+        var card = new List<UIElement> { Field("Name", label), Level("Day", day), Level("Blind closed", blind), Level("Night", night), nightLightsRow };
+        // Software brightness is a monitor's only brightness control when it has none of its own: it stays in view. The rest is under More.
+        if (soft != null) card.Add(soft);
+        var more = new List<UIElement>();
+        if (contrast != null) more.Add(Contrast(contrast));
+        if (dim != null) more.Add(DimBelowBox(dim));
+        // Another connected monitor whose name contains this one's match (or the other way round) could take the same entry when
+        // Save creates them: the warmth box would then change the wrong monitor or nothing, so it is not offered (the colour
+        // pickers keep the rule they had); set `warmth` in config.json for such monitors.
+        bool overlaps = MonitorMatch.Best(m.D.Friendly, matches) == null
+            && external.Any(o => o != m && MonitorMatch.Best(o.D.Friendly, matches) == null && NamesOverlap(m.D.Friendly, o.D.Friendly));
+        if (overlaps) more.Add(Hint("This monitor's name overlaps another monitor's, so evening warmth is set in config.json."));
+        else {
+        var warmSlider = new Slider { Minimum = 0, Maximum = 100, SmallChange = 1, LargeChange = 10, IsSnapToTickEnabled = true, TickFrequency = 1,
+                                      Value = spec?.Warmth is double wv && double.IsFinite(wv) ? Math.Clamp(wv, 0, 100) : 0,
+                                      VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), ToolTip = WarmthHelp };
+        System.Windows.Automation.AutomationProperties.SetName(warmSlider, "Evening warmth");
+        var warmPct = new TextBlock { MinWidth = 44, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Opacity = 0.75 };
+        var warmNight = new CheckBox { Content = "Only after sunset", IsChecked = spec?.WarmthNightOnly == true, Margin = new Thickness(0, 4, 0, 4),
+            ToolTip = "Warm only once the sun has set, instead of from just before sunset." };
+        warm[m.Key] = (warmSlider, warmSlider.Value, warmNight, spec?.WarmthNightOnly == true);
+        void ShowWarm() { warmPct.Text = warmSlider.Value == 0 ? "Off" : $"{Whole(warmSlider.Value)}%"; warmNight.Visibility = warmSlider.Value > 0 ? Visibility.Visible : Visibility.Collapsed; }
+        warmSlider.ValueChanged += (_, _) => ShowWarm();
+        ShowWarm();
+        var warmRow = new Grid { Margin = new Thickness(0, 4, 0, 4) };
+        warmRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+        warmRow.ColumnDefinitions.Add(new ColumnDefinition());
+        warmRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var warmLabel = new TextBlock { Text = "Evening warmth", VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(warmSlider, 1); Grid.SetColumn(warmPct, 2);
+        warmRow.Children.Add(warmLabel); warmRow.Children.Add(warmSlider); warmRow.Children.Add(warmPct);
+        more.Add(warmRow); more.Add(Hint(WarmthHelp)); more.Add(warmNight);
+        }
+        string? blocked = m.D.SharedGdi ? "Color settings are off while another display has the same screen name (Duplicate mode)."
+            : m.D.Hdr ? "Color profiles and presets are off while the display is in HDR."
+            : null;
+        more.Add(BuildColor(m, spec, blocked).Panel);
+        // Open from the start when one of its values is set, so a set value is never hidden.
+        bool moreSet = !string.IsNullOrEmpty(contrast?.Text) || !string.IsNullOrEmpty(dim?.Text) || spec?.ColorProfile != null || spec?.ColorProfileDark != null
+            || spec?.ColorPreset != null || spec?.ColorPresetDark != null || spec?.ColorByAppearance == true || spec?.Warmth > 0;
+        var moreStack = new StackPanel();
+        foreach (var u in more) moreStack.Children.Add(u);
+        card.Add(new Expander { Header = "More", IsExpanded = moreSet, Margin = new Thickness(0, 6, 0, 0), Content = moreStack });
+        card.Add(nowRow); card.Add(caption);
+        if (count > 1) card.Add(Hint($"These {count} monitors share one entry in config.json, so everything here applies to all of them."));
+        monitors.Children.Add(Card("\uE7F4  " + title, card.ToArray()));
     }
 
     void SourceChanged() {
@@ -998,6 +1132,7 @@ sealed class SettingsWindow : Window {
     // MARK: actions
 
     void Save() {
+        if (!CanSave) return;
         bool blank = lat.Text.Trim() == "" && lon.Text.Trim() == "";
         if (!blank && Coords == null) { Say("Latitude is −90 to 90 and longitude −180 to 180, like 51.48 and 0.00.", true); return; }
         if (SourceTag == "sun" && Coords == null) { Say("The sun needs a location: type it or use Locate me.", true); return; }
@@ -1032,7 +1167,7 @@ sealed class SettingsWindow : Window {
             if (warm.TryGetValue(r.mon.Key, out var wb)) {
                 warmNight = wb.night.IsChecked == true;
                 warmEditable = wb.slider.Value != wb.loaded;   // an untouched slider keeps the file's number, a decimal included
-                warmth = wb.slider.Value > 0 ? (int)Math.Round(wb.slider.Value, MidpointRounding.AwayFromZero) : null;   // far left is off: both keys go
+                warmth = wb.slider.Value > 0 ? SettingsRule.Percent(wb.slider.Value) : null;   // far left is off: both keys go
                 warmNightEditable = warmNight != wb.nightLoaded;
             }
             int? lit = null;
@@ -1059,8 +1194,10 @@ sealed class SettingsWindow : Window {
         try {
             string? now = File.Exists(path) ? File.ReadAllText(path) : null;
             if (now != opened) {
+                // The file changed under the window. Edits are never replaced silently: keep them and ask.
+                if (SettingsRule.DiskAction(fileChanged: true, Dirty, replacesDraft: false) == "ask") { conflict = Conflict.ChangedOnDisk; ShowBanner(); return; }
                 Load();
-                Say("config.json changed while this window was open. It now shows the new file; check it and save again.", true);
+                Say("config.json changed on disk while this window was open. It now shows the new file; check it and save again.", true);
                 return;
             }
             var text = ConfigPatch.Apply(edit, now);
@@ -1070,7 +1207,7 @@ sealed class SettingsWindow : Window {
             File.Move(tmp, path, overwrite: true);
             Log.Write($"settings: saved config.json (source={edit.Source})");
             app.Reload();
-            Close();
+            CloseNow();
         } catch (InvalidDataException e) {
             Say(e.Message, true);
         } catch (Exception e) {
@@ -1157,4 +1294,32 @@ sealed class SettingsWindow : Window {
 /// Grey example text over an empty box: Narrator reads the box's own name and help text instead.
 sealed class HiddenText : TextBlock {
     protected override System.Windows.Automation.Peers.AutomationPeer? OnCreateAutomationPeer() => null;
+}
+
+/// "Save changes to Settings?" with Save, Discard and Keep editing (Esc and the close button keep editing).
+static class CloseChoice {
+    public enum Result { Save, Discard, Keep }
+
+    public static Result Ask(Window owner) {
+        var result = Result.Keep;
+        var save = new Button { Content = "Save", IsDefault = true, MinWidth = 90, Margin = new Thickness(0, 0, 8, 0) };
+        var discard = new Button { Content = "Discard", MinWidth = 90, Margin = new Thickness(0, 0, 8, 0) };
+        var keep = new Button { Content = "Keep editing", IsCancel = true, MinWidth = 110 };
+        var w = new Window {
+            Title = "Daylit settings", Owner = owner, SizeToContent = SizeToContent.WidthAndHeight, ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false, FontFamily = Palette.Ui, FontSize = 14,
+            Content = new StackPanel {
+                Margin = new Thickness(24), MaxWidth = 460,
+                Children = {
+                    new TextBlock { Text = "Save changes to Settings?", FontSize = 16, FontWeight = FontWeights.SemiBold },
+                    new TextBlock { Text = "Your changes are lost if you discard them.", TextWrapping = TextWrapping.Wrap, Opacity = 0.75, Margin = new Thickness(0, 8, 0, 20) },
+                    new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Children = { save, discard, keep } },
+                },
+            },
+        };
+        save.Click += (_, _) => { result = Result.Save; w.DialogResult = true; };
+        discard.Click += (_, _) => { result = Result.Discard; w.DialogResult = true; };
+        w.ShowDialog();
+        return result;
+    }
 }

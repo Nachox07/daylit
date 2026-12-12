@@ -334,6 +334,14 @@ final class ParityTests: XCTestCase {
         case "setTurnOffTarget": return saved { try ConfigPatch.setTurnOffTarget(optStr(i["target"]), in: original) }
         case "setSleepScreens": return saved { try ConfigPatch.setSleepScreens(delay: int(i["delay"]), wakeOnDevices: bool(i["wakeOnDevices"]), in: original) }
         case "hasComments": return ConfigText.hasComments(Data(str(i["text"]).utf8))
+        case "percent": return SettingsRule.percent(num(i["v"]))
+        case "sourceTag": return SettingsRule.sourceTag(optStr(i["raw"]), resolved: str(i["resolved"]))
+        case "closeAction": return SettingsRule.closeAction(dirty: bool(i["dirty"])).rawValue
+        case "diskAction": return SettingsRule.diskAction(fileChanged: bool(i["fileChanged"]), dirty: bool(i["dirty"]), replacesDraft: bool(i["replacesDraft"])).rawValue
+        case "problemBanner": return SettingsRule.problemBanner(optStr(i["problem"])) ?? NSNull()
+        case "canSave": return SettingsRule.canSave(problem: optStr(i["problem"]), fileConflict: bool(i["fileConflict"]))
+        case "monitorGroups": return MonitorMatch.groups(names: strs(i["names"]), matches: strs(i["matches"]))
+        case "cardTitle": return MonitorMatch.cardTitle(strs(i["names"]))
         default: throw UnknownFunction(fn: fn)
         }
     }
@@ -564,6 +572,7 @@ final class ParityTests: XCTestCase {
         return (v as? NSNumber)?.doubleValue ?? .nan
     }
     static func optNum(_ v: Any?) -> Double? { isNull(v) ? nil : num(v) }
+    static func strs(_ v: Any?) -> [String] { (v as? [Any] ?? []).map { str($0) } }
     static func nums(_ v: Any?) -> [Double] { (v as? [Any] ?? []).map { num($0) } }
     static func int(_ v: Any?) -> Int { (v as? NSNumber)?.intValue ?? 0 }
     static func optInt(_ v: Any?) -> Int? { isNull(v) ? nil : int(v) }

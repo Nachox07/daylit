@@ -66,6 +66,21 @@ Moving its sliders does not change the screen; a line under each monitor shows i
 It saves into the config file below and keeps everything else in it (other monitors, per-monitor Home
 Assistant helpers, keys it does not show). Comments in the file are not kept.
 
+Your edits are a draft until you press **Save**. Switching between pages keeps them, and so do a monitor
+being plugged in or out and the USB Power selection on macOS (USB Power saves with the same **Save**). Closing
+the window (**Close** or **Cancel**, the red button, ⌘W, Alt+F4) with unsaved edits asks **Save**, **Discard** or
+**Keep Editing**. Save, **Reload Config** and the iCloud Drive switch never replace the draft behind your back: when
+the file changed under the window, or you reload with edits typed, a banner says "config.json changed on disk"
+and offers **Reload** (drops your edits) or **Keep My Edits** (the next Save writes them into the file as it is).
+
+When config.json does not load cleanly (it is not valid JSON, or a value fails a check), a banner at the top says
+"config.json has a problem: …" with **Open File** and **Reload**, the pages show defaults, and Save is off until
+the file loads. Settings never writes those defaults over the file, and refuses to write over a file that exists
+but is empty. Numbers you did not touch (a level of 62.75, a latitude of 40.416775) stay as the file has them.
+
+Two monitors of the same model that share one config entry show as one card ("Dell U2723QE ×2"). What you set
+there applies to both, because the file has one entry for them.
+
 ## When the screens brighten
 
 <p align="center">
