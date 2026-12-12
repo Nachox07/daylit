@@ -1,6 +1,8 @@
 {
   "about": "Reading config.json (Config.parse / Config.Parse): what kind of problem it has (none, json, value, source) and the source in effect.",
   "cases": [
+    {"name": "a turnOffTarget naming a monitor is no problem", "fn": "parse", "in": {"text": "{\"turnOffTarget\": \"Dell AW3821DW\"}"}, "out": {"problem": "none", "source": "off"}},
+    {"name": "a turnOffTarget that is not text does not load", "fn": "parse", "in": {"text": "{\"turnOffTarget\": 5}"}, "out": {"problem": "json", "source": "off"}},
     {"name": "an empty object is off", "fn": "parse", "in": {"text": "{}"}, "out": {"problem": "none", "source": "off"}},
     {"name": "sun with a location", "fn": "parse", "in": {"text": "{\"source\": \"sun\", \"location\": {\"latitude\": 10, \"longitude\": 20}}"}, "out": {"problem": "none", "source": "sun"}},
     {"name": "sun without a location is a source problem", "fn": "parse", "in": {"text": "{\"source\": \"sun\"}"}, "out": {"problem": "source", "source": "off"}},

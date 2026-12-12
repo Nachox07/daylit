@@ -4,6 +4,7 @@
   "pauseOnBattery": true,
   "checkUpdates": true,
   "sleepScreens": { "delay": 5, "wakeOnDevices": true },
+  "turnOffTarget": "U2723QE",
   "homeAssistant": {
     "url": "http://homeassistant.local:8123",
     "tokenName": "daylit-home-assistant",

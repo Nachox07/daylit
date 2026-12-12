@@ -389,7 +389,8 @@ sealed partial class Controller {
         var gdi = Win.ForegroundScreen();
         var candidates = Enumerable.Range(0, Mons.Count).Where(i => DisplayOff.Action(Mons[i].Key, Mons[i].D.Internal, active, offKeys) == TurnOffAction.TurnOff).ToList();
         int? focusedMon = Enumerable.Range(0, Mons.Count).Select(i => (int?)i).FirstOrDefault(i => Mons[i!.Value].D.Gdi == gdi);
-        var powerTarget = ShortcutList.PowerTarget(off.Count, candidates, focusedMon);
+        var target = TurnOffTargetNow(off);
+        var powerTarget = ShortcutList.PowerTarget(off.Count, candidates, focusedMon, target.Shown, target.Held);
         var inputMon = InputHotkeyMonitor();
         var sleepKeys = LiveKeys(FixedShortcut.Sleep);
         for (int n = 0; n < Mons.Count; n++) {
@@ -404,7 +405,7 @@ sealed partial class Controller {
             foreach (var c in m.Inputs) { var value = c.Value; items.Add(($"Switch to {c.Name}", () => SwitchInput(m, value), sent == value ? LiveKeys(FixedShortcut.SwitchInput) : null)); }
             if (items.Count > 0) groups.Add(new MonitorMenu(labels[n], items));
         }
-        var turnOn = off.Select(e => ($"Turn on {e.Name}", (Action)(() => TurnOnPicture(e.Key)), powerTarget == ShortcutList.Restore ? LiveKeys(FixedShortcut.TurnOff) : null)).ToList();
+        var turnOn = off.Select((e, n) => ($"Turn on {e.Name}", (Action)(() => TurnOnPicture(e.Key)), powerTarget == -n - 1 ? LiveKeys(FixedShortcut.TurnOff) : null)).ToList();
         if (!sleepShown) turnOn.Add(SleepItem(sleepKeys));   // once, at the top level, when no monitor's own item sleeps
         return new MonitorMenus(groups, InputRule.MenuIsFlat(Mons.Count + off.Count), turnOn);   // a screen held off is still a screen
     }
@@ -491,6 +492,7 @@ sealed partial class Controller {
 
     /// The last enumeration of the displays (internal ones too): what the menus offer. Every action checks again.
     List<Display> lastFound = [];
+    public IReadOnlyList<Display> LastFound => lastFound;
     bool pictureBusy;
 
     /// Sleep Screens (SleepScreens.cs): waits sleepScreens.delay seconds, then puts every screen to sleep; choosing it during the
@@ -513,9 +515,29 @@ sealed partial class Controller {
     /// One short line for the user where a menu click or a key has no other place to say it.
     void Notice(string text) { try { tray?.ShowBalloonTip(5000, "Daylit", text, WF.ToolTipIcon.Info); } catch { } }
 
-    /// Ctrl+Alt+O: brings back every screen Daylit turned off; with none off, turns off the one with the active window.
+    /// Where `turnOffTarget` points now: the connected monitor it names (`Shown`, an index into `Mons`), or the screen Daylit holds
+    /// off under that name (`Held`, an index into `off`), and the name to show for it. All null without a target or when it is not
+    /// connected, so the Turn off key then acts as it always did.
+    public (int? Shown, int? Held, string? Name) TurnOffTargetNow(IReadOnlyList<DisplayOffEntry> off) {
+        var t = Cfg.TurnOffTarget?.Trim();
+        if (string.IsNullOrEmpty(t)) return (null, null, null);
+        var entries = Cfg.Monitors ?? [];
+        var own = entries.FirstOrDefault(m => string.Equals(m.Match?.Trim(), t, StringComparison.OrdinalIgnoreCase));
+        var others = entries.Select(m => m.Match).ToList();
+        var shown = TurnOffTarget.Index(t, own?.Label, others, Mons.Select(m => m.D.Friendly).ToList());
+        var held = TurnOffTarget.Index(t, own?.Label, others, off.Select(e => e.Name).ToList());
+        return (shown, held, shown is int s ? Mons[s].Label : held is int h ? off[h].Name : null);
+    }
+
+    /// Ctrl+Alt+O: with a chosen `turnOffTarget` it toggles that screen alone; otherwise (and when the chosen screen is not
+    /// connected) it brings back every screen Daylit turned off, and with none off turns off the one with the active window.
     void PictureHotkey() {
-        if (ScreenOff.AnyOff) { RunPicture("turn on", () => ScreenOff.RestoreAll("shortcut")); return; }
+        var off = ScreenOff.Off;
+        var t = TurnOffTargetNow(off);
+        var act = ShortcutList.KeyActionFor(off.Count, t.Shown, t.Held);
+        if (act.Kind == ShortcutList.KeyKind.Restore) { var key = off[act.Index].Key; RunPicture("turn on", () => ScreenOff.TurnOn(key)); return; }
+        if (act.Kind == ShortcutList.KeyKind.TurnOff) { var m = Mons[act.Index]; TurnOffPicture(m.Key, m.Label); return; }
+        if (act.Kind == ShortcutList.KeyKind.RestoreAll) { RunPicture("turn on", () => ScreenOff.RestoreAll("shortcut")); return; }
         var gdi = Win.ForegroundScreen();
         var here = lastFound.Where(x => x.Gdi == gdi).ToList();
         if (here.Count != 1) { Log.Write("display off: the active window's screen is not a single display; nothing turned off"); return; }

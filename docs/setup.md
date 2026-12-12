@@ -467,10 +467,17 @@ seen (the saved ports could be stale), or when the layout or the `usbSwitch` con
 
 Use: gear menu → `Turn Off (Keep USB)` (in the monitor's submenu when there are several monitors) and, while a screen is off, `Turn On <monitor>`; the same in Settings →
 Screens; the hotkey `⌃⌥⌘O` (Windows `Ctrl+Alt+O`: with any screen held off it turns them all back on, otherwise it turns
-off the screen holding the focused window); and on macOS `Daylit --display list | off <screen> | on <screen>`
+off the screen holding the focused window, unless you choose the screen it acts on, below); and on macOS `Daylit --display list | off <screen> | on <screen>`
 (a part of the name or the UUID from `list`; Daylit must be running). Windows has the menu and the hotkey; its only command is
 `Daylit.exe --display sleep`.
 
+- **Choose the screen the hotkey acts on** (`turnOffTarget`). By default `⌃⌥⌘O` / `Ctrl+Alt+O` acts on the screen with the active
+  window, so you have to focus a monitor to turn it off. Pick a monitor in Settings → Keyboard Shortcuts (*Turn Off shortcut acts
+  on*, beside the Turn off row), or set `"turnOffTarget": "<match>"` in config.json (the monitor's `match`, or its name when it has no
+  entry; it follows the entry, not the label). The key then toggles that monitor alone: off while it shows a picture, back on while
+  Daylit holds it off, whichever screen has the focus and even when other screens are held off (they stay off). If the chosen
+  monitor is not connected, the key does what it does without a choice. The last screen with a picture still sleeps the screens
+  instead, as below. The list in Keyboard Shortcuts and the shortcut shown in the gear menu follow the choice.
 - **Sleep Screens** (gear menu, `⌃⌥⌘S` / `Ctrl+Alt+S`, `Daylit --display sleep` on both) puts every screen to sleep, the way the
   computer does when idle. The computer stays awake, so Ethernet and the USB hubs behind a monitor keep working; a mouse move or a
   key wakes the screens. Measured on a MacBook with the lid closed and one external monitor: the monitor went to standby, the Mac
