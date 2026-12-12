@@ -232,8 +232,18 @@ public class ParityTests {
                 return new JsonArray(ShortcutList.Rows(Bool(i["inputSwitching"]), Bool(i["volume"]), OptStr(i["usbName"]))
                     .Select(r => (JsonNode)new JsonArray(r.Title, ShortcutList.Key(r.Shortcut), r.Available, r.Note)).ToArray());
             case "powerTarget":
-                var t = ShortcutList.PowerTarget(Int(i["heldOff"]), i["candidates"]!.AsArray().Select(Int).ToList(), OptInt(i["focused"]));
-                return t is null ? null : t == ShortcutList.Restore ? "restore" : t;
+                var t = ShortcutList.PowerTarget(Int(i["heldOff"]), i["candidates"]!.AsArray().Select(Int).ToList(), OptInt(i["focused"]), OptInt(i["targetShown"]), OptInt(i["targetHeld"]));
+                return t is null ? null : t < 0 ? new JsonObject { ["restore"] = -t - 1 } : (JsonNode)t.Value;
+            case "keyAction":
+                var a = ShortcutList.KeyActionFor(Int(i["heldOff"]), OptInt(i["targetShown"]), OptInt(i["targetHeld"]));
+                return a.Kind switch {
+                    ShortcutList.KeyKind.RestoreAll => "restoreAll", ShortcutList.KeyKind.ByFocus => "byFocus",
+                    ShortcutList.KeyKind.Restore => new JsonObject { ["restore"] = a.Index }, _ => new JsonObject { ["turnOff"] = a.Index },
+                };
+            case "turnOffDetail": return ShortcutList.TurnOffDetail(OptStr(i["name"]));
+            case "targetIndex":
+                return TurnOffTarget.Index(OptStr(i["target"]), OptStr(i["label"]), i["others"]!.AsArray().Select(Str).ToList(), i["names"]!.AsArray().Select(Str).ToList());
+            case "targetValue": return TurnOffTarget.Value(OptStr(i["match"]), Str(i["name"]));
             default: throw new UnknownFunction(fn);
         }
     }
@@ -337,6 +347,8 @@ public class ParityTests {
                 return Saved(() => ConfigPatch.SetLevels(levels, Str(i["display"]), Str(i["suggestedMatch"]), original));
             case "setCheckUpdates":
                 return Saved(() => ConfigPatch.SetCheckUpdates(Bool(i["on"]), original));
+            case "setTurnOffTarget":
+                return Saved(() => ConfigPatch.SetTurnOffTarget(OptStr(i["target"]), original));
             case "setSleepScreens":
                 return Saved(() => ConfigPatch.SetSleepScreens(Int(i["delay"]), Bool(i["wakeOnDevices"]), original));
             case "apply":

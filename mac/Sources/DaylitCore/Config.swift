@@ -79,6 +79,7 @@ public struct Config: Decodable {
     public var tv: TV.Config?           // macOS only: the TV mode screen, dimming and grace (TV.swift); Windows ignores it
     public var usbSwitch: UsbSwitchConfig?   // macOS only: USB devices switched off and on together (UsbSwitch.swift); Windows ignores it
     public var sleepScreens: SleepScreensConfig?   // the wait before Sleep Screens, and waking on a keyboard or mouse coming back
+    public var turnOffTarget: String?   // the screen the Turn Off shortcut acts on, as a monitor's `match`; missing = the screen with the active window (TurnOffTarget)
     public var sleepDelay: Int { SleepScreensRule.delay(sleepScreens?.delay) }
     public var wakeOnDevices: Bool { sleepScreens?.wakeOnDevices ?? true }
 
@@ -120,7 +121,7 @@ public struct Config: Decodable {
         catch { return (nil, "config.json is not valid: \(Self.describe(error))") }
         if let err = c.validate() {
             var safe = Config(pauseOnBattery: c.pauseOnBattery, monitors: c.monitors)   // no ddcTool: it names a program to run
-            safe.builtIn = c.builtIn; safe.checkUpdates = c.checkUpdates; safe.tv = c.tv; safe.usbSwitch = c.usbSwitch; safe.sleepScreens = c.sleepScreens
+            safe.builtIn = c.builtIn; safe.checkUpdates = c.checkUpdates; safe.tv = c.tv; safe.usbSwitch = c.usbSwitch; safe.sleepScreens = c.sleepScreens; safe.turnOffTarget = c.turnOffTarget
             return (safe, err)
         }
         return (c, nil)
