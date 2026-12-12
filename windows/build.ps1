@@ -2,11 +2,12 @@
 # Plain framework-dependent publish: no single-file or runtime pack, so no NuGet download is needed.
 $ErrorActionPreference = 'Stop'
 $out = Join-Path $env:LOCALAPPDATA 'Programs\Daylit'
-$stage = Join-Path ([System.IO.Path]::GetTempPath()) "daylit-$([guid]::NewGuid())"
+$work = Join-Path ([System.IO.Path]::GetTempPath()) "daylit-$([guid]::NewGuid())"
+$stage = Join-Path $work 'publish'
 
 try {
-    # Keep the running app in place if the build fails.
-    dotnet publish "$PSScriptRoot\Daylit.csproj" -c Release -o $stage --nologo -v quiet
+    # Keep the running app and its build folder in place while publishing.
+    dotnet publish "$PSScriptRoot\Daylit.csproj" -c Release --artifacts-path (Join-Path $work 'artifacts') -o $stage --nologo -v quiet
     if ($LASTEXITCODE -ne 0) { throw "build failed" }
 
     foreach ($daylit in (Get-Process Daylit -ErrorAction SilentlyContinue)) {
@@ -31,5 +32,5 @@ try {
     }
     "built $out\Daylit.exe"
 } finally {
-    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 }
