@@ -248,10 +248,18 @@ sealed partial class Controller {
         SystemEvents.UserPreferenceChanged -= OnPrefs;
         keys.Dispose();
         Gamma.RestoreAll();
+        // One budget for the whole quit (the installer waits 10 s): screens Daylit turned off come back first, so their colors can
+        // be put back too, then every monitor's colors within what is left. What does not fit keeps its record for the next start.
         // The installer's quit (not the tray's) is an update: the next start writes the saved choice again, so the colors stay as they are.
-        if (userQuit) foreach (var left in ColorProfiles.RestoreAtQuit(Mons.Select(m => (m.D, m.Label)).ToList(), TimeSpan.FromSeconds(4))) Log.Write($"color: not put back at quit, kept for the next launch: {left}");
-        else ColorProfiles.Closing = true;
-        ScreenOff.RestoreAll("quit");   // on the UI thread: the display change it broadcasts reaches our own windows directly
+        var budget = System.Diagnostics.Stopwatch.StartNew();
+        ColorProfiles.Closing = true;
+        ScreenOff.RestoreAll("quit", waitSeconds: 4);   // on the UI thread: the display change it broadcasts reaches our own windows directly
+        if (userQuit) {
+            var named = Mons.ToDictionary(m => m.D.DevicePath, m => m.Label, StringComparer.OrdinalIgnoreCase);
+            var now = Native.ActiveDisplays().Select(d => (D: d, Label: named.TryGetValue(d.DevicePath, out var l) ? l : d.Friendly != "" ? d.Friendly : d.Gdi.Replace(@"\\.\", ""))).ToList();
+            foreach (var m in Mons) if (!now.Any(x => string.Equals(x.D.DevicePath, m.D.DevicePath, StringComparison.OrdinalIgnoreCase))) now.Add((m.D, m.Label));
+            foreach (var left in ColorProfiles.RestoreAtQuit(now, TimeSpan.FromSeconds(Math.Max(1, 8 - budget.Elapsed.TotalSeconds)))) Log.Write($"color: not put back at quit, kept for the next launch: {left}");
+        }
         tray.Visible = false; tray.Dispose();
         app.Shutdown();
     }
@@ -1142,10 +1150,17 @@ sealed partial class Controller {
             // No profile (or no preset) chosen any more (cleared in Settings or the file; a dark one counts only with the switch on):
             // put back what Daylit changed for it, nothing else. The preset goes over DDC, so an idle PC leaves it for when the user is back.
             bool profileCleared = ColorRule.ProfileCleared(spec?.ColorProfile, spec?.ColorProfileDark, by);
-            bool presetCleared = !idle && spec?.ColorPreset == null && (!by || spec?.ColorPresetDark == null);
-            if (!m.RestoreFailed && (profileCleared || presetCleared) && ColorProfiles.AnyChanges) {
+            bool presetClearedNow = spec?.ColorPreset == null && (!by || spec?.ColorPresetDark == null);
+            bool presetCleared = presetClearedNow && !idle;
+            if (presetClearedNow && idle && ColorProfiles.NeedsRestore(d, false, true)) idleWatch.Start();   // recovery runs when the user is back
+            if (!m.RestoreFailed && (profileCleared || presetCleared) && ColorProfiles.AnyChanges && ColorProfiles.NeedsRestore(d, profileCleared, presetCleared)) {
                 m.ColorWriting = true;
-                var undone = await Task.Run(() => { try { return ColorProfiles.NeedsRestore(d, profileCleared, presetCleared) ? ColorProfiles.Restore(d, withProfile: profileCleared, withPreset: presetCleared) : null; } catch (Exception e) { return e.Message; } finally { m.ColorChangedAt = DateTime.UtcNow; m.ColorWriting = false; } });
+                var (undone, wrote) = await Task.Run(() => {
+                    try { return ColorProfiles.Restore(d, withProfile: profileCleared, withPreset: presetCleared); }
+                    catch (Exception e) { return (e.Message, true); }
+                    finally { m.ColorWriting = false; }
+                });
+                if (wrote) m.ColorChangedAt = DateTime.UtcNow;   // only a real write can have reset the ramp
                 if (undone != null) { m.RestoreFailed = true; Log.Write($"color: {m.Label} could not put its profile back: {undone}"); }
             }
 
@@ -1187,17 +1202,25 @@ sealed partial class Controller {
                     try {
                         // Only a value the monitor was seen to list; nothing when the list was not read or the value is not on it.
                         if (ColorRule.PresetToSend(preset, ColorPresets.For(d)) is not int send) return (ColorRule.Action.Write, false, "the monitor does not list it (or its capabilities could not be read)");
-                        lock (ColorProfiles.Gate) {   // never beside a Quit that is putting colors back
-                            if (ColorProfiles.Closing) return (ColorRule.Action.Write, false, "Daylit is quitting");
+                        var gate = ColorProfiles.LockFor(d);   // one monitor's lock: a slow monitor never holds up another
+                        if (!Monitor.TryEnter(gate, 5000)) return (ColorRule.Action.Write, false, "another color step was under way");
+                        try {
+                            if (ColorProfiles.Closing) return (ColorRule.Action.Write, false, "Daylit is quitting");   // checked with the lock held
                             var was = Ddc.GetRaw(key, Ddc.ColorPreset);
                             var a = ColorRule.Decide(send.ToString(), was?.ToString(), seen, period);
                             if (a != ColorRule.Action.Write) return (a, true, "");
-                            var (saved, previous) = ColorProfiles.RememberPreset(d, was, send);
-                            if (!saved) return (a, false, "could not save the preset the monitor has now, so nothing was changed");   // no record, no write
-                            bool wrote = false;
-                            try { wrote = Ddc.SetRaw(key, Ddc.ColorPreset, send); } finally { ColorProfiles.PresetWritten(d, previous, wrote, wrote ? Ddc.GetRaw(key, Ddc.ColorPreset) : null); }
+                            if (was is not int original) return (a, false, "could not read the monitor's current preset, so it is left alone this time");   // no guessed original
+                            if (!ColorProfiles.RememberPreset(d, original, send)) return (a, false, "could not save the preset the monitor has now, so nothing was changed");   // no record, no write
+                            bool wrote = false; int? shown = null;
+                            try {
+                                wrote = Ddc.SetRaw(key, Ddc.ColorPreset, send);
+                                if (wrote) {
+                                    shown = Ddc.GetRaw(key, Ddc.ColorPreset);
+                                    if (shown == original && original != send) { Thread.Sleep(250); shown = Ddc.GetRaw(key, Ddc.ColorPreset); }   // one short retry while it still shows the old value
+                                }
+                            } finally { ColorProfiles.PresetWritten(d, wrote, shown, send); }
                             return (a, wrote, "the monitor refused it");
-                        }
+                        } finally { Monitor.Exit(gate); }
                     } catch { return (ColorRule.Action.Write, false, "the monitor did not answer"); }
                 });
                 if (action != ColorRule.Action.Skip && sent) {

@@ -161,10 +161,19 @@ enum ColorProfiles {
         all[uuid] = ["before": previous[uuid]?["before"] ?? before?.absoluteString ?? "", "lastURL": option.url.standardizedFileURL.path]
         saveUndo(all)   // remembered before the write
         guard setCustom(option.url, uuid: uuid) else { saveUndo(previous); return .refused("ColorSync refused it") }
-        // What ColorSync shows now is what a later restore compares with, not what was asked for.
-        let shown = customDefault(uuid: uuid)
-        if shown.readable, let path = shown.url?.standardizedFileURL.path, path != option.url.standardizedFileURL.path {
-            var all2 = undo(); all2[uuid]?["lastURL"] = path; saveUndo(all2)
+        // Daylit owns the profile only when ColorSync shows exactly the file it asked for (one short retry while it still shows the old
+        // one). Anything else is the user's or another program's: it is never put back over (the record then holds no "last written").
+        var shown = customDefault(uuid: uuid)
+        let asked = option.url.standardizedFileURL.path
+        if shown.readable, shown.url?.standardizedFileURL.path != asked, shown.url?.standardizedFileURL.path == before?.standardizedFileURL.path {
+            Thread.sleep(forTimeInterval: 0.25)
+            shown = customDefault(uuid: uuid)
+        }
+        if shown.readable {
+            let path = shown.url?.standardizedFileURL.path
+            var after = undo()
+            after[uuid]?["lastURL"] = path == asked ? asked : (path != nil && path == previous[uuid]?["lastURL"] ? path : "")
+            saveUndo(after)
         }
         return .done
     }

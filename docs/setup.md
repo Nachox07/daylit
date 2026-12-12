@@ -19,10 +19,12 @@ This page covers everything else: automatic mode, Home Assistant, permissions an
    the gear menu (or **Quit** from the Windows tray menu).
    Quitting restores screens Daylit turned off and the color tables it changed for software dimming.
    On macOS it also removes Daylit's virtual screens.
-   Quitting also puts back the profiles Daylit changed (and on Windows the monitor's color preset), for each
-   connected monitor, and deletes its record of a monitor only after it has read the original back. A monitor that
-   was not connected, was in HDR on Windows, or that did not answer keeps its record; the log
-   (`color: … not put back at quit`) says which. A quit caused by the system (an update restart) puts nothing back. A profile you picked yourself after Daylit changed it stays as you set it.
+   Quitting also puts back the profiles Daylit changed (and on Windows the monitor's color preset) for each connected
+   monitor; screens Daylit turned off come back first so they are included. A monitor's record is deleted only when the
+   original was read back, or when a successful read showed you had changed it yourself (then Daylit leaves your choice
+   and forgets). A monitor that was not connected, was in HDR on Windows, or did not answer keeps its record, and the log
+   says so (`color: not put back at quit, kept for the next launch`; on Windows it names the monitor). A quit caused by
+   the system (an update restart) puts nothing back.
 4. If you need to restore a profile by hand (the log said it was not put back, or Daylit was killed and is gone), do it after quitting. On macOS, select the
    monitor in System Settings → **Displays** → **Color profile** and choose its original or
    recommended profile. On Windows, turn off HDR temporarily for that monitor if it is on. Open
@@ -435,22 +437,26 @@ When it writes, and when it holds back (the same on both apps, `tests/parity/col
   - It happens only while the display still has the profile Daylit set. If you picked another one by hand since, that one stays
     (Daylit then only drops what it remembers, and on Windows keeps an association you made your default).
   - **Quit puts back what Daylit changed.** *Quit Daylit* (the gear menu or the tray) puts each connected monitor's original
-    profile back, and on Windows its original color preset (what the monitor had before Daylit first sent one; not
-    recorded when the monitor would not say). A quit the system causes (macOS: a signal, an update restart, a logout;
-    Windows: the installer) leaves the colors as they are, because the next start writes your saved choice again; the
-    records stay. A crash or kill leaves them too. The record of a monitor is deleted only when the original was read back
-    or a successful read showed you had changed it yourself; a failed or unclear read, a refusal or a timeout keeps it.
-    On Windows the profile and the preset are separate (one failing does not stop the other), Quit gives the monitors about
-    4 seconds in all, and clearing only the preset (profile kept) puts the preset back while Daylit runs.
-  - **What stays, and when it is tried again.** A monitor that is not connected at quit (unplugged, or turned off with
-    *Turn Off (Keep USB)*), one in HDR on Windows, or one that did not answer keeps its record, and the log says
-    `color: not put back at quit, kept for the next launch`. The records are not put back at the next start while the
-    choice is still set (the start writes the choice and keeps the record); they are used at the next *Quit Daylit*, or at
+    profile back, and on Windows its original color preset. A quit the system causes (macOS: a signal, an update restart, a
+    logout; Windows: the installer) leaves the colors as they are, because the next start writes your saved choice again;
+    the records stay. A crash or kill leaves them too.
+  - **When Daylit owns a value.** After a write it reads the value back. Only a value equal to what Daylit asked for (after
+    one short retry if it still shows the old one) is Daylit's to put back; anything else is yours or another program's and
+    is never put back over. Before its first change on a monitor, every value it records as the original (per-user switch,
+    default profile, associations, preset) must have been read successfully; if a read fails, Daylit leaves that monitor's
+    colors alone this time and logs it. A monitor whose DDC preset cannot be read therefore never gets the preset change.
+  - **When a record goes.** Only when the original was read back, or when a successful read showed something other than what
+    Daylit installed (you changed it: Daylit leaves your choice and forgets the record). A failed or unclear read, a refusal or a
+    timeout keeps the record. On Windows the profile, the per-user switch (Daylit turns it off again if it turned it on) and
+    the preset are put back independently; an association that is already gone counts as removed; clearing only the preset
+    (profile kept) puts the preset back while Daylit runs, once the PC is not idle.
+  - **Quit budget (Windows).** Screens Daylit turned off are brought back first, then every monitor is put back at the same
+    time, all within about 8 seconds of the Quit; what does not fit keeps its record.
+  - **What stays, and when it is tried again.** A monitor that is not connected at quit, one in HDR on Windows, or one that did
+    not answer keeps its record, and the log says `color: not put back at quit, kept for the next launch`. The records are not
+    put back at the next start while the choice is still set (the start writes the choice and keeps the record); they are used at the next *Quit Daylit*, or at
     once when you clear the choice with the monitor connected. Use the manual reset in the uninstall steps if you remove Daylit
     without that.
-  - A profile or preset you changed yourself since (System Settings, Windows Color Management, the monitor's menu) is
-    never fought: Daylit leaves it and forgets its record. This is concluded only from a successful read that differs from what
-    Daylit installed (the value read back after its write).
   - What Daylit remembers is kept on disk (macOS: in the app's preferences, by display; Windows:
     `%LOCALAPPDATA%\Daylit\color-undo.json`, by monitor), so a quit, a crash or a restart does not lose it.
 - Windows: while a display is in HDR it gets no color profile or preset (no pickers, nothing written, nothing restored).

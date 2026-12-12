@@ -17,17 +17,31 @@ struct EnumType {
                 Platform, ProfileFlags, Manufacturer, Model, Attributes0, Attributes1, RenderingIntent, Creator, DeviceClass;
 }
 
-/// What Daylit changed for one monitor's color profile, so that clearing the choice puts back only that. Kept on disk,
-/// so it survives a quit, a crash or a restart.
+/// What Daylit changed for one monitor's color profile and preset, so that putting back touches only that. Kept on disk,
+/// so it survives a quit, a crash or a restart. `Last` / `PresetLast` are what Daylit installed, as read back after its write
+/// (never just what it asked for); `Pending` / `PresetPending` are a write that was started and not yet confirmed, so a crash
+/// or a failed save in between cannot make Daylit's own value look like the user's.
 sealed class ColorUndoRecord {
-    public bool PerUserWas { get; set; }       // use-per-user-profiles before Daylit first turned it on
+    public string? Name { get; set; }          // the monitor's name, for the log when it is not connected
+    public bool PerUserTurnedOn { get; set; }  // Daylit turned per-user profiles on, so it turns them off again (checked on its own, whatever the profile shows)
     public string? DefaultWas { get; set; }    // the default profile (file name) before Daylit first set one
-    public string? Last { get; set; }          // the profile Daylit set last
+    public string? Last { get; set; }          // the profile Daylit installed (read back)
+    public string? Pending { get; set; }       // the profile Daylit is writing, not confirmed yet
     public List<string> Added { get; set; } = new();   // associations Daylit made
-    public int? PresetWas { get; set; }        // the DDC color preset (VCP 0x14) the monitor had before Daylit first sent one; null: it could not be read
-    public int? PresetLast { get; set; }       // the preset Daylit sent last; null: none to put back
-    public bool IsEmpty => Last == null && Added.Count == 0 && PresetLast == null;
-    public ColorUndoRecord Clone() => new() { PerUserWas = PerUserWas, DefaultWas = DefaultWas, Last = Last, Added = [.. Added], PresetWas = PresetWas, PresetLast = PresetLast };
+    public int? PresetWas { get; set; }        // the DDC color preset (VCP 0x14) the monitor had before Daylit first sent one (always read, never guessed)
+    public int? PresetLast { get; set; }       // the preset Daylit installed (read back)
+    public int? PresetPending { get; set; }    // the preset Daylit is sending, not confirmed yet
+    public bool HasProfileWork => Last != null || Pending != null || Added.Count > 0 || PerUserTurnedOn;
+    public bool HasPresetWork => PresetLast != null || PresetPending != null;
+    public bool IsEmpty => !HasProfileWork && !HasPresetWork;
+    public ColorUndoRecord Clone() => new() { Name = Name, PerUserTurnedOn = PerUserTurnedOn, DefaultWas = DefaultWas, Last = Last, Pending = Pending, Added = [.. Added],
+        PresetWas = PresetWas, PresetLast = PresetLast, PresetPending = PresetPending };
+}
+
+/// One lock per key (a monitor's device path), so a slow monitor never holds up another.
+sealed class KeyedLocks {
+    readonly Dictionary<string, object> locks = new(StringComparer.OrdinalIgnoreCase);
+    public object For(string key) { lock (locks) { if (!locks.TryGetValue(key, out var o)) locks[key] = o = new object(); return o; } }
 }
 
 /// The Windows calls that putting a monitor's colors back needs, so the order of steps can be tested with a fake.
@@ -50,12 +64,12 @@ interface IColorOs {
 enum RestoreKind { Done, RetryLater, Failed }
 sealed record RestoreResult(RestoreKind Kind, string? Why = null);
 
-/// Puts back what Daylit changed for one monitor, and only that. The profile part and the preset part are independent: one
-/// failing never stops the other. A part leaves the record only when it is done: the original was read back, or a
-/// SUCCESSFUL read showed something other than what Daylit installed (the user's own change, which wins). A failed or
-/// ambiguous read, or a refused step, keeps the record to be tried again, and a refused put-back of the original leaves
-/// Daylit's own profile and associations in place, so the next try still recognises it. `u` is changed to what is left; the
-/// caller deletes the record when `u.IsEmpty` and the result is Done.
+/// Puts back what Daylit changed for one monitor, and only that. The profile part, the per-user switch and the preset part are
+/// independent: one failing never stops, or is mistaken for, another. A part leaves the record only when it is done: the original
+/// was read back, or a SUCCESSFUL read showed something that is not what Daylit installed (the user's own change, which wins).
+/// A failed or unclear read, or a refused step, keeps the record to be tried again, and a refused put-back of the original
+/// leaves Daylit's own profile and associations in place, so the next try still recognises it. `u` is changed to what is left;
+/// the caller deletes the record when `u.IsEmpty` and the result is Done.
 static class ColorRestorer {
     public static string? Run(ColorUndoRecord u, IColorOs os, bool withProfile = true, bool withPreset = true) {
         var r = RunKind(u, os, withProfile, withPreset);
@@ -64,13 +78,13 @@ static class ColorRestorer {
 
     public static RestoreResult RunKind(ColorUndoRecord u, IColorOs os, bool withProfile = true, bool withPreset = true) {
         RestoreResult? bad = null;
-        if (withProfile && (u.Last != null || u.Added.Count > 0)) {
+        if (withProfile && u.HasProfileWork) {
             var r = Profile(u, os);
-            if (r.Kind == RestoreKind.Done) u.Last = null; else bad = r;   // done: a retry for the preset alone must not look at it again
+            if (r.Kind == RestoreKind.Done) { u.Last = null; u.Pending = null; } else bad = r;   // done: a retry for the preset alone must not look at it again
         }
-        if (withPreset && u.PresetLast != null) {
+        if (withPreset && u.HasPresetWork) {
             var r = Preset(u, os);
-            if (r.Kind == RestoreKind.Done) u.PresetLast = null; else bad ??= r;
+            if (r.Kind == RestoreKind.Done) { u.PresetLast = null; u.PresetPending = null; } else bad ??= r;
         }
         return bad ?? new(RestoreKind.Done);
     }
@@ -78,9 +92,11 @@ static class ColorRestorer {
     static RestoreResult Profile(ColorUndoRecord u, IColorOs os) {
         var now = os.CurrentDefault();
         if (!now.Readable) return new(RestoreKind.RetryLater, "could not read the monitor's current profile (the record stays, to be tried again)");
-        bool mine = ColorRule.RestoreStep(u.Last, now.Name, true) == ColorRule.RestoreStepKind.Restore;
+        bool mine = ColorRule.RestoreStep(u.Last, now.Name, true) == ColorRule.RestoreStepKind.Restore
+                 || ColorRule.RestoreStep(u.Pending, now.Name, true) == ColorRule.RestoreStepKind.Restore;
         RestoreResult? problem = null;
-        if (mine && u.PerUserWas && u.DefaultWas != null && !ColorRule.Same(now.Name, u.DefaultWas)) {
+        // With per-user profiles off before, turning them off again (below) brings the original back; nothing is written into the user scope.
+        if (mine && !u.PerUserTurnedOn && u.DefaultWas != null && !ColorRule.Same(now.Name, u.DefaultWas)) {
             // A refused put-back stops here: Daylit's profile stays the default and associated, so the next try still sees it as Daylit's.
             if (!os.SetDefault(u.DefaultWas)) return new(RestoreKind.Failed, $"Windows would not put back \"{u.DefaultWas}\"");
             var back = os.CurrentDefault();
@@ -89,22 +105,26 @@ static class ColorRestorer {
         }
         foreach (var file in u.Added.ToList()) {
             if (!mine && ColorRule.Same(file, now.Name)) { u.Added.Remove(file); continue; }   // the user's own default now: keep it
+            if (os.Associated() is not { } before) { problem ??= new(RestoreKind.RetryLater, $"Windows did not say whether \"{file}\" is associated"); continue; }
+            if (!before.Contains(file, StringComparer.OrdinalIgnoreCase)) { u.Added.Remove(file); continue; }   // already absent is as good as removed
             if (!os.Disassociate(file)) { problem ??= new(RestoreKind.Failed, $"Windows would not remove the association with \"{file}\""); continue; }
             if (os.Associated() is not { } left) { problem ??= new(RestoreKind.RetryLater, $"Windows did not say whether \"{file}\" is still associated"); continue; }
             if (left.Contains(file, StringComparer.OrdinalIgnoreCase)) problem ??= new(RestoreKind.Failed, $"\"{file}\" was still associated afterwards");
             else u.Added.Remove(file);
         }
-        if (!u.PerUserWas && mine) {
-            if (!os.SetPerUser(false)) problem ??= new(RestoreKind.Failed, "Windows would not turn per-user profiles back off");
-            else if (os.PerUserOn() is not bool on) problem ??= new(RestoreKind.RetryLater, "Windows did not say whether per-user profiles are off");
-            else if (on) problem ??= new(RestoreKind.Failed, "per-user profiles were still on afterwards");
+        if (u.PerUserTurnedOn) {   // its own record field: never decided from what the profile shows
+            if (os.PerUserOn() is not bool on) problem ??= new(RestoreKind.RetryLater, "Windows did not say whether per-user profiles are on");
+            else if (on && !os.SetPerUser(false)) problem ??= new(RestoreKind.Failed, "Windows would not turn per-user profiles back off");
+            else if (on && os.PerUserOn() is not false) problem ??= new(RestoreKind.Failed, "per-user profiles were not off afterwards");
+            else u.PerUserTurnedOn = false;
         }
         return problem ?? new(RestoreKind.Done);
     }
 
     static RestoreResult Preset(ColorUndoRecord u, IColorOs os) {
         if (os.ReadPreset() is not int now) return new(RestoreKind.RetryLater, "the monitor did not answer for its color preset (the record stays, to be tried again)");
-        if (now == u.PresetLast && u.PresetWas is int was && was != now) {   // still what Daylit installed: put the original back
+        bool mine = now == u.PresetLast || now == u.PresetPending;
+        if (mine && u.PresetWas is int was && was != now) {   // still what Daylit installed: put the original back
             if (!os.WritePreset(was)) return new(RestoreKind.Failed, "the monitor would not take its original color preset back");
             if (os.ReadPreset() is not int back) return new(RestoreKind.RetryLater, "the monitor did not answer after taking its original color preset back");
             if (back != was) return new(RestoreKind.Failed, "the monitor did not show its original color preset afterwards");

@@ -478,7 +478,7 @@ public class ParityTests {
             case "colorRestore":
                 // The production path: ColorRestorer over a fake Windows that behaves as the case says.
                 var fake = new FakeProfile(OptStr(i["current"]), Bool(i["readable"]), Bool(i["putOk"]), Bool(i["stuck"]), Bool(i["unreadableAfter"]));
-                var rec = new ColorUndoRecord { PerUserWas = true, DefaultWas = OptStr(i["before"]), Last = OptStr(i["last"]) };
+                var rec = new ColorUndoRecord { DefaultWas = OptStr(i["before"]), Last = OptStr(i["last"]) };
                 var r = ColorRestorer.RunKind(rec, fake);
                 var put = new JsonArray(); foreach (var n in fake.Puts) put.Add(n);
                 return new JsonObject { ["result"] = r.Kind switch { RestoreKind.Done => "done", RestoreKind.RetryLater => "retryLater", _ => "failed" }, ["put"] = put };

@@ -116,58 +116,70 @@ static class ColorProfiles {
     }
 
     // What Daylit changed, by monitor device path, kept on disk (ColorUndoStore) so a quit, a crash or a restart does not
-    // lose it: clearing the choice later still puts back only what Daylit changed.
+    // lose it: clearing the choice later still puts back only what Daylit changed. `recLock` guards the dictionary and the
+    // file; each monitor has its own lock (`LockFor`) for the steps that read, write and record together.
     static Dictionary<string, ColorUndoRecord>? records;
-    static Dictionary<string, ColorUndoRecord> Records { get { lock (typeof(ColorProfiles)) return records ??= ColorUndoStore.Load(ColorUndoStore.PathName); } }
-    static void Save() { lock (typeof(ColorProfiles)) ColorUndoStore.Save(ColorUndoStore.PathName, Records); }
-
-    /// Makes `file` this monitor's profile for the current user. Null on success, else why not. What Daylit is about to change
-    /// is written to the undo file first, and nothing is written to Windows when that fails. A step that fails puts back what
-    /// this call already changed (the per-user mode it turned on, the association it added, the record), so a refused profile
-    /// leaves nothing behind.
-    public static string? Set(Display d, string file) {
-        lock (Gate) {   // never beside a Quit that is putting colors back
-            if (Closing) return "Daylit is quitting";
-            return SetLocked(d, file);
-        }
+    static readonly object recLock = new();
+    static Dictionary<string, ColorUndoRecord> Records { get { lock (recLock) return records ??= ColorUndoStore.Load(ColorUndoStore.PathName); } }
+    static bool Save() { lock (recLock) return ColorUndoStore.Save(ColorUndoStore.PathName, Records); }
+    /// A copy of the monitor's record, or null; `known` is false when the record lock could not be had within `ms`.
+    static ColorUndoRecord? Peek(Display d, out bool known, int ms = 2000) {
+        known = false;
+        if (d.DevicePath == "" || !Monitor.TryEnter(recLock, ms)) return null;
+        try { known = true; return Records.TryGetValue(d.DevicePath, out var r) ? r.Clone() : null; } finally { Monitor.Exit(recLock); }
     }
+    /// Keeps `r` as the monitor's record (removed when nothing is left in it) and saves; false when it could not be saved.
+    static bool Keep(Display d, ColorUndoRecord r) { lock (recLock) { if (r.IsEmpty) Records.Remove(d.DevicePath); else Records[d.DevicePath] = r; return ColorUndoStore.Save(ColorUndoStore.PathName, Records); } }
 
-    /// Held while a profile or preset is being written or put back; Quit takes it too, so it never reads half a change.
-    public static readonly object Gate = new();
+    static readonly KeyedLocks monitorLocks = new();
+    /// Held while this monitor's profile or preset is being written or put back, from reading what is there to saving the
+    /// record. Quit takes it too (after `Closing`), so a write that got in first has saved its record before Quit looks.
+    public static object LockFor(Display d) => monitorLocks.For(d.DevicePath != "" ? d.DevicePath : d.Key);
     /// Set by Quit before it puts colors back: nothing is written after that.
     public static volatile bool Closing;
+
+    /// Makes `file` this monitor's profile for the current user. Null on success, else why not. Every read it needs for
+    /// the record (per-user switch, current default, associations) must succeed first, or nothing is changed. What Daylit is
+    /// about to change is written to the undo file before Windows is touched, and nothing is written to Windows when that
+    /// fails. A step that fails puts back what this call already changed, so a refused profile leaves nothing behind. The
+    /// profile counts as Daylit's only when Windows then shows exactly `file` (one short retry if it still shows the old one).
+    public static string? Set(Display d, string file) {
+        var gate = LockFor(d);
+        if (!Monitor.TryEnter(gate, 5000)) return "another color step was under way; tried again later";
+        try {
+            if (Closing) return "Daylit is quitting";   // checked with the lock held: a Quit that began meanwhile finds the record this call saves
+            return SetLocked(d, file);
+        } finally { Monitor.Exit(gate); }
+    }
 
     static string? SetLocked(Display d, string file) {
         var full = Path.Combine(ColorDirectory(), file);
         if (!File.Exists(full)) return $"profile \"{file}\" is not installed";
         if (DeviceKey(d) is not string key) return "no device key for this monitor";
         InstallColorProfileW(null, full);   // already in the color folder: this registers it, a second time changes nothing
-        if (!WcsGetUsePerUserProfiles(key, ClassMonitor, out bool perUserWas)) perUserWas = false;
-        var defaultWas = CurrentOf(key);
-        if (Associated(key) is not { } already) return "could not list the profiles of this monitor";
+        if (!WcsGetUsePerUserProfiles(key, ClassMonitor, out bool perUserWas)) return "could not read whether per-user profiles are on, so its colors are left alone this time";
+        var def = ReadDefault(key);
+        if (!def.Ok) return "could not read the monitor's current profile, so its colors are left alone this time";
+        if (Associated(key) is not { } already) return "could not list the profiles of this monitor, so its colors are left alone this time";
         bool willAssociate = !already.Contains(file, StringComparer.OrdinalIgnoreCase);
 
-        ColorUndoRecord? previous;
-        lock (typeof(ColorProfiles)) {
-            Records.TryGetValue(d.DevicePath, out previous);
-            var next = previous?.Clone() ?? new ColorUndoRecord();
-            if (previous?.Last == null) { next.PerUserWas = perUserWas; next.DefaultWas = defaultWas; }   // the first profile change: what was there before it
-            next.Last = file;
-            if (willAssociate && !next.Added.Contains(file, StringComparer.OrdinalIgnoreCase)) next.Added.Add(file);
-            Records[d.DevicePath] = next;
-            if (!ColorUndoStore.Save(ColorUndoStore.PathName, Records)) {   // no record, no write
-                if (previous != null) Records[d.DevicePath] = previous; else Records.Remove(d.DevicePath);
-                return "could not save what Daylit is about to change, so nothing was changed";
-            }
+        var previous = Peek(d, out bool known, 5000);
+        if (!known) return "could not reach the record of what Daylit changed, so nothing was changed";
+        var next = previous?.Clone() ?? new ColorUndoRecord();
+        next.Name = d.Friendly;
+        if (!next.HasProfileWork) next.DefaultWas = def.Name;   // the first profile change: what was there before it
+        if (!perUserWas) next.PerUserTurnedOn = true;
+        next.Pending = file;
+        if (willAssociate && !next.Added.Contains(file, StringComparer.OrdinalIgnoreCase)) next.Added.Add(file);
+        if (!Keep(d, next)) {   // no record, no write
+            Keep(d, previous ?? new ColorUndoRecord());
+            return "could not save what Daylit is about to change, so nothing was changed";
         }
         bool perUserTurnedOn = false, associated = false;
         string? Fail(string why) {
             if (associated) WcsDisassociateColorProfileFromDevice(ScopeUser, file, key);
             if (perUserTurnedOn) WcsSetUsePerUserProfiles(key, ClassMonitor, false);
-            lock (typeof(ColorProfiles)) {
-                if (previous != null) Records[d.DevicePath] = previous; else Records.Remove(d.DevicePath);
-                ColorUndoStore.Save(ColorUndoStore.PathName, Records);
-            }
+            Keep(d, previous ?? new ColorUndoRecord());   // if this save fails the record still says "pending": that only ever reads as Daylit's own
             return why;
         }
         if (!perUserWas) {
@@ -179,114 +191,122 @@ static class ColorProfiles {
             associated = true;
         }
         if (!WcsSetDefaultColorProfile(ScopeUser, key, TypeIcc, SubNone, 0, file)) return Fail($"Windows refused it as the default (error {Marshal.GetLastWin32Error()})");
-        // What Windows now shows is what a later restore compares with, not what was asked for.
         var shown = ReadDefault(key);
-        if (shown.Ok && shown.Name != null && !ColorRule.Same(shown.Name, file)) lock (typeof(ColorProfiles)) {
-            if (Records.TryGetValue(d.DevicePath, out var r)) { r.Last = shown.Name; ColorUndoStore.Save(ColorUndoStore.PathName, Records); }
+        if (shown.Ok && !ColorRule.Same(shown.Name, file) && ColorRule.Same(shown.Name, def.Name)) { Thread.Sleep(250); shown = ReadDefault(key); }
+        var after = Peek(d, out _, 5000);
+        if (after != null && shown.Ok) {   // unreadable: it stays pending, which still reads as Daylit's
+            after.Pending = null;
+            if (ColorRule.Same(shown.Name, file)) after.Last = file;   // anything else is not Daylit's and is never put back over
+            Keep(d, after);
         }
         return null;
     }
 
     /// True while Daylit has changed any monitor's profile or preset and not put it back (a cheap check before asking which one).
-    public static bool AnyChanges { get { lock (typeof(ColorProfiles)) return Records.Count > 0; } }
-
-    /// True when Daylit has changed this monitor's profile or preset and not put it back.
-    public static bool HasChanges(Display d) { lock (typeof(ColorProfiles)) return d.DevicePath != "" && Records.ContainsKey(d.DevicePath); }
-
-    /// Remembers the monitor's color preset before Daylit first sends one (kept from then on: a later send does not replace
-    /// it). Call with the Gate held, and report the write with `PresetWritten`. Ok is false when the record could not be
-    /// saved: then nothing is sent. `Previous` is the record as it was, for the rollback.
-    public static (bool Ok, ColorUndoRecord? Previous) RememberPreset(Display d, int? was, int sending) {
-        if (d.DevicePath == "") return (false, null);
-        lock (typeof(ColorProfiles)) {
-            Records.TryGetValue(d.DevicePath, out var previous);
-            var next = previous?.Clone() ?? new ColorUndoRecord();
-            if (next.PresetLast == null) next.PresetWas = was;
-            next.PresetLast = sending;   // before the write: a crash in between still leaves a record
-            Records[d.DevicePath] = next;
-            if (ColorUndoStore.Save(ColorUndoStore.PathName, Records)) return (true, previous);
-            if (previous != null) Records[d.DevicePath] = previous; else Records.Remove(d.DevicePath);
-            return (false, previous);
-        }
-    }
-
-    /// After the send: a refused write puts the record back as it was (a failed attempt must not hide the preset Daylit
-    /// really installed before); an accepted one records the value the monitor shows now.
-    public static void PresetWritten(Display d, ColorUndoRecord? previous, bool wrote, int? shown) {
-        lock (typeof(ColorProfiles)) {
-            if (!wrote) { if (previous != null) Records[d.DevicePath] = previous; else Records.Remove(d.DevicePath); }
-            else if (shown is int v && Records.TryGetValue(d.DevicePath, out var r)) r.PresetLast = v;
-            ColorUndoStore.Save(ColorUndoStore.PathName, Records);
-        }
-    }
+    public static bool AnyChanges { get { lock (recLock) return Records.Count > 0; } }
 
     /// True when the record holds something the given parts would put back (a cheap check before touching Windows).
     public static bool NeedsRestore(Display d, bool withProfile, bool withPreset) {
-        lock (typeof(ColorProfiles)) {
-            if (d.DevicePath == "" || !Records.TryGetValue(d.DevicePath, out var u)) return false;
-            return (withProfile && (u.Last != null || u.Added.Count > 0)) || (withPreset && u.PresetLast != null);
-        }
+        var u = Peek(d, out _);
+        return u != null && ((withProfile && u.HasProfileWork) || (withPreset && u.HasPresetWork));
     }
 
-    /// Windows' side of `IColorOs` for one monitor.
+    /// Remembers the monitor's color preset before Daylit first sends one. `was` is what the monitor shows now and must have
+    /// been read (the caller does not send when it could not be). Call with `LockFor(d)` held, and report the write with
+    /// `PresetWritten`. False when the record could not be saved: then nothing is sent.
+    public static bool RememberPreset(Display d, int was, int sending) {
+        if (d.DevicePath == "") return false;
+        var previous = Peek(d, out bool known, 5000);
+        if (!known) return false;
+        var next = previous?.Clone() ?? new ColorUndoRecord();
+        next.Name = d.Friendly;
+        if (!next.HasPresetWork) next.PresetWas = was;
+        next.PresetPending = sending;   // before the write: a crash in between still leaves a record
+        if (Keep(d, next)) return true;
+        Keep(d, previous ?? new ColorUndoRecord());
+        return false;
+    }
+
+    /// After the send: the preset counts as Daylit's only when the monitor shows exactly what was sent. A refused write, or one
+    /// that shows something else, leaves what Daylit installed before untouched. (A failed save here is harmless: the record
+    /// still says "pending", which only ever reads as Daylit's own.) `shown` null (no answer) leaves it pending.
+    public static void PresetWritten(Display d, bool wrote, int? shown, int sent) {
+        var u = Peek(d, out _, 5000);
+        if (u == null) return;
+        if (!wrote || shown != null) {
+            u.PresetPending = null;
+            if (wrote && shown == sent) u.PresetLast = sent;
+        }
+        Keep(d, u);
+    }
+
+    /// Windows' side of `IColorOs` for one monitor. `Writes` counts what it changed.
     sealed class Os(Display d, string key) : IColorOs {
+        public int Writes;
         public (bool Readable, string? Name) CurrentDefault() { var c = ReadDefault(key); return (c.Ok, c.Name); }
         public bool? PerUserOn() => WcsGetUsePerUserProfiles(key, ClassMonitor, out bool on) ? on : null;
-        public bool SetDefault(string file) => WcsSetDefaultColorProfile(ScopeUser, key, TypeIcc, SubNone, 0, file);
+        public bool SetDefault(string file) { Writes++; return WcsSetDefaultColorProfile(ScopeUser, key, TypeIcc, SubNone, 0, file); }
         public List<string>? Associated() => ColorProfiles.Associated(key);
-        public bool Disassociate(string file) => WcsDisassociateColorProfileFromDevice(ScopeUser, file, key);
-        public bool SetPerUser(bool on) => WcsSetUsePerUserProfiles(key, ClassMonitor, on);
+        public bool Disassociate(string file) { Writes++; return WcsDisassociateColorProfileFromDevice(ScopeUser, file, key); }
+        public bool SetPerUser(bool on) { Writes++; return WcsSetUsePerUserProfiles(key, ClassMonitor, on); }
         public int? ReadPreset() { try { return Ddc.GetRaw(d.Key, Ddc.ColorPreset); } catch { return null; } }
-        public bool WritePreset(int value) { try { return Ddc.SetRaw(d.Key, Ddc.ColorPreset, value); } catch { return false; } }
+        public bool WritePreset(int value) { Writes++; try { return Ddc.SetRaw(d.Key, Ddc.ColorPreset, value); } catch { return false; } }
     }
 
-    /// Puts back what Daylit changed for this monitor, and only that (ColorRestorer has the steps):
-    ///  - the profile Daylit set is replaced by the default it found, but only while it is still the default (a profile
-    ///    picked by hand since stays), and only when per-user profiles were already on (when they were off, Daylit's own
-    ///    turning them on is undone, which brings the system default back; nothing is written into the user scope);
-    ///  - the associations Daylit added are removed, except one the user has since made the default;
-    ///  - per-user profiles go back off when Daylit turned them on and the default is not a hand pick;
-    ///  - the color preset goes back to the one the monitor had, while it still shows the one Daylit sent.
-    /// Each step is read back. Null on success, else why not: the record stays until everything it holds is put back.
-    public static string? Restore(Display d, bool withProfile = true, bool withPreset = true) {
-        if (!Monitor.TryEnter(Gate, 3000)) return "colors were being changed; kept to be tried again";
+    /// Puts back what Daylit changed for this monitor, and only that (ColorRestorer has the steps; each is read back).
+    /// Problem is null when what was asked for is done: the record stays until everything it holds is put back. The preset part
+    /// does not need the color-management device key. `Wrote` says whether anything was changed. Waits up to `wait` for the
+    /// monitor's lock.
+    public static (string? Problem, bool Wrote) Restore(Display d, bool withProfile = true, bool withPreset = true, TimeSpan? wait = null) {
+        var gate = LockFor(d);
+        if (!Monitor.TryEnter(gate, wait ?? TimeSpan.FromSeconds(3))) return ("colors were being changed; kept to be tried again", false);
         try {
-            if (DeviceKey(d) is not string key) return "no device key for this monitor";
-            ColorUndoRecord? u;
-            lock (typeof(ColorProfiles)) Records.TryGetValue(d.DevicePath, out u);
-            if (u == null) return null;
-            var problem = ColorRestorer.Run(u, new Os(d, key), withProfile, withPreset);
-            if (problem == null && u.IsEmpty) lock (typeof(ColorProfiles)) Records.Remove(d.DevicePath);
-            Save();
-            return problem;
-        } finally { Monitor.Exit(Gate); }
+            var u = Peek(d, out bool known);
+            if (!known) return ("could not reach the record; kept to be tried again", false);
+            if (u == null) return (null, false);
+            string? keyProblem = null;
+            string? key = null;
+            if (withProfile && u.HasProfileWork) {
+                key = DeviceKey(d);
+                if (key == null) { keyProblem = "no device key for this monitor"; withProfile = false; }
+            } else withProfile = false;
+            var os = new Os(d, key ?? "");
+            var problem = ColorRestorer.Run(u, os, withProfile, withPreset) ?? keyProblem;
+            if (!Keep(d, u) && problem == null) problem = "could not save the record after putting colors back";
+            return (problem, os.Writes > 0);
+        } finally { Monitor.Exit(gate); }
     }
 
-    /// Quit: stops new color writes, then puts back every connected monitor, all at once off the UI thread and within
-    /// `deadline` (the installer waits 10 s for Daylit to quit). A monitor in HDR, one sharing its screen name, one that did
-    /// not finish in time and one that is not connected (a turned-off screen, an unplugged one) keeps its record: the next
-    /// start keeps it, and the next Quit or a cleared choice puts it back. Returns what was not put back, for the log.
+    /// Quit: stops new color writes, then puts back every monitor in `monitors`, all at once off the UI thread, each within
+    /// `deadline` in all. A monitor in HDR, one sharing its screen name, one that did not finish in time and one that is not
+    /// in the list (unplugged, or turned off and not back) keeps its record: it is kept at the next start, and put back at
+    /// the next Quit or when its choice is cleared. Returns what was not put back, for the log.
     public static List<string> RestoreAtQuit(IEnumerable<(Display D, string Label)> monitors, TimeSpan deadline) {
         Closing = true;
+        var end = DateTime.UtcNow + deadline;
         var list = monitors.ToList();
         var left = new List<string>();
         var work = new List<(string Label, Task<string?> Task)>();
         foreach (var (d, label) in list) {
-            if (!HasChanges(d)) continue;
-            if (d.Hdr || d.SharedGdi) { left.Add($"{label}: HDR or a shared screen name"); continue; }
-            work.Add((label, Task.Run(() => { try { return Restore(d); } catch (Exception e) { return e.Message; } })));
+            if (d.Hdr || d.SharedGdi) { if (Peek(d, out bool k) != null || !k) left.Add($"{label}: HDR or a shared screen name"); continue; }
+            work.Add((label, Task.Run(() => {
+                try { return Restore(d, wait: Max(end - DateTime.UtcNow, TimeSpan.FromMilliseconds(200))).Problem; } catch (Exception e) { return e.Message; }
+            })));
         }
-        try { Task.WaitAll(work.Select(w => (Task)w.Task).ToArray(), deadline); } catch { }
+        try { Task.WaitAll(work.Select(w => (Task)w.Task).ToArray(), Max(end - DateTime.UtcNow, TimeSpan.Zero)); } catch { }
         foreach (var (label, task) in work) {
             if (!task.IsCompleted) left.Add($"{label}: not finished in time");
             else if (task.Result is string why) left.Add($"{label}: {why}");
         }
         var present = new HashSet<string>(list.Select(m => m.D.DevicePath), StringComparer.OrdinalIgnoreCase);
-        int absent;
-        lock (typeof(ColorProfiles)) absent = Records.Keys.Count(k => !present.Contains(k));
-        if (absent > 0) left.Add($"{absent} monitor(s) not connected at quit");
+        if (Monitor.TryEnter(recLock, 500)) {
+            try { foreach (var (path, r) in Records) if (!present.Contains(path) && !r.IsEmpty) left.Add($"{(string.IsNullOrEmpty(r.Name) ? "a monitor" : r.Name)}: not connected"); }
+            finally { Monitor.Exit(recLock); }
+        }
         return left;
     }
+
+    static TimeSpan Max(TimeSpan a, TimeSpan b) => a > b ? a : b;
 }
 
 /// DDC color presets (VCP 0x14). Only the values a monitor lists in its capabilities are offered, and only those are sent.

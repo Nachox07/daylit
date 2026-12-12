@@ -1163,12 +1163,12 @@ static class ScreenOff {
     /// took the attach; the entry is cleared later, once the monitor is seen active in settled enumerations.
     public static bool TurnOn(string key) { lock (op) return Attach(key, "asked", force: true); }
 
-    /// Every screen on the list is wanted back and attached now. Waits at most 10 s for a change under way (at exit
+    /// Every screen on the list is wanted back and attached now. Waits at most `waitSeconds` (10 by default) for a change under way (at exit
     /// this runs on the UI thread, which that change may be broadcasting to). Returns how many Windows did not take.
-    public static int RestoreAll(string why) {
+    public static int RestoreAll(string why, int waitSeconds = 10) {
         List<string> keys; lock (gate) keys = list.Keys;
         if (keys.Count == 0) return 0;
-        if (!Monitor.TryEnter(op, TimeSpan.FromSeconds(10))) { Log.Write($"display off: another change is still under way; nothing brought back ({why})"); return keys.Count; }
+        if (!Monitor.TryEnter(op, TimeSpan.FromSeconds(waitSeconds))) { Log.Write($"display off: another change is still under way; nothing brought back ({why})"); return keys.Count; }
         try { return keys.Count(k => !Attach(k, why, force: true)); } finally { Monitor.Exit(op); }
     }
 
