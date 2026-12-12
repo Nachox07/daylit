@@ -420,6 +420,12 @@ final class ParityTests: XCTestCase {
             case .turnOff: return "turnOff"
             case .drop: return "drop"
             }
+        case "rememberedIdentity":
+            switch DisplayOff.rememberedIdentity(saved: i["saved"] as? String, now: i["now"] as? String) {
+            case .same: return "same"
+            case .unreadable: return "unreadable"
+            case .other: return "other"
+            }
         case "stillRemembered":
             let r = (i["remembered"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }.map { DisplayOff.Remembered(key: str($0["key"]), name: "n", restore: "r", at: num($0["at"])) }
             return DisplayOff.stillRemembered(r, now: num(i["now"]), skip: Set(strings(i["skip"]))).map(\.key)

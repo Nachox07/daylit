@@ -121,4 +121,15 @@ final class DisplayOffLaunchTests: XCTestCase {
             XCTAssertEqual(rec.entries.map(\.key), ["B"], bad); XCTAssertTrue(rec.remembered.isEmpty, bad)
         }
     }
+
+    func testAScreenJustTurnedOffDoesNotCountAsThePictureThatStays() {
+        // B was detached a moment ago and macOS still lists it active: with only A besides, C must not be turned off.
+        let a = ScreenState(id: 1, uuid: "A", name: "Main", main: true)
+        let b = ScreenState(id: 2, uuid: "B", name: "Dell")
+        let c = ScreenState(id: 3, uuid: "C", name: "Other")
+        XCTAssertEqual(DisplayOffFlow.picture([a, b, c], off: ["B"]), ["A", "C"])
+        XCTAssertNil(DisplayOffFlow.check("C", in: [a, b, c], off: []), "two real pictures: C may go")
+        XCTAssertNotNil(DisplayOffFlow.check("C", in: [b, c], off: ["B"]), "B is held off, so C is the last picture")
+        XCTAssertEqual(DisplayOff.rememberedStep(target: "C", builtIn: false, active: DisplayOffFlow.picture([b, c], off: ["B"]), off: ["B"]), .wait)
+    }
 }

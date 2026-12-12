@@ -113,6 +113,8 @@ enum DisplaySleep {
     private var remembered: [DisplayOff.Remembered] = []
     /// The user chose Quit in Daylit's own menu (set before terminating): everything comes back and nothing is remembered.
     nonisolated(unsafe) static var userQuit = false
+    /// Screens the user asked to turn on: never remembered as off, even while macOS has not yet shown them active.
+    private var userTurnedOn: Set<String> = []
     /// This process holds the per-user lock (InstanceLock): only then may it turn screens off, answer `--display` or recover
     /// from the state file. Two processes (an unbundled copy next to the app) must never write the same recovery file.
     private(set) var ownsLock = false
@@ -221,14 +223,14 @@ enum DisplaySleep {
             Log.write("display off: not turned off: \(why)")
             return why
         case .uncertain(let name, let err):
-            ownTurnedOff.insert(uuid)
+            ownTurnedOff.insert(uuid); userTurnedOn.remove(uuid)
             // It may have been applied: the record stays until the screen is seen active again (screensChanged) or turned on.
             since[uuid] = ProcessInfo.processInfo.systemUptime
             Log.write("display off: \(name): outcome unclear (\(err)); keeping it on the list until it is seen active again")
             watch()
             return "macOS gave an unclear answer (\(err)). If the screen went dark, Turn On brings it back; Daylit keeps track of it."
         case .done(let name):
-            ownTurnedOff.insert(uuid)
+            ownTurnedOff.insert(uuid); userTurnedOn.remove(uuid)
             since[uuid] = ProcessInfo.processInfo.systemUptime
             Log.write("display off: \(name) turned off; its USB stays on. Daylit turns it back on when it quits")
             watch()
@@ -277,7 +279,10 @@ enum DisplaySleep {
     /// Turns a screen back on. Nil when done, else why not. `byUser` is false for Daylit's own restores (quit, recovery, no screen
     /// left): only the user turning a screen on makes Daylit forget it was off.
     @discardableResult func turnOn(_ uuid: String, byUser: Bool = true) -> String? {
-        if byUser, remembered.contains(where: { $0.key == uuid }) { remembered.removeAll { $0.key == uuid }; persist() }
+        if byUser {
+            userTurnedOn.insert(uuid)
+            if remembered.contains(where: { $0.key == uuid }) { remembered.removeAll { $0.key == uuid }; persist() }
+        }
         guard ownsLock || ScreenOff.restoringAtQuit, let e = list.entry(uuid) else { return DisplayOffProblem.unknown.text }
         if asleep() { return DisplayOffFlow.asleepText }   // nothing is sent and nothing is cleared while the displays sleep
         let id: UInt32
@@ -357,7 +362,8 @@ enum DisplaySleep {
         // Quitting while every display sleeps: macOS refused the restore. The screens held off on purpose (not the ones still
         // awaiting recovery from a crash) are named in the file, and the next launch keeps them held off (DisplayOff.launchPlan).
         let held = list.keys.filter { !awaitingRecovery.contains($0) }
-        if ScreenOff.restoringAtQuit, asleep(), !held.isEmpty, persist(list, heldWhileAsleep: held) {
+        // The user's own Quit forgets everything, so it never leaves a screen held off for the next launch either.
+        if ScreenOff.restoringAtQuit, !Self.userQuit, asleep(), !held.isEmpty, persist(list, heldWhileAsleep: held) {
             Log.write("display off: \(held.count) screen(s) stay off: the displays are asleep, so the next launch keeps them held off")
         } else {
             Log.write("display off: \(list.entries.map(\.name).joined(separator: ", ")) did not come back; the next launch tries again")
@@ -368,7 +374,7 @@ enum DisplaySleep {
     /// chose Quit (then it forgets). The restore that follows still turns every screen back on, as it always did.
     func rememberAtQuit() {
         guard ownsLock else { return }
-        let held = list.entries.filter { !awaitingRecovery.contains($0.key) && DisplayOff.canVerifyLater($0) }
+        let held = list.entries.filter { !awaitingRecovery.contains($0.key) && !userTurnedOn.contains($0.key) && DisplayOff.canVerifyLater($0) }
         let before = remembered
         remembered = DisplayOff.rememberAtQuit(userQuit: Self.userQuit, held: held, pending: remembered, now: Date().timeIntervalSince1970)
         if remembered != before || !remembered.isEmpty { persist() }
@@ -386,27 +392,28 @@ enum DisplaySleep {
         var changed = live != remembered
         if changed { Log.write("display off: \(remembered.count - live.count) remembered screen(s) forgotten (older than 7 days)") }
         remembered = live
-        let s = seen()
-        if !DisplayOffFlow.allAsleep(s), busyReason() == nil {
-            for r in live {
-                let target = s.first { $0.uuid == r.key }
-                switch DisplayOff.rememberedStep(target: r.key, builtIn: target?.builtIn ?? false, active: s.filter(\.shows).map(\.uuid), off: list.keys) {
-                case .wait: continue
-                case .drop:
+        // One screen at a time, reading the screens again before each, so a screen just turned off cannot count as the picture that stays.
+        for r in live where !DisplayOffFlow.allAsleep(seen()) && busyReason() == nil {
+            // Still on the list (a dock that was late and is awaiting recovery): keep the memory until it is back and seen.
+            if list.contains(r.key) { continue }
+            let s = seen()
+            let target = s.first { $0.uuid == r.key }
+            switch DisplayOff.rememberedStep(target: r.key, builtIn: target?.builtIn ?? false, active: DisplayOffFlow.picture(s, off: list.keys), off: list.keys) {
+            case .wait: continue
+            case .drop:
+                remembered.removeAll { $0.key == r.key }; changed = true
+                Log.write("display off: \(r.name) was remembered as off but is already off or cannot be turned off; forgotten")
+            case .turnOff:
+                guard let t = target else { continue }
+                switch DisplayOff.rememberedIdentity(r, now: Self.identityOf(t.id)) {
+                case .unreadable: continue
+                case .other:
                     remembered.removeAll { $0.key == r.key }; changed = true
-                    Log.write("display off: \(r.name) was remembered as off but is already off or cannot be turned off; forgotten")
-                case .turnOff:
-                    guard let t = target else { continue }
-                    switch DisplayOff.rememberedIdentity(r, now: Self.identityOf(t.id)) {
-                    case .unreadable: continue
-                    case .other:
-                        remembered.removeAll { $0.key == r.key }; changed = true
-                        Log.write("display off: the screen with \(r.name)'s ID is not the same monitor any more; forgotten")
-                    case .same:
-                        remembered.removeAll { $0.key == r.key }; changed = true
-                        Log.write("display off: \(r.name) was off when Daylit was last ended (\(why)); turning it off again")
-                        _ = turnOff(r.key)
-                    }
+                    Log.write("display off: the screen with \(r.name)'s ID is not the same monitor any more; forgotten")
+                case .same:
+                    remembered.removeAll { $0.key == r.key }; changed = true
+                    Log.write("display off: \(r.name) was off when Daylit was last ended (\(why)); turning it off again")
+                    _ = turnOff(r.key)
                 }
             }
         }

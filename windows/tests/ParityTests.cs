@@ -293,6 +293,9 @@ public class ParityTests {
             case "rememberedStep":
                 return DisplayOff.RememberedStep(Str(i["target"]), Bool(i["builtIn"]), Strings(i["active"]), Strings(i["off"])) switch {
                     RememberStep.Wait => "wait", RememberStep.TurnOff => "turnOff", _ => "drop" };
+            case "rememberedIdentity":
+                return DisplayOff.RememberedIdentity((string?)i["saved"], (string?)i["now"]) switch {
+                    DisplayOff.RememberIdentity.Same => "same", DisplayOff.RememberIdentity.Unreadable => "unreadable", _ => "other" };
             case "stillRemembered":
                 return Keys(DisplayOff.StillRemembered(Remembered(i["remembered"]), Num(i["now"]), Strings(i["skip"])));
             case "rememberAtQuit": {

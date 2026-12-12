@@ -119,6 +119,10 @@ public enum DisplayOffFlow {
         !allAsleep(s) && DisplayOff.mustRestoreNow(active: s.filter(\.shows).count, off: off)
     }
 
+    /// The screens that keep a picture: they show one and Daylit does not hold them off. A screen Daylit has just turned off can still
+    /// be listed active for a moment, and must not count as the picture that stays.
+    public static func picture(_ s: [ScreenState], off: [String]) -> [String] { s.filter(\.shows).map(\.uuid).filter { !off.contains($0) } }
+
     public static let asleepText = "The displays are asleep. Wake them first: macOS cannot turn a screen off or on while the displays sleep."
 
     /// Why `uuid` may not be turned off on this reading, or nil. `off` is what Daylit held off BEFORE this operation.
@@ -126,7 +130,7 @@ public enum DisplayOffFlow {
         if allAsleep(s) || s.first(where: { $0.uuid == uuid })?.asleep == true { return asleepText }
         guard let t = s.first(where: { $0.uuid == uuid }) else { return off.contains(uuid) ? DisplayOffProblem.alreadyOff.text : DisplayOffProblem.unknown.text }
         if t.inMirrorSet { return "That screen is part of a mirror set (System Settings → Displays). Stop mirroring first." }
-        if let why = DisplayOff.problem(target: uuid, builtIn: t.builtIn, active: s.filter(\.shows).map(\.uuid), off: off)?.text { return why }
+        if let why = DisplayOff.problem(target: uuid, builtIn: t.builtIn, active: picture(s, off: off), off: off)?.text { return why }
         if t.main && newMain(replacing: uuid, in: s) == nil { return "No other screen can take over as the main one (the others are mirrored), so this screen cannot be turned off." }
         return nil
     }
@@ -137,7 +141,7 @@ public enum DisplayOffFlow {
     public static func plan(_ uuid: String, in s: [ScreenState], off: [String]) -> TurnOffPlan {
         guard let why = check(uuid, in: s, off: off) else { return .turnOff }
         guard !allAsleep(s), let t = s.first(where: { $0.uuid == uuid }), !t.asleep, !t.inMirrorSet,
-              DisplayOff.action(target: uuid, builtIn: t.builtIn, active: s.filter(\.shows).map(\.uuid), off: off) == .sleepScreens else { return .refused(why) }
+              DisplayOff.action(target: uuid, builtIn: t.builtIn, active: picture(s, off: off), off: off) == .sleepScreens else { return .refused(why) }
         return .sleepScreens
     }
 

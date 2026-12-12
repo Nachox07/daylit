@@ -44,6 +44,11 @@
     {"name": "a remembered screen already held off is dropped", "fn": "rememberedStep", "in": {"target": "b", "builtIn": false, "active": ["a"], "off": ["b"]}, "out": "drop"},
     {"name": "a remembered built-in screen is dropped", "fn": "rememberedStep", "in": {"target": "b", "builtIn": true, "active": ["a", "b"], "off": []}, "out": "drop"},
 
+    {"name": "the monitor seen now is the one saved when the identities are equal", "fn": "rememberedIdentity", "in": {"saved": "4268-41586-810176066", "now": "4268-41586-810176066"}, "out": "same"},
+    {"name": "another monitor on the same port is not the remembered one", "fn": "rememberedIdentity", "in": {"saved": "4268-41586-810176066", "now": "4268-41586-1"}, "out": "other"},
+    {"name": "a memory with no saved identity never applies", "fn": "rememberedIdentity", "in": {"saved": null, "now": "4268-41586-1"}, "out": "other"},
+    {"name": "an identity that cannot be read yet is looked at again later", "fn": "rememberedIdentity", "in": {"saved": "4268-41586-1", "now": null}, "out": "unreadable"},
+
     {"name": "a memory is kept for 7 days", "fn": "stillRemembered", "in": {"remembered": [{"key": "b", "at": 1000}], "now": 605800, "skip": []}, "out": ["b"]},
     {"name": "a memory older than 7 days is forgotten", "fn": "stillRemembered", "in": {"remembered": [{"key": "b", "at": 1000}], "now": 605801, "skip": []}, "out": []},
     {"name": "a memory dated in the future is forgotten", "fn": "stillRemembered", "in": {"remembered": [{"key": "b", "at": 5000}], "now": 1000, "skip": []}, "out": []},

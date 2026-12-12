@@ -174,7 +174,7 @@ static class Native {
     /// When the display was the main one (its source at 0,0), `MainKey` is the device path of the display that took over and
     /// `ShiftX`/`ShiftY` where that display sat before: every other display moved by the opposite amount, so the arrangement
     /// keeps its shape. Records from before this existed have none of the three and read as ever (not the main display).
-    internal sealed record SavedPath(string Key, string Path, string? Source, string? Target, string? MainKey = null, int ShiftX = 0, int ShiftY = 0) {
+    internal sealed record SavedPath(string Key, string Path, string? Source, string? Target, string? MainKey = null, int ShiftX = 0, int ShiftY = 0, string? Identity = null) {
         /// The size and place on the desktop, for the log (null without a source mode).
         public (int X, int Y, uint W, uint H)? Place() => Decode(Source, ModeSize) is { } m ? SourcePlace(m) : null;
         /// Base64 of exactly `size` bytes, else null: the payload comes from a file.
@@ -197,6 +197,20 @@ static class Native {
     /// tried and SetDisplayConfig's answer (0: Windows took it). The other displays keep their paths and modes as they
     /// are, except when the main display goes: the largest other display (DisplayOff.NewMain) is then moved to 0,0, which
     /// is what makes it the main one, and every other display moves by the same amount, all in the same call.
+    /// The monitor's own identity, "manufacturer product-serial" from the EDID Windows keeps in the registry for its device path
+    /// (`\\?\DISPLAY#DELA0A5#5&..#{..}`). The device path alone is not proof: a monitor swapped on the same port can reuse it. Null when it
+    /// cannot be read or the serial is 0 (two monitors of that model could not be told apart).
+    internal static string? HardwareIdentity(string devicePath) {
+        var parts = devicePath.Split('#');
+        if (parts.Length < 3 || !parts[0].EndsWith("DISPLAY", StringComparison.OrdinalIgnoreCase) || parts[1].Contains('\\') || parts[2].Contains('\\')) return null;
+        try {
+            using var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\DISPLAY\{parts[1]}\{parts[2]}\Device Parameters");
+            if (k?.GetValue("EDID") is not byte[] e || e.Length < 16) return null;
+            uint serial = BitConverter.ToUInt32(e, 12);
+            return serial == 0 ? null : $"{e[8]:X2}{e[9]:X2}{e[10]:X2}{e[11]:X2}-{serial}";
+        } catch { return null; }
+    }
+
     internal static (bool Tried, int Result)? Detach(string key, Func<SavedPath, bool> ready, out string? why) {
         why = null;
         for (int attempt = 0; attempt < 2; attempt++) {
@@ -990,7 +1004,7 @@ static class ScreenOff {
     //    active it is attached again, at most every 10 s. Off: held off on purpose.
     //  - Changed: the last detach or attach Daylit made; Shown: the last enumeration since then saw it active;
     //    Streak: settled enumerations in a row that saw it active.
-    sealed class Track { public bool On; public DateTime Changed; public bool Shown; public int Streak; public string? LastWhy; }
+    sealed class Track { public bool On, Own; public DateTime Changed; public bool Shown; public int Streak; public string? LastWhy; }
     static readonly Dictionary<string, Track> track = [];
     static readonly TimeSpan Settle = TimeSpan.FromSeconds(10);
     static Track TrackOf(string key) => track.TryGetValue(key, out var t) ? t : track[key] = new Track { Changed = DateTime.UtcNow };
@@ -1041,6 +1055,7 @@ static class ScreenOff {
             }
             DisplayOffEntry? entry = null; bool stored = false;
             var r = Native.Detach(key, saved => {
+                saved = saved with { Identity = Native.HardwareIdentity(key) };
                 entry = new DisplayOffEntry(key, name, System.Text.Json.JsonSerializer.Serialize(saved));
                 // In the file before the change: a crash right after it must still bring the screen back at the next start.
                 var next = new DisplayOffList(before); next.TurnedOff(entry);
@@ -1064,7 +1079,7 @@ static class ScreenOff {
                 Log.Write($"display off: Windows did not take {name} out ({result}); nothing changed");
                 return "Windows did not turn that screen off.";
             }
-            lock (gate) { list.TurnedOff(entry!); track[key] = new Track { On = false, Changed = DateTime.UtcNow }; Persist(list); }
+            lock (gate) { list.TurnedOff(entry!); track[key] = new Track { On = false, Own = true, Changed = DateTime.UtcNow }; Persist(list); }
             Log.Write(Gone(key) ? $"display off: {name} is off, its USB stays on" : $"display off: Windows took {name} out; it still shows for now and stays on the list");
             return null;
         }
@@ -1148,7 +1163,9 @@ static class ScreenOff {
     /// chose Quit (then it forgets). The restore that follows still brings every screen back, as it always did. Safe to call twice.
     public static void RememberAtExit() {
         lock (gate) {
-            var held = list.Entries.Where(e => !TrackOf(e.Key).On).ToList();   // not the ones already wanted back (a crashed run's, a turn-on)
+            // Only a screen this run turned off itself (so it was seen active and held off here): an earlier memory that was never seen
+            // again keeps its own time and expires on it. Not the ones already wanted back (a crashed run's, a turn-on).
+            var held = list.Entries.Where(e => TrackOf(e.Key) is { On: false, Own: true }).ToList();
             var next = DisplayOff.RememberAtQuit(UserQuit, held, remembered, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             if (next.SequenceEqual(remembered)) return;
             remembered.Clear(); remembered.AddRange(next);
@@ -1172,12 +1189,23 @@ static class ScreenOff {
             pending = live.Where(r => !list.Contains(r.Key)).ToList();
             off = list.Entries.Where(e => !TrackOf(e.Key).Shown).Select(e => e.Key).ToList();
         }
-        var active = Active(found);
+        // One screen at a time, enumerating again before each, so a screen just turned off cannot count as the picture that stays.
         foreach (var r in pending) {
-            var step = DisplayOff.RememberedStep(r.Key, found.FirstOrDefault(x => x.Key == r.Key)?.Internal ?? false, active, off);
+            List<string> held; lock (gate) held = list.Keys;
+            var shown = Native.ActiveDisplays();
+            var active = Active(shown).Where(k => !held.Contains(k)).ToList();
+            var step = DisplayOff.RememberedStep(r.Key, shown.FirstOrDefault(x => x.Key == r.Key)?.Internal ?? false, active, off);
             if (step == RememberStep.Wait) continue;
+            if (step == RememberStep.TurnOff) {
+                // The record must be for this very monitor: its saved path names this key and its saved hardware identity is the one
+                // readable now. A device path alone is not enough (a monitor swapped on the same port can reuse it).
+                var saved = Parse(r.Restore);
+                var id = saved == null || saved.Key != r.Key ? DisplayOff.RememberIdentity.Other : DisplayOff.RememberedIdentity(saved.Identity, Native.HardwareIdentity(r.Key));
+                if (id == DisplayOff.RememberIdentity.Unreadable) continue;
+                if (id == DisplayOff.RememberIdentity.Other) step = RememberStep.Drop;
+            }
             lock (gate) { remembered.RemoveAll(x => x.Key == r.Key); Persist(list); }
-            if (step == RememberStep.Drop) { Log.Write($"display off: {r.Name} was remembered as off but is already off or cannot be turned off; forgotten"); continue; }
+            if (step == RememberStep.Drop) { Log.Write($"display off: {r.Name} was remembered as off but is already off, is not the same monitor, or cannot be turned off; forgotten"); continue; }
             Log.Write($"display off: {r.Name} was off when Daylit was last ended; turning it off again");
             if (TurnOff(r.Key, r.Name) is { } why) Log.Write($"display off: {r.Name} was not turned off again: {why}");
         }

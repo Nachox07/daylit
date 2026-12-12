@@ -236,9 +236,13 @@ public enum DisplayOff {
     /// cannot be read yet is looked at again later, and a different one means the memory is about another monitor.
     public enum RememberIdentity: Equatable, Sendable { case same, unreadable, other }
     public static func rememberedIdentity(_ r: Remembered, now: String?) -> RememberIdentity {
-        guard let want = RestorePayload.parse(r.restore).identity else { return .other }
+        rememberedIdentity(saved: RestorePayload.parse(r.restore).identity, now: now)
+    }
+    /// The same rule on the two readings: nothing saved means never; nothing readable now means look again later.
+    public static func rememberedIdentity(saved: String?, now: String?) -> RememberIdentity {
+        guard let saved else { return .other }
         guard let now else { return .unreadable }
-        return now == want ? .same : .other
+        return now == saved ? .same : .other
     }
 
     /// What a quit remembers: when it was not the user's Quit, every screen in `held` (the caller leaves out the ones it could not

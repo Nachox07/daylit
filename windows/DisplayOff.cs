@@ -141,6 +141,13 @@ static class DisplayOff {
         return Action(target, builtIn, active, off) switch { TurnOffAction.TurnOff => RememberStep.TurnOff, TurnOffAction.SleepScreens => RememberStep.Wait, _ => RememberStep.Drop };
     }
 
+    /// Whether the monitor seen now is the one a memory names: the hardware identity saved with it (the monitor's own manufacturer,
+    /// product and serial, read from its EDID) equals the one read now. Nothing saved means never; nothing readable now means look
+    /// again later; a different one means the memory is about another monitor (a swap on the same port reuses the device path).
+    public enum RememberIdentity { Same, Unreadable, Other }
+    public static RememberIdentity RememberedIdentity(string? saved, string? now) =>
+        saved == null ? RememberIdentity.Other : now == null ? RememberIdentity.Unreadable : now == saved ? RememberIdentity.Same : RememberIdentity.Other;
+
     /// What an exit remembers: when it was not the user's Quit, every screen still held off, plus any earlier memory not applied
     /// yet (its time kept, so the 7 days count from when Daylit last held the screen off). The user's own Quit remembers nothing.
     public static List<DisplayOffRemembered> RememberAtQuit(bool userQuit, IEnumerable<DisplayOffEntry> held, IEnumerable<DisplayOffRemembered> pending, double now) =>
