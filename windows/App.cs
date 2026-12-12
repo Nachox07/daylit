@@ -730,11 +730,30 @@ sealed partial class Controller {
     public async void SetAuto(bool on) {
         try {
             AutoOn = on;
-            if (Source == Source.HomeAssistant && !string.IsNullOrWhiteSpace(Cfg.HomeAssistant?.AutoSwitch)) await HAClient.SetSwitch(Cfg, on);   // LastHaAuto is saved when Home Assistant's own answer confirms it
-            else Settings.Auto = on;
+            if (Source == Source.HomeAssistant && !string.IsNullOrWhiteSpace(Cfg.HomeAssistant?.AutoSwitch)) {
+                // The choice is kept as pending until Home Assistant shows it (AutoVerdictFor): an outage, or a read before
+                // Home Assistant applied the call, must not bring back its older value. LastHaAuto is saved when Home
+                // Assistant's own answer confirms it, not before.
+                Settings.SetPendingAuto(new AutoPending(on, false, Now), Cfg.HomeAssistant!.Url, Cfg.HomeAssistant.AutoSwitch);
+                await DeliverAuto();
+            } else Settings.Auto = on;
             if (on) foreach (var m in Mons) { m.LastSet = null; m.Offset = null; m.OffsetSun = null; m.OffsetAt = null; recorder.Drop(m.Key); }
             await Tick("automatic " + (on ? "on" : "off"));
         } catch (Exception e) { Log.Write("set auto: " + e); }
+    }
+
+    bool deliveringAuto;
+    /// Sends the pending Automatic choice to Home Assistant's autoSwitch, one call at a time. A call it accepted marks
+    /// the choice delivered; a failed one is tried again by the next tick.
+    async Task DeliverAuto() {
+        var url = Cfg.HomeAssistant?.Url; var entity = Cfg.HomeAssistant?.AutoSwitch;
+        if (deliveringAuto || Settings.PendingAuto(url, entity) is not { } p) return;
+        deliveringAuto = true;
+        try {
+            // Confirmed only if it is still the choice that was sent (same value and time), not a newer toggle.
+            if (await HAClient.SetSwitch(Cfg, p.Value) != null && Settings.PendingAuto(url, entity) == p) Settings.SetPendingAuto(p with { Delivered = true, ChangedAt = Now }, url, entity);
+        } finally { deliveringAuto = false; }
+        if (Settings.PendingAuto(url, entity) is { Delivered: false } q && q != p) await DeliverAuto();   // chosen again during the call
     }
 
     public void SetPause(bool on) {
@@ -817,7 +836,7 @@ sealed partial class Controller {
         bool keep = Source == Source.HomeAssistant;   // a sun-only config uses its own levels
         return new Inputs(Sun.Elevation(DateTimeOffset.UtcNow, l.Latitude, l.Longitude), keep ? lastHaPos ?? 100 : 100, false, 0, 100,
                           mons.Select(m => Chart.EffectiveLevels(m.LocalLevels, keep ? m.HaLevels : null)).ToArray(),
-                          keep ? Rules.AutomaticFallback(!string.IsNullOrWhiteSpace(Cfg.HomeAssistant?.AutoSwitch), Settings.LastHaAuto(Cfg.HomeAssistant?.AutoSwitch), Settings.Auto) : null,   // an outage keeps the last Automatic state
+                          keep ? Rules.AutomaticFallback(!string.IsNullOrWhiteSpace(Cfg.HomeAssistant?.AutoSwitch), Settings.LastHaAuto(Cfg.HomeAssistant?.AutoSwitch), Settings.Auto, Settings.PendingAuto(Cfg.HomeAssistant?.Url, Cfg.HomeAssistant?.AutoSwitch)?.Value) : null,   // an outage keeps the last Automatic state
                           keep && lastHaPos != null);
     }
     double? lastHaPos;
@@ -1063,6 +1082,7 @@ sealed partial class Controller {
         if (Paused) { Subtitle = "Paused on battery"; recorder.DropAll(); foreach (var m in mons) m.Manual = false; ClearLive(); return; }
 
         Inputs? s; bool haDown = false;
+        double readStarted = Now;   // a toggle or delivery after this is newer than what this read shows
         if (Source == Source.HomeAssistant) {
             s = await HAClient.State(Cfg, mons);
             if (gen != generation) return;   // reloaded during the wait: this answer (or failure) belongs to the old config
@@ -1095,12 +1115,21 @@ sealed partial class Controller {
         if (Paused) { Subtitle = "Paused on battery"; recorder.DropAll(); foreach (var m in mons) m.Manual = false; ClearLive(); return; }
         var downFor = haDownSince is { } since ? (int)(DateTime.UtcNow - since).TotalMinutes : 0;
         if (!haDown) { haDownSince = null; haLoggedAt = null; }
+        bool? autoFromHa = s?.Auto;
         if (!haDown && Source == Source.HomeAssistant && s != null) {
             if (s.HasBlind) s = s with { Pos = Rules.BlindPosition(s.Pos, lastHaPos) };
             for (int i = 0; i < mons.Length && i < s.Levels.Length; i++) mons[i].HaLevels = s.FromHa is { } haRow && i < haRow.Length ? haRow[i] : s.Levels[i];
             lastHaPos = s.HasBlind ? s.Pos : null;
             lastHaLights = s.Lights;
-            if (s.Auto is bool seenAuto && Settings.LastHaAuto(Cfg.HomeAssistant?.AutoSwitch) != seenAuto) Settings.SetLastHaAuto(seenAuto, Cfg.HomeAssistant?.AutoSwitch);   // kept across restarts for the sun fallback
+            // A choice made here and not shown by Home Assistant yet stands (an outage, a stale "on"): send it again.
+            var autoEntityNow = Cfg.HomeAssistant?.AutoSwitch;
+            var autoUrlNow = Cfg.HomeAssistant?.Url;
+            var pendingNow = Settings.PendingAuto(autoUrlNow, autoEntityNow);
+            var verdict = Rules.AutoVerdictFor(s.Auto, pendingNow, readStarted);
+            if (verdict.Pending != pendingNow) Settings.SetPendingAuto(verdict.Pending, autoUrlNow, autoEntityNow);
+            if (verdict.Push != null) await DeliverAuto();
+            autoFromHa = verdict.Auto;
+            if (verdict.Auto is bool seenAuto && Settings.LastHaAuto(autoEntityNow) != seenAuto) Settings.SetLastHaAuto(seenAuto, autoEntityNow);   // kept across restarts for the sun fallback
             if (HaTemplate.NoValueNote(s.Missing) is { } gone) {
                 Error = HaTemplate.ProblemLine(ConfigError, s.Missing);
                 if (HaErrorRule.ShouldLog(gone, missingNoteShown, missingNoteLoggedAt is { } mt ? (double?)(mt - DateTime.UnixEpoch).TotalSeconds : null, (DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds)) {
@@ -1116,7 +1145,7 @@ sealed partial class Controller {
         s = ApplyLight(s, !haDown && Source == Source.HomeAssistant, out double light);
         // A switch Home Assistant has no value for leaves Automatic as it was, as in an outage.
         var autoEntity = Source == Source.HomeAssistant ? Cfg.HomeAssistant?.AutoSwitch : null;
-        AutoOn = Rules.AutomaticNow(!string.IsNullOrWhiteSpace(autoEntity), s.Auto, Settings.LastHaAuto(autoEntity), Settings.Auto);
+        AutoOn = Rules.AutomaticNow(!string.IsNullOrWhiteSpace(autoEntity), autoFromHa, Settings.LastHaAuto(autoEntity), Settings.Auto);
         double sun = Cfg.Tuned.Fraction(s.Elev);
         bool boost = s.Elev < Cfg.Tuned.LightsBoostSunBelow;
         // The Mac and this PC may share these monitors through input switching. Only the machine in
@@ -1145,6 +1174,7 @@ sealed partial class Controller {
                 Subtitle = "Paused on battery"; recorder.DropAll(); foreach (var pm in mons) pm.Manual = false; ClearLive(); return;
             }
             var m = mons[i];
+            bool wasManual = m.Manual;
             m.Manual = false;
             if (m.Cur is not int c) continue;
             // In the sun fallback only a monitor with a nightLights level keeps the last lights state; the others count them as off.
@@ -1168,7 +1198,6 @@ sealed partial class Controller {
             int clearedAt = offsetCleared.GetValueOrDefault(m.Key);   // see ApplySuggestion
             var step = Rules.Decide(c, target, s.Remote.ElementAtOrDefault(i), hold, AutoOn, here, sun, m.Touched, dragging, tickNow,
                                    place: Cfg.Location is { } tickLoc ? (tickLoc.Latitude, tickLoc.Longitude) : null, tuning: Cfg.Tuned);
-            if (groupBase is int gb && follower && step.Remote is int rv) { syncOffsets.Move(m.Key, rv, gb); Settings.SyncOffsets = syncOffsets; }
             if (!dragging) m.Touched = false;
             bool remote = step.Remote != null;
             if (remote && !m.WriteFailing) Log.Write($"remote: {m.Label} {c}% → {step.Remote}% from Home Assistant");
@@ -1186,11 +1215,13 @@ sealed partial class Controller {
                 // decides again from the level it reads; publishing this old decision there would be wrong.
                 if (gen != generation) return;
             }
+            // A "set" moves a linked follower's place in the group only once it reached the monitor.
+            if (groupBase is int gb && follower && step.Remote is int rv && ok) { syncOffsets.Move(m.Key, rv, gb); Settings.SyncOffsets = syncOffsets; }
             // Apply cleared this monitor's offset while the write was under way: merge that clear into our result.
             bool appliedMeanwhile = offsetCleared.GetValueOrDefault(m.Key) != clearedAt;
             // A refused write is retried next tick. Not a level set by hand during our own write, or while the slider is held.
             var commit = Rules.WriteCommit(step.State, step.Current, hold, ok, appliedMeanwhile, controlChanged: false,
-                                           levelAtStart: c, levelNow: m.Cur, held: m.Dragging)!.Value;
+                                           levelAtStart: c, levelNow: m.Cur, held: m.Dragging, fromRemote: step.Remote != null)!.Value;
             var st = commit.State;
             if (appliedMeanwhile) recorder.Drop(m.Key);
             if (i == li) groupBase = syncOffsets.Base(m.Key, ok ? step.Applied : c);   // followers go where the leader really is
@@ -1216,7 +1247,8 @@ sealed partial class Controller {
             }
             if (holds.Record(m.Key, st, Now)) holdsChanged = true;
             if (commit.Level is int written) m.Cur = written;   // from WriteCommit above; nothing awaits in between, so m.Cur is unchanged
-            m.Manual = step.Manual && !appliedMeanwhile;
+            // A "set" that did not reach the monitor changed nothing saved: the badge stays as it was.
+            m.Manual = step.Remote != null && !ok ? wasManual : step.Manual && !appliedMeanwhile;
             int applied = ok ? step.Applied : c;
             if (follower && here) linkedNow[m.Key] = applied;   // an idle PC sets nothing, so it shows the target instead
             if ((here || remote) && !haDown && Source == Source.HomeAssistant && (m.Published != applied || m.PublishedManual != m.Manual || m.PublishedLight != Tenths(s.LightRatio)) &&

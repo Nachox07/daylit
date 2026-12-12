@@ -91,7 +91,12 @@ final class ParityTests: XCTestCase {
         case "clampLevel": return clampLevel(num(i["v"]))
         case "automaticNow":
             return automaticNow(hasSwitch: bool(i["hasSwitch"]), fromHA: optBool(i["fromHA"]), lastFromHA: optBool(i["lastFromHA"]), local: bool(i["local"]))
-        case "automaticFallback": return automaticFallback(hasSwitch: bool(i["hasSwitch"]), lastFromHA: optBool(i["lastFromHA"]), local: bool(i["local"]))
+        case "automaticFallback": return automaticFallback(hasSwitch: bool(i["hasSwitch"]), lastFromHA: optBool(i["lastFromHA"]), local: bool(i["local"]), pending: optBool(i["pending"]))
+        case "autoVerdict":
+            let p = (i["pending"] as? [String: Any]).map { AutoPending(value: bool($0["value"]), delivered: bool($0["delivered"]), changedAt: optNum($0["changedAt"]) ?? 0) }
+            let v = autoVerdict(fromHA: optBool(i["fromHA"]), pending: p, readStarted: optNum(i["readStarted"]) ?? .infinity)
+            return ["auto": nullable(v.auto), "pending": v.pending.map { ["value": $0.value, "delivered": $0.delivered] as [String: Any] } ?? NSNull(),
+                    "push": nullable(v.push)] as [String: Any]
         case "storedAutomatic":
             return nullable(storedAutomatic(value: optBool(i["value"]), entity: optStr(i["entity"]), configured: optStr(i["configured"])))
         case "roomLights":
@@ -242,10 +247,11 @@ final class ParityTests: XCTestCase {
         guard fn == "writeCommit" else { throw UnknownFunction(fn: fn) }
         var step = Step(state: holdState(i["state"]), applied: 0)
         step.level = optInt(i["level"])
+        step.remote = optInt(i["remote"])
         guard let c = writeCommit(step: step, before: holdState(i["before"]), ok: bool(i["ok"]), clearedMeanwhile: bool(i["clearedMeanwhile"]),
                                   controlChanged: bool(i["controlChanged"]), levelAtStart: optInt(i["levelAtStart"]),
-                                  levelNow: optInt(i["levelNow"]), held: bool(i["held"])) else { return NSNull() }
-        return ["state": holdJSON(c.state), "level": c.level.map { $0 as Any } ?? NSNull()] as [String: Any]
+                                  levelNow: optInt(i["levelNow"]), held: bool(i["held"]), sameHelper: optBool(i["sameHelper"]) ?? true) else { return NSNull() }
+        return ["state": holdJSON(c.state), "level": c.level.map { $0 as Any } ?? NSNull(), "carryRemote": c.carryRemote] as [String: Any]
     }
 
     static func config(_ fn: String, _ i: [String: Any]) throws -> Any {
@@ -449,6 +455,7 @@ final class ParityTests: XCTestCase {
         switch fn {
         case "stale": return HACacheRule.stale(oldURL: optStr(i["oldURL"]), newURL: optStr(i["newURL"]),
                                                oldEntity: optStr(i["oldEntity"]), newEntity: optStr(i["newEntity"]))
+        case "pendingKey": return HACacheRule.pendingKey(url: optStr(i["url"]), entity: optStr(i["entity"])).map { $0 as Any } ?? NSNull()
         case "levelsKey": return HACacheRule.levelsKey(day: optStr(i["day"]), blindDown: optStr(i["blindDown"]), night: optStr(i["night"]),
                                                        nightLights: optStr(i["nightLights"])).map { $0 as Any } ?? NSNull()
         default: throw UnknownFunction(fn: fn)

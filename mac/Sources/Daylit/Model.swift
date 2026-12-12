@@ -702,15 +702,34 @@ import DaylitCore
 
     func setAuto(_ on: Bool) {
         auto = on
-        if source == .homeAssistant, let ha = config.homeAssistant, let sw = ha.autoSwitch {
-            // lastHAAuto is saved when Home Assistant's own answer confirms it, not before.
-            Task { _ = await HAClient.call(ha, "/api/services/input_boolean/" + (on ? "turn_on" : "turn_off"), ["entity_id": sw]) }
+        if source == .homeAssistant, let ha = config.homeAssistant, let sw = ha.autoSwitch, !sw.isEmpty {
+            // The choice is kept as pending until Home Assistant shows it (autoVerdict): an outage, or a read before
+            // Home Assistant applied the call, must not bring back its older value. lastHAAuto is saved when
+            // Home Assistant's own answer confirms it, not before.
+            pendingAuto = AutoPending(value: on, delivered: false, changedAt: Date().timeIntervalSince1970)
+            deliverAuto(ha)
         } else {
             UserDefaults.standard.set(on, forKey: "auto")
         }
         if on { for i in mons.indices { forgetHandSet(i) } }
         syncPush()
         refresh()
+    }
+
+    /// Sends the pending Automatic choice to Home Assistant's autoSwitch, one call at a time. A call it accepted
+    /// marks the choice delivered; a failed one is tried again by the next tick.
+    func deliverAuto(_ ha: HAConfig) {
+        guard !deliveringAuto, let p = pendingAuto, let sw = ha.autoSwitch, !sw.isEmpty else { return }
+        deliveringAuto = true
+        let gen = generation
+        Task {
+            let r = await HAClient.call(ha, "/api/services/input_boolean/" + (p.value ? "turn_on" : "turn_off"), ["entity_id": sw])
+            deliveringAuto = false
+            guard gen == generation else { return }
+            // Confirmed only if it is still the choice that was sent (same value and time), not a newer toggle.
+            if case .success = r, pendingAuto == p { pendingAuto = AutoPending(value: p.value, delivered: true, changedAt: Date().timeIntervalSince1970); refresh() }
+            else if let q = pendingAuto, q != p, !q.delivered { deliverAuto(ha) }   // chosen again during the call
+        }
     }
 
     /// Back to the automatic level now (the Manual badge in the panel).
@@ -923,6 +942,23 @@ import DaylitCore
             } else { UserDefaults.standard.removeObject(forKey: "lastHAAuto"); UserDefaults.standard.removeObject(forKey: "lastHAAutoEntity") }
         }
     }
+    /// The user's Automatic choice that Home Assistant has not shown yet, kept across restarts with the autoSwitch it was made for.
+    var pendingAuto: AutoPending? {
+        get {
+            let d = UserDefaults.standard
+            guard let v = storedAutomatic(value: d.object(forKey: "pendingAuto") as? Bool, entity: d.string(forKey: "pendingAutoEntity"),
+                                          configured: HACacheRule.pendingKey(url: config.homeAssistant?.url, entity: config.homeAssistant?.autoSwitch)) else { return nil }
+            return AutoPending(value: v, delivered: d.bool(forKey: "pendingAutoDelivered"), changedAt: d.double(forKey: "pendingAutoAt"))
+        }
+        set {
+            let d = UserDefaults.standard
+            if let p = newValue, let key = HACacheRule.pendingKey(url: config.homeAssistant?.url, entity: config.homeAssistant?.autoSwitch) {
+                d.set(p.value, forKey: "pendingAuto"); d.set(p.delivered, forKey: "pendingAutoDelivered"); d.set(p.changedAt, forKey: "pendingAutoAt")
+                d.set(key, forKey: "pendingAutoEntity")
+            } else { for k in ["pendingAuto", "pendingAutoDelivered", "pendingAutoAt", "pendingAutoEntity"] { d.removeObject(forKey: k) } }
+        }
+    }
+    var deliveringAuto = false
     /// The missing-entity note last shown and when it was logged (the log gets it once, then every 10 minutes).
     var missingNoteShown: String?
     var missingNoteLoggedAt: Date?
@@ -1053,7 +1089,6 @@ import DaylitCore
             let step = decide(current: c0, want: want, remote: RemoteSet(row: inp.levels[m.uuid]), state: state,
                               here: here, auto: auto, dragging: dragging.contains(m.id), sun: sun, touched: m.touched, now: now,
                               place: config.location.map { ($0.latitude, $0.longitude) }, tuning: config.tuned)
-            if let b = base, follower, let v = step.remote { syncOffsets.move(m.uuid, level: v, base: b); saveSync() }
             if !dragging.contains(m.id) { mons[i].touched = false }
             if let v = step.remote, !m.writeFailing { Log.write("remote: \(m.label) \(c0)% → \(v)% from Home Assistant") }
             /// Suggestions (DaylitCore.Suggest): a new hand-set level becomes a sample once it has held 5 minutes.
@@ -1089,11 +1124,12 @@ import DaylitCore
                     // tick reads the new level against the old lastSet and invents an offset.
                     if let j = mons.firstIndex(where: { $0.uuid == m.uuid }), let c = writeCommit(
                         step: step, before: state, ok: ok, clearedMeanwhile: offsetCleared[m.uuid] != clearedAt, controlChanged: mons[j].control != m.control,
-                        levelAtStart: Int(m.level), levelNow: Int(mons[j].level), held: dragging.contains(mons[j].id)) {
+                        levelAtStart: Int(m.level), levelNow: Int(mons[j].level), held: dragging.contains(mons[j].id),
+                        sameHelper: !HACacheRule.stale(oldURL: m.haURL, newURL: mons[j].haURL, oldEntity: m.ha?.set, newEntity: mons[j].ha?.set)) {
                         if offsetCleared[m.uuid] != clearedAt { recorder.drop(m.uuid) }
                         noteWrite(j, ok: ok, level: v)
                         mons[j].lastSet = c.state.lastSet; mons[j].lastTarget = c.state.lastTarget
-                        mons[j].remoteSeen = c.state.remoteSeen; mons[j].remoteValue = c.state.remoteValue
+                        if c.carryRemote { mons[j].remoteSeen = c.state.remoteSeen; mons[j].remoteValue = c.state.remoteValue }
                         mons[j].offset = c.state.offset; mons[j].offsetSun = c.state.offsetSun; mons[j].offsetAt = c.state.offsetAt
                         if let l = c.level { mons[j].level = Double(l) }
                         noteHand(c.state, ok: ok)
@@ -1103,6 +1139,8 @@ import DaylitCore
                 }
                 noteWrite(i, ok: ok, level: v)
             }
+            // A "set" moves a linked follower's place in the group only once it reached the monitor.
+            if let b = base, follower, let v = step.remote, ok { syncOffsets.move(m.uuid, level: v, base: b); saveSync() }
             // Apply cleared this monitor's offset while the write was under way: merge that clear into our result.
             let appliedMeanwhile = offsetCleared[m.uuid] != clearedAt
             // A refused write is retried next tick.
@@ -1125,7 +1163,9 @@ import DaylitCore
             }
             if let v = commit.level { mons[i].level = Double(v) }   // not over a level set by hand during our own write
             if step.skip { continue }   // idle: the other machine on these monitors may be in use, so don't fight it
-            let applied = ok ? step.applied : c0, manual = step.manual && !appliedMeanwhile
+            let applied = ok ? step.applied : c0
+            // A "set" that did not reach the monitor changed nothing saved: the badge stays as it was.
+            let manual = step.remote != nil && !ok ? m.manual : step.manual && !appliedMeanwhile
             if follower { linkedNow[m.uuid] = applied }
             mons[i].manual = manual
             if source == .homeAssistant, inp.fromHA, let ha = config.homeAssistant, let sensor = m.ha?.sensor, Config.isEntityId(sensor), mons[i].published != applied || mons[i].publishedManual != manual
@@ -1255,7 +1295,7 @@ import DaylitCore
                 problem = configProblem
                 guard config.location != nil else { detail = "Home Assistant · waiting for your OK"; return nil }
                 auto = automaticFallback(hasSwitch: !(ha.autoSwitch ?? "").isEmpty, lastFromHA: lastHAAuto,
-                                         local: UserDefaults.standard.object(forKey: "auto") as? Bool ?? true)
+                                         local: UserDefaults.standard.object(forKey: "auto") as? Bool ?? true, pending: pendingAuto?.value)
                 return fromSun(nil)
             }
             if tokenQuestion != nil { tokenQuestion = nil }
@@ -1263,6 +1303,7 @@ import DaylitCore
             // A config reload during a wait below makes this answer (or failure) belong to the old config: record
             // nothing from it (outage time, cached levels, errors). The tick drops it too; a new tick follows.
             let gen = generation
+            let readStarted = Date().timeIntervalSince1970   // a toggle or delivery after this is newer than what this read shows
             var result = await HAClient.state(ha, mons)
             guard gen == generation else { return nil }
             for delay in HAErrorRule.retryDelays {   // a first failure after launch, wake or docking is usually brief
@@ -1296,9 +1337,13 @@ import DaylitCore
                 let pos = ha.cover != nil ? blindPosition(reported: s.pos, last: lastHAPos) : 100
                 lastHAPos = ha.cover != nil ? pos : nil
                 lastHALights = s.lights
-                if let a = s.auto, lastHAAuto != a { lastHAAuto = a }
+                // A choice made here and not shown by Home Assistant yet stands (an outage, a stale "on"): send it again.
+                let verdict = autoVerdict(fromHA: s.auto, pending: pendingAuto, readStarted: readStarted)
+                if pendingAuto != verdict.pending { pendingAuto = verdict.pending }
+                if verdict.push != nil { deliverAuto(ha) }
+                if let a = verdict.auto, lastHAAuto != a { lastHAAuto = a }
                 // A switch Home Assistant has no value for leaves Automatic as it was, as in an outage.
-                auto = automaticNow(hasSwitch: !(ha.autoSwitch ?? "").isEmpty, fromHA: s.auto, lastFromHA: lastHAAuto,
+                auto = automaticNow(hasSwitch: !(ha.autoSwitch ?? "").isEmpty, fromHA: verdict.auto, lastFromHA: lastHAAuto,
                                     local: UserDefaults.standard.object(forKey: "auto") as? Bool ?? true)
                 // A sun entity Home Assistant does not have: the computed sun when there is a location, else night as before.
                 let elev = s.elev ?? config.location.map { solarElevation(latitude: $0.latitude, longitude: $0.longitude) } ?? -10
@@ -1358,7 +1403,7 @@ import DaylitCore
                 if f == .noToken || f == .rejected { detail = "Home Assistant · not connected" }
                 if config.location != nil, Date().timeIntervalSince(haDownSince!) >= config.tuned.haFallbackSeconds {
                     auto = automaticFallback(hasSwitch: !(ha.autoSwitch ?? "").isEmpty, lastFromHA: lastHAAuto,
-                                             local: UserDefaults.standard.object(forKey: "auto") as? Bool ?? true)
+                                             local: UserDefaults.standard.object(forKey: "auto") as? Bool ?? true, pending: pendingAuto?.value)
                     return fromSun(nil)   // the error line under it says Home Assistant is unreachable
                 }
                 if show { detail = "Home Assistant · not connected" }

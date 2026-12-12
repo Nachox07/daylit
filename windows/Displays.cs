@@ -852,14 +852,14 @@ sealed class Mon {
     }
     /// Software brightness: only the picture changes. A refused ramp is a failed write (and the depth shrinks, see Refused).
     bool WriteSoft(int v) {
-        if (Gamma.IsStopped(D)) return true;   // off for this display on purpose (see Gamma.Verify): not a failed write
+        if (Gamma.IsStopped(D)) return false;   // off for this display (see Gamma.Verify): nothing was dimmed, so not a success, as on the Mac
         // A refused ramp steps back to the next depth Windows allows right away, so the picture never jumps to full light.
         for (int tries = 0; tries < 12; tries++) {
             double f = SoftDim.Factor(v, Dim);
             if (f == Gamma.Applied(D)) { softWant = v; softActive = f < 1; return true; }
             var r = Gamma.Apply(D, f);
             if (r == Gamma.Put.Ok) { softWant = v; softActive = f < 1; return true; }
-            if (r == Gamma.Put.Stopped) return true;
+            if (r == Gamma.Put.Stopped) return false;
             if (r != Gamma.Put.Refused) return false;   // a transient failure is not a reason to dim less
             Refused();
         }

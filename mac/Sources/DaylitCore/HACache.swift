@@ -24,6 +24,13 @@ public enum HACacheRule {
         address(oldURL) != address(newURL) || entity(oldEntity) != entity(newEntity)
     }
 
+    /// The server and entity an Automatic choice was made for, as one key; nil without an entity. A choice
+    /// made for one Home Assistant is never sent to another, even with the same entity id.
+    public static func pendingKey(url: String?, entity e: String?) -> String? {
+        guard let e = entity(e) else { return nil }
+        return (address(url) ?? "") + "|" + e
+    }
+
     /// A monitor's level helpers as one key for `stale`: [day, blindDown, night, nightLights]; nil when it has none.
     public static func levelsKey(day: String?, blindDown: String?, night: String?, nightLights: String?) -> String? {
         let parts = [day, blindDown, night, nightLights].map { entity($0) ?? "" }

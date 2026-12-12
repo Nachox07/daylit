@@ -204,6 +204,13 @@ into another computer right now) and which config entry matched which monitor.
   `light` (how clear the sky is, 0–1, with a daylight sensor), `blind`, `lights`, `source` attributes), so you can graph it.
 - `set` is optional: changing that helper sets the monitor right away, even when the computer is
   idle or Automatic is off (dim it from your phone). It then counts as a level set by hand.
+  A `set` the monitor does not take (the write fails) changes nothing Daylit remembers: the level and
+  hand-set offset stay as they were and the next check tries it again.
+- `autoSwitch`: Home Assistant's switch decides Automatic. When you turn Automatic on or off in Daylit,
+  Daylit keeps your choice until Home Assistant shows it, and sends it to the switch (again, after an
+  outage). It is kept for that server and switch only. An answer that was already on its way when you chose
+  never undoes the choice. So turning Automatic off while Home Assistant is unreachable stays off when it comes back with
+  its older "on". Only a change made in Home Assistant after Daylit's value arrived there is taken as a new choice.
 
 With an `http://` URL the token travels unencrypted on your local network; use your `https://`
 address if you have one. On macOS, plain `http://` works for local addresses only (an IP, `*.local`
@@ -309,8 +316,10 @@ When you turn it on, Daylit remembers how far apart they are (say the Dell at 40
   monitor that hits 0 or 100 % stops there and lines up again when you come back.
 - In automatic mode the first monitor's own target drives the group, and the others follow with
   their offsets. Their own day / blind closed / night levels are not used while sync is on.
-- A monitor plugged in later joins at its current offset. A Home Assistant `set` helper still
-  applies to its own monitor only. The built-in Mac screen is never part of the group.
+- A monitor plugged in later joins at its current offset. A Home Assistant `set` helper on the
+  first (lead) monitor moves the whole group, but only while Automatic is on and this computer is
+  active (not idle); otherwise it moves only that monitor. On another linked monitor it moves only that
+  monitor, and its place in the group changes to the new level. The built-in Mac screen is never part of the group.
 
 Turn the switch off and on again to capture new offsets.
 

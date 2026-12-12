@@ -67,7 +67,17 @@ record struct Hold(double? RemoteSeen, int? LastSet, int? LastTarget, int? Offse
 record struct Step(Hold State, int Current, int? Write, int? Remote, int Applied, bool Manual);
 
 /// What a finished write leaves on its monitor (Rules.WriteCommit): the hold state and the slider level (null: keep it).
-record struct WriteCommit(Hold State, int? Level);
+/// CarryRemote: false when the monitor has another "set" helper than the write came from (the Mac rebuilds its list mid-write).
+record struct WriteCommit(Hold State, int? Level, bool CarryRemote = true);
+
+/// A choice of Automatic made in Daylit while the autoSwitch is in Home Assistant, until Home Assistant shows it.
+/// Delivered: Home Assistant accepted the service call that carried it.
+/// ChangedAt: when the user chose it, or when Home Assistant accepted it (Unix seconds).
+record struct AutoPending(bool Value, bool Delivered, double ChangedAt = 0);
+
+/// What a tick does with Home Assistant's autoSwitch while a choice of Daylit's is pending. Auto: Home Assistant's value
+/// or the pending choice (null: neither); Pending: what stays pending; Push: send this value to the switch now.
+record struct AutoVerdict(bool? Auto, AutoPending? Pending, bool? Push);
 
 static class Rules {
     /// v = [day, blindDown, night], or with a fourth, nightLights (the level with the room lights on after sunset). The daytime value slides between "blind down" and "blind up" with the
@@ -108,7 +118,24 @@ static class Rules {
     /// Automatic mode while Home Assistant does not answer (the sun fallback). With an autoSwitch it keeps the
     /// last state Home Assistant gave, so an outage never turns Automatic on or off; without a switch, or before
     /// one was ever seen, the local setting decides.
-    public static bool AutomaticFallback(bool hasSwitch, bool? lastFromHa, bool local) => hasSwitch ? lastFromHa ?? local : local;
+    /// `pending`: a choice made in Daylit that Home Assistant has not confirmed yet (see AutoPending); it counts
+    /// as the last state, so an outage keeps what the user chose and not the older value Home Assistant still holds.
+    public static bool AutomaticFallback(bool hasSwitch, bool? lastFromHa, bool local, bool? pending = null) => hasSwitch ? pending ?? lastFromHa ?? local : local;
+
+    /// A first look at the switch is not a command. A user's Automatic choice made while Home Assistant could not be
+    /// reached stays in force when it comes back with its older value: Daylit sends its own value instead, and only a
+    /// change in Home Assistant after Daylit's value arrived (the switch shows something else although the call
+    /// went through) counts as a new choice there. A failed call is retried by the next tick (`Push`).
+    /// A read that started before the choice, or before Home Assistant accepted it (`readStarted` < ChangedAt), may show
+    /// the value from before: it never confirms or overrides the choice.
+    public static AutoVerdict AutoVerdictFor(bool? fromHa, AutoPending? pending, double readStarted = double.PositiveInfinity) {
+        if (pending is not { } p) return new AutoVerdict(fromHa, null, null);
+        if (readStarted < p.ChangedAt) return new AutoVerdict(p.Value, p, p.Delivered ? null : p.Value);
+        if (fromHa is not bool h) return new AutoVerdict(p.Value, p, null);   // no value to compare with
+        if (h == p.Value) return new AutoVerdict(h, null, null);               // confirmed
+        if (p.Delivered) return new AutoVerdict(h, null, null);                // changed there after ours arrived
+        return new AutoVerdict(p.Value, p, p.Value);
+    }
 
     /// Automatic mode on a tick Home Assistant answered. Its switch decides when it gave a value; a switch it gave
     /// none for (a missing entity, `unavailable`) leaves Automatic as it was, the same as during an outage.
@@ -257,7 +284,14 @@ static class Rules {
     /// write applied nothing, so forget it: otherwise the next tick reads the old level, takes the gap
     /// for a hand-set change and stops retrying. A Home Assistant "set" it carried stays pending, so
     /// the next tick applies it again too.
-    public static Hold AfterWrite(Hold s, bool ok, Hold before) => ok ? s : s with { LastSet = null, RemoteSeen = before.RemoteSeen, RemoteValue = before.RemoteValue };
+    /// `fromRemote`: the write carried a "set" value. A "set" that did not reach the monitor changed nothing saved
+    /// either, so the hold goes back to what it was before the tick, offset included.
+    public static Hold AfterWrite(Hold s, bool ok, Hold before, bool fromRemote = false) {
+        if (ok) return s;
+        s = s with { LastSet = null, RemoteSeen = before.RemoteSeen, RemoteValue = before.RemoteValue };
+        // The level before a refused "set" is still the good one: keep it, with its offset.
+        return fromRemote ? s with { LastSet = before.LastSet, LastTarget = before.LastTarget, Offset = before.Offset, OffsetSun = before.OffsetSun, OffsetAt = before.OffsetAt } : s;
+    }
 
     /// The result of one write for the monitor: the tick's state after the write (AfterWrite), with Apply's clear
     /// merged in when Apply cleared the offset meanwhile (`clearedMeanwhile`), and the slider level (LevelAfterWrite).
@@ -266,11 +300,12 @@ static class Rules {
     /// On Windows the monitor list is only rebuilt inside the tick, so the control never changes mid-write there;
     /// the Mac rebuilds it on a display change and uses that case.
     public static global::Daylit.WriteCommit? WriteCommit(Hold state, int? level, Hold before, bool ok, bool clearedMeanwhile, bool controlChanged,
-                                                          int? levelAtStart, int? levelNow, bool held) {
+                                                          int? levelAtStart, int? levelNow, bool held, bool fromRemote = false, bool sameHelper = true) {
         if (controlChanged) return null;
-        var st = AfterWrite(state, ok, before);
+        var st = AfterWrite(state, ok, before, fromRemote);
+        if (!sameHelper && fromRemote) st = st with { Offset = before.Offset, OffsetSun = before.OffsetSun, OffsetAt = before.OffsetAt };
         if (clearedMeanwhile) st = Suggest.AfterApply(st);
-        return new global::Daylit.WriteCommit(st, LevelAfterWrite(level, ok, levelAtStart, levelNow, held));
+        return new global::Daylit.WriteCommit(st, LevelAfterWrite(level, ok, levelAtStart, levelNow, held), sameHelper);
     }
 
     /// "lights 80% white" / "lights 40% warm": the colour matters for light/dark mode, so show it.
@@ -903,6 +938,10 @@ static class HaCacheRule {
     /// Whether a value cached for `oldEntity` at `oldUrl` must go now that the config says `newEntity` at `newUrl`.
     public static bool Stale(string? oldUrl, string? newUrl, string? oldEntity, string? newEntity) =>
         Address(oldUrl) != Address(newUrl) || Entity(oldEntity) != Entity(newEntity);
+
+    /// The server and entity an Automatic choice was made for, as one key; null without an entity. A choice made for
+    /// one Home Assistant is never sent to another, even with the same entity id.
+    public static string? PendingKey(string? url, string? entity) => Entity(entity) is { } e ? (Address(url) ?? "") + "|" + e : null;
 
     /// A monitor's level helpers as one key for Stale: [day, blindDown, night, nightLights]; null when it has none.
     public static string? LevelsKey(string? day, string? blindDown, string? night, string? nightLights) {
