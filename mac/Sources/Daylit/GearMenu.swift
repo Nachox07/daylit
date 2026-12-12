@@ -106,7 +106,7 @@ indirect enum GearEntry {
         e.append(.button("Keyboard Shortcuts…") { SettingsWindow.show(m, pane: .shortcuts) })
         e.append(.button("Check for Updates…", opensPanel: true) { Task { await m.checkForUpdates(manual: true) } })
         e.append(.divider)
-        e.append(.button("Quit Daylit") { ScreenOff.userQuit = true; NSApp.terminate(nil) })
+        e.append(.button("Quit Daylit") { NSApp.terminate(nil) })
         return e
     }
 

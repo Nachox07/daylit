@@ -7,7 +7,6 @@
 // On macOS that is a private SkyLight call, on Windows a detach of the display; both are in the app files, never here.
 // The DDC power code (0xD6) is deliberately not used: its value 5 is the power button.
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace Daylit;
@@ -156,17 +155,14 @@ static class DisplayOff {
     // The state file.
     sealed class FileModel {
         [JsonPropertyName("off")] public List<DisplayOffEntry?>? Off { get; set; }
-        [JsonPropertyName("remembered")] public JsonElement? Remembered { get; set; }
+        [JsonPropertyName("remembered"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public JsonElement? Remembered { get; set; }
     }
 
     /// The file for these entries. There is no boot or session stamp on purpose: after a restart or logout the system brings the
     /// screens back itself, and an entry is cleared only when that same monitor (by device path) is seen active, so a stale entry
     /// is harmless and one whose identity cannot be resolved is simply kept.
-    public static string Encode(DisplayOffList list, IReadOnlyCollection<DisplayOffRemembered>? remembered = null) {
-        var o = new JsonObject { ["off"] = JsonSerializer.SerializeToNode(list.Entries) };
-        if (remembered is { Count: > 0 }) o["remembered"] = new JsonArray(remembered.Take(MaxEntries).Select(r => (JsonNode)new JsonObject { ["key"] = r.Key, ["name"] = r.Name, ["restore"] = r.Restore, ["at"] = r.At }).ToArray());
-        return o.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
-    }
+    public static string Encode(DisplayOffList list) =>
+        JsonSerializer.Serialize(new FileModel { Off = list.Entries.Cast<DisplayOffEntry?>().ToList() }, new JsonSerializerOptions { WriteIndented = true });
 
     /// The screens a quit that was not the user's remembered, read leniently: anything that is not a list of well-formed items
     /// (one bad item included) means nothing is remembered, and never costs the `off` entries. Empty when the text cannot be read.

@@ -92,7 +92,7 @@ import DaylitCore
             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
             item("Show All", #selector(NSApplication.unhideAllApplications(_:))),
             .separator(),
-            item("Quit Daylit", #selector(Target.quit), "q", to: target),
+            item("Quit Daylit", #selector(NSApplication.terminate(_:)), "q"),
         ])
         submenu("Edit", [
             item("Undo", Selector(("undo:")), "z"),
@@ -113,8 +113,6 @@ import DaylitCore
 
     @MainActor private final class Target: NSObject {
         @objc func about() { AppMenu.about() }
-        /// The user's own Quit: Daylit forgets which screens it had off (ScreenOff.userQuit).
-        @objc func quit() { ScreenOff.userQuit = true; NSApp.terminate(nil) }
         @objc func settings() { if let m = StatusController.shared?.model { SettingsWindow.show(m) } }
     }
 }

@@ -111,8 +111,10 @@ enum DisplaySleep {
     /// Screens an earlier Daylit had off when something other than the user's Quit ended it: each is turned off again once it is
     /// seen active and identified (`applyRemembered`). Kept in the state file until then, or until it expires.
     private var remembered: [DisplayOff.Remembered] = []
-    /// The user chose Quit in Daylit's own menu (set before terminating): everything comes back and nothing is remembered.
-    nonisolated(unsafe) static var userQuit = false
+    /// Every quit is the user's (everything comes back and nothing is remembered: Quit in the menu, Cmd-Q, the Dock, Activity Monitor)
+    /// unless it came from a signal (an update or reinstall stopping Daylit, `kill`) or macOS is logging out, restarting or shutting down.
+    nonisolated(unsafe) static var endedByTheSystem = false
+    nonisolated static var userQuit: Bool { !endedByTheSystem }
     /// Screens the user asked to turn on: never remembered as off, even while macOS has not yet shown them active.
     private var userTurnedOn: Set<String> = []
     /// This process holds the per-user lock (InstanceLock): only then may it turn screens off, answer `--display` or recover
@@ -382,6 +384,18 @@ enum DisplaySleep {
         else if !remembered.isEmpty { Log.write("display off: Daylit was ended, not quit; remembering \(remembered.map(\.name).joined(separator: ", ")) to turn off again at the next launch") }
     }
 
+    /// An explicit Turn On for a screen that is not held off but is remembered (or whose turn-off is still pending): forget it.
+    /// Its name when something was forgotten.
+    func forgetRemembered(_ key: String) -> String? {
+        guard let r = remembered.first(where: { $0.key == key }) else { return nil }
+        remembered.removeAll { $0.key == key }; persist()
+        Log.write("display off: \(r.name) will not be turned off again at launch (turned on by the user)")
+        return r.name
+    }
+
+    /// Names and keys of the screens remembered as off and not yet turned off again.
+    var rememberedScreens: [(name: String, key: String)] { remembered.map { ($0.name, $0.key) } }
+
     /// Turns off again the remembered screens that are now seen active and identified, never leaving no screen with a picture
     /// (DisplayOff.rememberedStep). A screen not seen yet, or the last one showing, is tried again at the next screen change and at
     /// the timed retries after launch; the memory stays in the file until it applies, expires, or the user turns the screen on.
@@ -495,6 +509,10 @@ enum DisplaySleep {
             MainActor.assumeIsolated { ScreenOff.restoringAtQuit = true; ScreenOff.shared.rememberAtQuit(); ScreenOff.shared.restoreAll("Daylit is quitting") }
         }
         // The displays woke (also from display sleep alone, which didWake does not cover): look again once they have settled.
+        // Logout, restart and shutdown: seen before the terminate that follows.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main) { _ in
+            ScreenOff.endedByTheSystem = true
+        }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { _ in
             for t in [2.0, 8] { DispatchQueue.main.asyncAfter(deadline: .now() + t) { MainActor.assumeIsolated { ScreenOff.shared.screensChanged(why: "displays woke") } } }
         }
