@@ -15,6 +15,7 @@ import DaylitCore
     static var busy: Set<String> = []          // monitors with a write under way
     static var probing: Set<String> = []       // monitors with a read under way: probes never overlap
     static var applied: [String: Int] = [:]    // what the monitor last reported or took
+    static var told: Set<String> = []          // monitors whose failed write the user was told about (once per run of failures)
     static let maxProbes = 3
     /// Discovery reads, one at a time, behind everything the user does (writes stay on the model's DDC queue).
     static let probeQ = DispatchQueue(label: "ddc.volume-probe", qos: .utility)
@@ -76,9 +77,10 @@ extension Daylit {
             let ok = DDC.setVolume(uuid, percent: v, max: max)
             Task { @MainActor in
                 VolumeState.busy.remove(uuid)
-                if ok { VolumeState.applied[uuid] = v }
+                if ok { VolumeState.applied[uuid] = v; VolumeState.told.remove(uuid) }
                 else {
                     Log.write("volume: \(label) did not take \(v)%")
+                    if VolumeState.told.insert(uuid).inserted { HUD.message(ActionFeedback.volumeFailed(monitor: label)) }
                     if VolumeState.want[uuid] == nil, let i = self.mons.firstIndex(where: { $0.uuid == uuid }), let a = VolumeState.applied[uuid] { self.mons[i].volume = a }
                 }
                 self.pumpVolume(uuid)

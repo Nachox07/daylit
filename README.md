@@ -169,6 +169,8 @@ and when night starts, and shows each step with the numbers right now
   macOS (`m1ddc` cannot read that list) trusts your list ([details](docs/setup.md#switching-the-monitors-input)).
 - **Monitor volume**: a speaker slider in the monitor's card and `⌃⌥⌘→/←` (Windows `Ctrl+Alt+Right/Left`) keys, over DDC/CI, only
   for monitors that report a volume ([details](docs/setup.md#monitor-volume)).
+- **Failures say so**: when a monitor does not take an input switch, a volume change or a turn off/on, the on-screen
+  indicator shows one plain sentence with the next step (usually: check DDC/CI in the monitor's menu), for a few seconds.
 - **Turn a monitor's picture off and keep its USB on**: the monitor's power button also kills its USB hub (webcam, Ethernet).
   *Turn Off (Keep USB)* in the gear menu (under the monitor's name when there are several), `⌃⌥⌘O` / `Ctrl+Alt+O` and on macOS `Daylit --display off <screen>` take the screen out
   of the desktop instead, so it goes to standby with USB on. Macs use a private call, Windows detaches the display; the last

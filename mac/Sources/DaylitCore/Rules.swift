@@ -1005,3 +1005,28 @@ public struct DeviceWake {
     /// A keyboard or mouse appeared. True when the screens should wake: it is one that went away during this sleep.
     public mutating func added(_ id: String) -> Bool { enabled && sleeping && armed.remove(id) != nil }
 }
+
+/// What the on-screen indicator says when a hardware action from the menu or a shortcut does not work (the same words on
+/// both apps: tests/parity/action-feedback.json). One short plain sentence, then the next step. "DDC/CI" is the name monitors
+/// give this switch in their own menu.
+public enum ActionFeedback {
+    /// The monitor did not take an input switch. `input` is the name the menu showed.
+    public static func inputFailed(monitor: String, input: String) -> String {
+        "\(monitor) didn't switch to \(input). Check that DDC/CI is on in the monitor's menu."
+    }
+
+    /// The monitor did not take a volume change.
+    public static func volumeFailed(monitor: String) -> String {
+        "\(monitor) didn't change its volume. Check that DDC/CI is on in the monitor's menu."
+    }
+
+    /// Turning a screen off (or back on) failed. `reason` is the specific sentence the check gave, when there is one: it wins.
+    public static func pictureFailed(turningOn: Bool, monitor: String, reason: String?) -> String {
+        if let r = reason?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty { return r }
+        return turningOn ? "\(monitor) didn't turn back on. Try again, or unplug and replug its cable."
+                         : "\(monitor) didn't turn off. Try again in a moment."
+    }
+
+    /// How long the message stays: time to read it, 3 to 8 seconds.
+    public static func holdSeconds(_ text: String) -> Double { min(8, max(3, Double(text.count) * 0.06)) }
+}

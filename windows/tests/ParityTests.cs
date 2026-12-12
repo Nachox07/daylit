@@ -27,6 +27,7 @@ public class ParityTests {
         ["shortcuts.json"] = ShortcutCases,
         ["sleep-screens.json"] = SleepScreensCases,
         ["push-status.json"] = PushStatusCases,
+        ["action-feedback.json"] = ActionFeedbackCases,
     };
 
     /// Every file in tests/parity runs: one with no runner fails, so a new area cannot be skipped by accident.
@@ -152,6 +153,14 @@ public class ParityTests {
             default: throw new UnknownFunction(fn);
         }
     }
+
+    static JsonNode? ActionFeedbackCases(string fn, JsonObject i) => fn switch {
+        "inputFailed" => ActionFeedback.InputFailed(Str(i["monitor"]), Str(i["input"])),
+        "volumeFailed" => ActionFeedback.VolumeFailed(Str(i["monitor"])),
+        "pictureFailed" => ActionFeedback.PictureFailed(Bool(i["turningOn"]), Str(i["monitor"]), OptStr(i["reason"])),
+        "holdSeconds" => ActionFeedback.HoldSeconds(new string('x', Int(i["length"]))),
+        _ => throw new UnknownFunction(fn),
+    };
 
     static JsonNode? MotionCases(string fn, JsonObject i) {
         static double R6(double v) => Math.Round(v, 6, MidpointRounding.AwayFromZero);

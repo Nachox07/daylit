@@ -593,13 +593,39 @@ sealed class Osd : Window {
         };
     }
 
+    /// Says a sentence where the level bar would be (a hardware action that did not work): no bar, no percent, longer on
+    /// screen so it can be read. `gdi` empty: the main screen. Always on the UI thread.
+    public void Message(string text, string gdi) {
+        SetMode(message: true);
+        panel.Background = Palette.Osd; panel.BorderBrush = Palette.CardBorder;
+        Foreground = Palette.Text; label.Text = text;
+        hideT.Interval = TimeSpan.FromSeconds(ActionFeedback.HoldSeconds(text));
+        Present(gdi);
+    }
+
+    /// The bar and percent for a level, or (message) only the label as wrapped text.
+    void SetMode(bool message) {
+        pct.Visibility = bar.Visibility = icon.Visibility = message ? Visibility.Collapsed : Visibility.Visible;
+        label.TextWrapping = message ? TextWrapping.Wrap : TextWrapping.NoWrap;
+        label.TextTrimming = message ? TextTrimming.None : TextTrimming.CharacterEllipsis;
+        Width = message ? 340 : 260;
+    }
+
     public void Flash(string name, int v, string gdi) {
+        SetMode(message: false);
+        hideT.Interval = TimeSpan.FromSeconds(Motion.HoldSeconds);
         var motion = SystemParameters.ClientAreaAnimation;
         // Shown again (hidden or fading out), or another monitor: start at the new level, no glide from the old one.
         // Not Opacity: during the fade-in it is still low, and a held key would make the bar jump.
         var appearing = !IsVisible || fadingOut || gdi != shownOn;
         shownOn = gdi; fadingOut = false;
         Fill(name, v, animate: motion && !appearing);
+        Present(gdi, appearing, motion);
+    }
+
+    /// Fades the indicator in (or keeps it up) on the screen `gdi`, then lets it time out.
+    void Present(string gdi, bool appearing = true, bool motion = true) {
+        shownOn = gdi; fadingOut = false;
         if (appearing && motion) BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromSeconds(Motion.FadeInSeconds)) { EasingFunction = Glide.Ease });
         else { BeginAnimation(OpacityProperty, null); Opacity = 1; }
         if (!IsVisible) Show();

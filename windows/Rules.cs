@@ -1034,3 +1034,26 @@ sealed class DeviceWake {
     /// A keyboard or mouse appeared. True when the screens should wake: it is one that went away during this sleep.
     public bool Added(string id) => Enabled && Sleeping && armed.Remove(id);
 }
+
+/// What the on-screen indicator says when a hardware action from the menu or a shortcut does not work (the same words on
+/// both apps: tests/parity/action-feedback.json). One short plain sentence, then the next step. "DDC/CI" is the name monitors
+/// give this switch in their own menu.
+static class ActionFeedback {
+    /// The monitor did not take an input switch. `input` is the name the menu showed.
+    public static string InputFailed(string monitor, string input) =>
+        $"{monitor} didn't switch to {input}. Check that DDC/CI is on in the monitor's menu.";
+
+    /// The monitor did not take a volume change.
+    public static string VolumeFailed(string monitor) =>
+        $"{monitor} didn't change its volume. Check that DDC/CI is on in the monitor's menu.";
+
+    /// Turning a screen off (or back on) failed. `reason` is the specific sentence the check gave, when there is one: it wins.
+    public static string PictureFailed(bool turningOn, string monitor, string? reason) {
+        if (reason?.Trim() is { Length: > 0 } r) return r;
+        return turningOn ? $"{monitor} didn't turn back on. Try again, or unplug and replug its cable."
+                         : $"{monitor} didn't turn off. Try again in a moment.";
+    }
+
+    /// How long the message stays: time to read it, 3 to 8 seconds.
+    public static double HoldSeconds(string text) => Math.Min(8, Math.Max(3, text.Length * 0.06));
+}
