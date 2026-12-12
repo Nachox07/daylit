@@ -43,13 +43,13 @@ public class ColorUndoTests {
 
     /// A fake Windows: the monitor's default, associations, per-user switch and preset, with switches for refusing a step.
     sealed class FakeOs : IColorOs {
-        public string? Default; public bool Readable = true, PerUser = true;
+        public string? Default; public bool Readable = true, PerUser = true, PerUserAnswers = true;
         public List<string> Assoc = new(); public int? Preset; public bool PresetAnswers = true;
-        public bool DisassociateStuck, PerUserStuck, PresetStuck;
+        public bool DisassociateStuck, PerUserStuck, PresetStuck, RefuseDefault;
         public List<string> Calls = new();
         public (bool Readable, string? Name) CurrentDefault() => (Readable, Default);
-        public bool PerUserOn() => PerUser;
-        public bool SetDefault(string file) { Calls.Add("default " + file); Default = file; return true; }
+        public bool? PerUserOn() => PerUserAnswers ? PerUser : null;
+        public bool SetDefault(string file) { Calls.Add("default " + file); if (RefuseDefault) return false; Default = file; return true; }
         public List<string>? Associated() => [.. Assoc];
         public bool Disassociate(string file) { Calls.Add("disassociate " + file); if (!DisassociateStuck) Assoc.Remove(file); return true; }
         public bool SetPerUser(bool on) { Calls.Add("peruser " + on); if (!PerUserStuck) PerUser = on; return true; }
@@ -81,10 +81,33 @@ public class ColorUndoTests {
         Assert.Contains("per-user", ColorRestorer.Run(u, os));
     }
 
+    [Fact] public void RestoreKeepsTheRecordWhenThePerUserQueryFails() {
+        var u = Rec(); u.PerUserWas = false; u.DefaultWas = null; var os = Os(); os.PerUserAnswers = false;
+        Assert.Equal(RestoreKind.RetryLater, ColorRestorer.RunKind(u, os).Kind);
+        Assert.False(u.IsEmpty);
+    }
+
+    [Fact] public void ARefusedPutBackLeavesDaylitsProfileAssociatedAndTheRecordIntact() {
+        var u = Rec(); var os = Os(); os.RefuseDefault = true;
+        Assert.Equal(RestoreKind.Failed, ColorRestorer.RunKind(u, os).Kind);
+        Assert.DoesNotContain(os.Calls, c => c.StartsWith("disassociate"));
+        Assert.Equal("mine.icm", u.Last);
+        Assert.Equal(["mine.icm"], u.Added);
+    }
+
+    [Fact] public void ABrokenProfilePartDoesNotStopThePresetBeingPutBack() {
+        var u = Rec(); var os = Os(); os.Readable = false;
+        Assert.NotNull(ColorRestorer.Run(u, os));
+        Assert.Equal(5, os.Preset);
+        Assert.Null(u.PresetLast);
+        Assert.Equal("mine.icm", u.Last);   // still to be tried
+    }
+
     [Fact] public void RestoreKeepsTheRecordWhenTheMonitorCannotBeRead() {
         var u = Rec(); var os = Os(); os.Readable = false;
         Assert.NotNull(ColorRestorer.Run(u, os));
-        Assert.Empty(os.Calls);
+        Assert.DoesNotContain(os.Calls, c => !c.StartsWith("preset"));   // the profile is untouched; the preset part is independent
+        Assert.Equal("mine.icm", u.Last);
         Assert.False(u.IsEmpty);
     }
 

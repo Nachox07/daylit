@@ -161,6 +161,11 @@ enum ColorProfiles {
         all[uuid] = ["before": previous[uuid]?["before"] ?? before?.absoluteString ?? "", "lastURL": option.url.standardizedFileURL.path]
         saveUndo(all)   // remembered before the write
         guard setCustom(option.url, uuid: uuid) else { saveUndo(previous); return .refused("ColorSync refused it") }
+        // What ColorSync shows now is what a later restore compares with, not what was asked for.
+        let shown = customDefault(uuid: uuid)
+        if shown.readable, let path = shown.url?.standardizedFileURL.path, path != option.url.standardizedFileURL.path {
+            var all2 = undo(); all2[uuid]?["lastURL"] = path; saveUndo(all2)
+        }
         return .done
     }
 

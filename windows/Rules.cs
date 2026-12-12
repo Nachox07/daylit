@@ -688,32 +688,6 @@ static class ColorRule {
         && header.AsSpan(16, 4).SequenceEqual("RGB "u8);
 }
 
-/// The OS side of putting a profile back, so the order of steps can be tested with a fake.
-interface IColorProfileAccess {
-    /// The monitor's profile now, comparable by name; `Readable` is false when the OS did not answer.
-    (bool Readable, string? Name) Current();
-    /// Makes `name` the monitor's profile (null: the system's own); true when the OS took it.
-    bool Put(string? name);
-}
-
-/// Putting back the profile Daylit changed. `Done` means the record may be deleted: nothing to put back (the user changed
-/// it themselves) or the original is in place and was read back. Anything else keeps the record.
-static class ColorRestore {
-    public enum Kind { Done, RetryLater, Failed }
-    public sealed record Result(Kind Kind, string? Why = null);
-    public static Result Profile(string? last, string? before, IColorProfileAccess access) {
-        var now = access.Current();
-        switch (ColorRule.RestoreStep(last, now.Name, now.Readable)) {
-            case ColorRule.RestoreStepKind.Keep: return new(Kind.RetryLater);
-            case ColorRule.RestoreStepKind.Drop: return new(Kind.Done);
-        }
-        if (!access.Put(before)) return new(Kind.Failed, "the system refused it");
-        var back = access.Current();
-        if (!back.Readable) return new(Kind.RetryLater);
-        return ColorRule.RestoredAs(before, back.Name) ? new(Kind.Done) : new(Kind.Failed, "the display did not show the original profile afterwards");
-    }
-}
-
 /// Dimming below the monitor's own lowest level (config `dimBelow`, 0–90, default 0 = off). One scale per
 /// monitor, 0–100 as the slider and the automatic levels already use it, that continues below hardware 0:
 /// the scale covers `dimBelow` extra points of software dimming, then the 100 points of hardware level.

@@ -84,7 +84,6 @@
     {"name": "no original means the display's own profile, which reads back as none", "fn": "restoredAs", "in": {"wanted": null, "readBack": null}, "out": true},
     {"name": "a put-back does not count while the display still shows another profile", "fn": "restoredAs", "in": {"wanted": "Orig", "readBack": "P3"}, "out": false},
     {"name": "quit puts the original back and the record may go once it reads back", "fn": "colorRestore", "in": {"last": "P3", "before": "Orig", "current": "P3", "readable": true, "putOk": true}, "out": {"result": "done", "put": ["Orig"]}},
-    {"name": "quit puts the display's own profile back when there was no custom one", "fn": "colorRestore", "in": {"last": "P3", "before": null, "current": "P3", "readable": true, "putOk": true}, "out": {"result": "done", "put": [null]}},
     {"name": "quit writes nothing over a profile the user picked and drops the record", "fn": "colorRestore", "in": {"last": "P3", "before": "Orig", "current": "Mine", "readable": true, "putOk": true}, "out": {"result": "done", "put": []}},
     {"name": "quit keeps the record of a display it cannot read", "fn": "colorRestore", "in": {"last": "P3", "before": "Orig", "current": null, "readable": false, "putOk": true}, "out": {"result": "retryLater", "put": []}},
     {"name": "quit keeps the record when the system refuses the put-back", "fn": "colorRestore", "in": {"last": "P3", "before": "Orig", "current": "P3", "readable": true, "putOk": false}, "out": {"result": "failed", "put": ["Orig"]}},

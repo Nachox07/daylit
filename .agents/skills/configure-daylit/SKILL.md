@@ -69,7 +69,7 @@ first start (Settings → Home Assistant → *Token…* to change it); on macOS 
    Quitting restores screens Daylit turned off and the color tables it changed for software dimming.
    On macOS it also removes its virtual screens. It also puts back the profiles Daylit changed (on Windows the color
    preset too) for each connected monitor and deletes its record only after reading the original back; the log
-   says `color: … not put back at quit` for a monitor it could not do.
+   says `color: … not put back at quit` for a monitor it could not do (not connected, turned off, in HDR on Windows).
 5. **Reset the profile by hand if the log said it was not put back.** On macOS, have the user select the monitor
    in System Settings → **Displays** → **Color profile** and choose its original or recommended
    profile. On Windows, have them turn off HDR temporarily for that monitor if it is on. In

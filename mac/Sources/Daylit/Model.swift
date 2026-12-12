@@ -147,7 +147,12 @@ import DaylitCore
         }
         // Quit puts the display's colour tables back at once (macOS also does when the process ends, crash included).
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { Gamma.restoreAll(); self.restoreColorAtQuit() }
+            MainActor.assumeIsolated {
+                Gamma.restoreAll()
+                // A signal, an update restart or a logout is not the user's Quit: the next launch writes the saved choice again, so
+                // putting the profile back now would only flash the screen. The records stay for the next Quit or a cleared choice.
+                if ScreenOff.userQuit { self.restoreColorAtQuit() } else { Log.write("color: profiles left as they are (the system ended Daylit); records kept") }
+            }
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in self.screensChanged(); TVMode.shared.screensChanged() }
