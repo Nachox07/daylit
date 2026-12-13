@@ -934,6 +934,37 @@ public enum ShortcutRule {
     }
 }
 
+/// Which key was pressed while a shortcut box records: the ones with a job of their own, a modifier alone, or anything else.
+public enum ShortcutKeyKind: Sendable { case escape, tab, modifier, other }
+
+/// What a key press does while a shortcut box records (windows/Rules.cs is the twin; tests/parity/shortcuts.json holds the shared cases).
+public enum ShortcutKeyAction: String, Sendable { case record, cancel, moveFocus, ignore, rejectShift, rejectNoModifier }
+
+public enum ShortcutRecording {
+    /// The text shown for a recorded key: a symbol for the keys that have no printable character (so a screen reader never reads a
+    /// control character), otherwise the key's character in capitals. `code` is the virtual key code.
+    public static func keyName(code: Int, characters: String?) -> String {
+        let names: [Int: String] = [126: "↑", 125: "↓", 123: "←", 124: "→", 116: "⇞", 121: "⇟", 115: "↖", 119: "↘", 48: "⇥", 53: "⎋"]
+        if let n = names[code] { return n }
+        let c = (characters ?? "").uppercased()
+        return c.isEmpty || c.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) ? "?" : c
+    }
+
+    /// Escape alone cancels (the old shortcut stays, no error); Tab and Shift+Tab leave the field; a modifier alone waits for the key;
+    /// Shift is refused (it is added by the app for fine steps); a combination needs Ctrl or the platform key (Command / Windows), and Alt
+    /// too where it does not type characters (`altCounts`: Windows yes, macOS Option no). Escape or Tab with Ctrl, Alt or the platform key
+    /// is a combination like any other.
+    public static func classify(_ key: ShortcutKeyKind, ctrl: Bool, alt: Bool, shift: Bool, meta: Bool, altCounts: Bool) -> ShortcutKeyAction {
+        if key == .modifier { return .ignore }
+        let held = ctrl || alt || meta
+        if key == .tab && !held { return .moveFocus }
+        if key == .escape && !held && !shift { return .cancel }
+        if shift { return .rejectShift }
+        if !(ctrl || meta || (altCounts && alt)) { return .rejectNoModifier }
+        return .record
+    }
+}
+
 /// The shortcuts that cannot be changed, listed once for the Keyboard Shortcuts pane of Settings and the menus (windows/Rules.cs is the
 /// twin; tests/parity/shortcuts.json holds the shared cases). Both apps take the key's letter from here, so a window row and the
 /// key that really fires cannot drift. The modifiers are the platform's own (⌃⌥⌘ on macOS, Ctrl+Alt on Windows).
@@ -1031,12 +1062,16 @@ public enum TurnOffTarget {
     /// Which of `names` (the screens' names, in the caller's order) the target names: the first screen whose config entry the
     /// target is, by the same longest-match rule as MonitorMatch (`others`: the other entries' matches, so "Dell" does not take
     /// the screen that has its own "AW3821DW" entry). `label`: the target entry's label, which a screen turned off under that
-    /// label (Windows records it) also answers to. Nil when there is no target or no screen it names.
+    /// label (Windows records it) also answers to, unless another entry wins that screen. Nil when there is no target or no screen it names.
     public static func index(target: String?, label: String? = nil, others: [String] = [], names: [String]) -> Int? {
         guard let t = target?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
         let l = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let matches = [t] + others.filter { $0.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(t) != .orderedSame }
-        return names.firstIndex { n in MonitorMatch.best(name: n, matches: matches) == 0 || (!l.isEmpty && n.caseInsensitiveCompare(l) == .orderedSame) }
+        let matches = [t] + others.filter { MonitorMatch.fold($0) != MonitorMatch.fold(t) }
+        // The label answers only for a screen no other entry wins: the entry that wins a screen in the matcher owns its label.
+        return names.firstIndex { n in
+            let b = MonitorMatch.best(name: n, matches: matches)
+            return b == 0 || (b == nil && !l.isEmpty && MonitorMatch.fold(n) == MonitorMatch.fold(l))
+        }
     }
 
     /// What the picker stores for a screen: its config entry's `match`, else its own name.
@@ -1090,6 +1125,13 @@ public enum Motion {
 /// and waking the screens when a keyboard or mouse that went away comes back. `windows/Rules.cs` (`SleepScreensRule`) is the
 /// twin; tests/parity/sleep-screens.json runs the same cases on both.
 public enum SleepScreensRule {
+    /// Sleep Screens runs on the config in use (the last one that loaded), never on a fresh read of the file: a half-synced
+    /// or broken file would otherwise turn the user's delay and wake setting into defaults. Nil: nothing loaded yet.
+    public static func settings(inUse: Config?) -> (delay: Int, wakeOnDevices: Bool) {
+        let c = inUse ?? Config()
+        return (c.sleepDelay, c.wakeOnDevices)
+    }
+
     public static let defaultDelay = 5
     public static let maxDelay = 60
     /// Screens that wake this soon after being put to sleep were woken by accident (a touch or nudge right after the click).

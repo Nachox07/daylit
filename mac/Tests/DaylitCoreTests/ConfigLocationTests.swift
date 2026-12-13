@@ -21,11 +21,18 @@ final class ConfigLocationTests: XCTestCase {
         try d.write(to: u)
     }
     func read(_ u: URL) -> Data? { try? Data(contentsOf: u) }
+    /// The files turning iCloud off made from a different local file.
+    func backups(_ prefix: String = "config.before-icloud-off") -> [URL] {
+        let names = (try? fm.contentsOfDirectory(atPath: loc().local.deletingLastPathComponent().path)) ?? []
+        return names.filter { $0.hasPrefix(prefix) }.sorted()
+            .map { loc().local.deletingLastPathComponent().appendingPathComponent($0) }
+    }
 
     func testThePathsAreUnderTheHomeFolder() {
         XCTAssertEqual(loc().local.path, home.path + "/.config/daylit/config.json")
         XCTAssertEqual(loc().iCloud.path, home.path + "/Library/Mobile Documents/com~apple~CloudDocs/Daylit/config.json")
-        XCTAssertEqual(loc().backup.path, home.path + "/.config/daylit/config.local-backup.json")
+        let t = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertTrue(loc().newBackup(prefix: "config.local-backup", now: t).lastPathComponent.hasPrefix("config.local-backup-"))
     }
 
     func testWithoutICloudDriveTheSwitchIsBlockedAndTheLocalFileIsUsed() {
@@ -61,7 +68,7 @@ final class ConfigLocationTests: XCTestCase {
         XCTAssertEqual(try loc().moveToICloud(), .copiedLocal)
         XCTAssertEqual(read(loc().iCloud), sun)
         XCTAssertEqual(read(loc().local), sun, "the local file stays")
-        XCTAssertFalse(fm.fileExists(atPath: loc().backup.path))
+        XCTAssertTrue(backups("config.local-backup").isEmpty)
     }
 
     func testWithNoFileAnywhereNothingIsCreated() throws {
@@ -76,7 +83,7 @@ final class ConfigLocationTests: XCTestCase {
         try put(off, loc().local)
         XCTAssertEqual(try loc().moveToICloud(), .adopted(backedUp: true, downloading: false))
         XCTAssertEqual(read(loc().iCloud), sun, "the iCloud copy is not overwritten")
-        XCTAssertEqual(read(loc().backup), off)
+        XCTAssertEqual(backups("config.local-backup").compactMap { read($0) }, [off])
     }
 
     func testTheSameFileNeedsNoBackup() throws {
@@ -84,7 +91,7 @@ final class ConfigLocationTests: XCTestCase {
         try put(sun, loc().iCloud)
         try put(sun, loc().local)
         XCTAssertEqual(try loc().moveToICloud(), .adopted(backedUp: false, downloading: false))
-        XCTAssertFalse(fm.fileExists(atPath: loc().backup.path))
+        XCTAssertTrue(backups("config.local-backup").isEmpty)
     }
 
     func testAnEvictedICloudCopyIsAdoptedAndTheLocalFileKept() throws {
@@ -93,8 +100,37 @@ final class ConfigLocationTests: XCTestCase {
         try put(off, loc().local)
         XCTAssertEqual(ConfigLocation.state(of: loc().iCloud), .evicted)
         XCTAssertEqual(try loc().moveToICloud(), .adopted(backedUp: true, downloading: true))
-        XCTAssertEqual(read(loc().backup), off)
+        XCTAssertEqual(backups("config.local-backup").compactMap { read($0) }, [off])
         XCTAssertEqual(ConfigLocation.state(of: loc().iCloud), .evicted, "the placeholder is not replaced")
+    }
+
+    func testAdoptingTwiceNeverOverwritesTheFirstLocalBackup() throws {
+        try turnOnICloudDrive()
+        try put(sun, loc().iCloud)
+        try put(off, loc().local)
+        let t = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(try loc().moveToICloud(now: t), .adopted(backedUp: true, downloading: false))
+        let mine = Data(#"{ "source": "off", "pauseOnBattery": false }"#.utf8)
+        try put(mine, loc().local)
+        XCTAssertEqual(try loc().moveToICloud(now: t), .adopted(backedUp: true, downloading: false))
+        XCTAssertEqual(Set(backups("config.local-backup").compactMap { read($0) }), [off, mine])
+    }
+
+    func testTurningOnRefusesWhenTheLocalFileCannotBeRead() throws {
+        try turnOnICloudDrive()
+        try put(off, loc().local)
+        try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: loc().local.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: loc().local.path) }
+        for there in [false, true] {   // first Mac (no iCloud copy) and next Mac (a copy to adopt)
+            if there { try put(sun, loc().iCloud) }
+            XCTAssertThrowsError(try loc().moveToICloud()) {
+                guard case ConfigLocation.MoveError.localUnreadable = $0 else { return XCTFail("\($0)") }
+            }
+        }
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: loc().local.path)
+        XCTAssertEqual(read(loc().local), off)
+        XCTAssertEqual(read(loc().iCloud), sun, "the iCloud copy is not replaced")
+        XCTAssertTrue(backups("config.local-backup").isEmpty)
     }
 
     func testThePlaceholderNameIsICloudDrives() {
@@ -105,15 +141,133 @@ final class ConfigLocationTests: XCTestCase {
         try turnOnICloudDrive()
         try put(sun, loc().iCloud)
         try put(off, loc().local)
-        XCTAssertEqual(try loc().moveToLocal(), .copiedBack)
+        XCTAssertEqual(try loc().moveToLocal(), .copiedBack(backedUp: true))
         XCTAssertEqual(read(loc().local), sun)
         XCTAssertEqual(read(loc().iCloud), sun, "the other Macs keep theirs")
+    }
+
+    func testTurningOffRefusesACloudCopyThatIsNotValidAndKeepsTheLocalFile() throws {
+        try turnOnICloudDrive()
+        try put(Data("{ half written".utf8), loc().iCloud)
+        try put(off, loc().local)
+        XCTAssertThrowsError(try loc().moveToLocal()) {
+            guard case ConfigLocation.MoveError.cloudCopyInvalid = $0 else { return XCTFail("\($0)") }
+        }
+        XCTAssertEqual(read(loc().local), off)
+        XCTAssertTrue(backups().isEmpty)
+    }
+
+    func testTurningOffRefusesACloudCopyThatFailsValidation() throws {
+        try turnOnICloudDrive()
+        try put(Data(#"{ "source": "sun", "location": { "latitude": 100, "longitude": 0 } }"#.utf8), loc().iCloud)
+        try put(off, loc().local)
+        XCTAssertThrowsError(try loc().moveToLocal())
+        XCTAssertEqual(read(loc().local), off)
+    }
+
+    func testTurningOffBacksUpADifferentLocalFileBeforeReplacingIt() throws {
+        try turnOnICloudDrive()
+        try put(sun, loc().iCloud)
+        try put(off, loc().local)
+        XCTAssertEqual(try loc().moveToLocal(), .copiedBack(backedUp: true))
+        XCTAssertEqual(backups().count, 1)
+        XCTAssertEqual(read(backups()[0]), off)
+        XCTAssertEqual(read(loc().local), sun)
+    }
+
+    func testTurningOffWithTheSameLocalFileMakesNoBackup() throws {
+        try turnOnICloudDrive()
+        try put(sun, loc().iCloud)
+        try put(sun, loc().local)
+        XCTAssertEqual(try loc().moveToLocal(), .copiedBack(backedUp: false))
+        XCTAssertTrue(backups().isEmpty)
+    }
+
+    func testTheStarterIsWrittenOnlyWhenThereIsNoFileAndNoPendingDownload() throws {
+        let u = loc().local
+        XCTAssertEqual(ConfigLocation.openAction(for: u), .writeStarter)
+        try put(Data(), ConfigLocation.placeholder(for: u))
+        XCTAssertEqual(ConfigLocation.openAction(for: u), .waitForDownload)
+        try put(sun, u)
+        XCTAssertEqual(ConfigLocation.openAction(for: u), .openExisting)
+    }
+
+    func testASecondTurnOffNeverOverwritesTheFirstBackup() throws {
+        try turnOnICloudDrive()
+        try put(sun, loc().iCloud)
+        try put(off, loc().local)
+        let t = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(try loc().moveToLocal(now: t), .copiedBack(backedUp: true))
+        // The local file is now `sun`; the user edits it, turns iCloud on and off again, in the same second even.
+        let mine = Data(#"{ "source": "off", "pauseOnBattery": false }"#.utf8)
+        try put(mine, loc().local)
+        XCTAssertEqual(try loc().moveToLocal(now: t), .copiedBack(backedUp: true))
+        let b = backups()
+        XCTAssertEqual(b.count, 2)
+        XCTAssertEqual(Set(b.compactMap { read($0) }), [off, mine])
+    }
+
+    func testTurningOffRefusesWhenTheLocalFileCannotBeRead() throws {
+        try turnOnICloudDrive()
+        try put(sun, loc().iCloud)
+        try put(off, loc().local)
+        try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: loc().local.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: loc().local.path) }
+        XCTAssertThrowsError(try loc().moveToLocal()) {
+            guard case ConfigLocation.MoveError.localUnreadable = $0 else { return XCTFail("\($0)") }
+        }
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: loc().local.path)
+        XCTAssertEqual(read(loc().local), off)
+        XCTAssertTrue(backups().isEmpty)
+    }
+
+    func testTurningOffRefusesACloudCopyWhoseSourceCannotResolve() throws {
+        try turnOnICloudDrive()
+        try put(Data(#"{ "source": "sun" }"#.utf8), loc().iCloud)   // sun mode, no location
+        try put(off, loc().local)
+        XCTAssertThrowsError(try loc().moveToLocal()) {
+            guard case ConfigLocation.MoveError.cloudCopyInvalid = $0 else { return XCTFail("\($0)") }
+        }
+        XCTAssertEqual(read(loc().local), off)
+    }
+
+    func testTurningOffAcceptsAWorkingConfigThatKeepsPerMonitorHomeAssistantEntities() throws {
+        // Source switched to the sun, with a valid location; Settings keeps the monitor's HA entities in the file.
+        let working = Data(#"""
+        { "source": "sun", "location": { "latitude": 51.48, "longitude": 0.0 },
+          "monitors": [ { "match": "X", "homeAssistant": { "day": "input_number.a", "blindDown": "input_number.b", "night": "input_number.c" } } ] }
+        """#.utf8)
+        try turnOnICloudDrive()
+        try put(working, loc().iCloud)
+        try put(off, loc().local)
+        XCTAssertEqual(try loc().moveToLocal(), .copiedBack(backedUp: true))
+        XCTAssertEqual(read(loc().local), working)
+    }
+
+    func testTheStarterNeverReplacesAFileThatAppearedMeanwhile() throws {
+        let u = loc().local
+        try put(sun, u)   // the download finished between the check and the write
+        XCTAssertEqual(try ConfigLocation.createStarter(off, at: u), .existed)
+        XCTAssertEqual(read(u), sun)
+    }
+
+    func testTheStarterIsWrittenWhenNothingIsThere() throws {
+        let u = loc().local
+        XCTAssertEqual(try ConfigLocation.createStarter(off, at: u), .written)
+        XCTAssertEqual(read(u), off)
+    }
+
+    func testTheStarterWaitsWhenADownloadIsPending() throws {
+        let u = loc().local
+        try put(Data(), ConfigLocation.placeholder(for: u))
+        XCTAssertEqual(try ConfigLocation.createStarter(off, at: u), .downloading)
+        XCTAssertNil(read(u))
     }
 
     func testTurningOffCreatesTheLocalFolder() throws {
         try turnOnICloudDrive()
         try put(sun, loc().iCloud)
-        XCTAssertEqual(try loc().moveToLocal(), .copiedBack)
+        XCTAssertEqual(try loc().moveToLocal(), .copiedBack(backedUp: false))
         XCTAssertEqual(read(loc().local), sun)
     }
 
@@ -244,5 +398,48 @@ final class OpenedTests: XCTestCase {
         try FileManager.default.createDirectory(at: f, withIntermediateDirectories: false)
         let bad = ConfigLocation.open(at: f)
         XCTAssertTrue(bad.blockedReason?.hasPrefix("config.json could not be read (") == true)
+    }
+}
+
+/// Sleep Screens runs on the config in use, never on a fresh read of the file.
+final class SleepScreensSettingsTests: XCTestCase {
+    func testSettingsComeFromTheConfigInUse() {
+        let (c, _) = Config.parse(Data(#"{ "sleepScreens": { "delay": 12, "wakeOnDevices": false } }"#.utf8))
+        let s = SleepScreensRule.settings(inUse: c)
+        XCTAssertEqual(s.delay, 12)
+        XCTAssertFalse(s.wakeOnDevices)
+    }
+
+    func testWithNothingLoadedYetTheDefaultsApply() {
+        let s = SleepScreensRule.settings(inUse: nil)
+        XCTAssertEqual(s.delay, SleepScreensRule.defaultDelay)
+        XCTAssertTrue(s.wakeOnDevices)
+    }
+
+    func testABrokenFileLeavesTheLastGoodSettingsInUse() throws {
+        let (good, _) = Config.parse(Data(#"{ "sleepScreens": { "delay": 12 } }"#.utf8))
+        let f = FileManager.default.temporaryDirectory.appendingPathComponent("daylit-sleep-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: f) }
+        try Data("{ half written".utf8).write(to: f)
+        let r = Config.reload(from: f, lastGood: good)
+        XCTAssertTrue(r.kept)
+        XCTAssertEqual(SleepScreensRule.settings(inUse: r.config).delay, 12)
+    }
+}
+
+final class ConfigProblemsTests: XCTestCase {
+    func problems(_ json: String) -> [String] {
+        let (c, err) = Config.parse(Data(json.utf8))
+        return (c ?? Config()).problems(parseError: err)
+    }
+    func testAGoodConfigHasNoProblems() { XCTAssertEqual(problems(#"{ "source": "off" }"#), []) }
+    func testSunWithoutALocationIsAProblem() { XCTAssertFalse(problems(#"{ "source": "sun" }"#).isEmpty) }
+    func testAParseErrorIsAProblem() { XCTAssertFalse(problems(#"{ "source": "off", "location": { "latitude": 100, "longitude": 0 } }"#).isEmpty) }
+    func testAMonitorWithHomeAssistantEntitiesNeedsThatSource() {
+        let j = #"{ "source": "off", "monitors": [ { "match": "X", "homeAssistant": { "day": "input_number.a", "blindDown": "input_number.b", "night": "input_number.c" } } ] }"#
+        XCTAssertFalse(problems(j).isEmpty)
+    }
+    func testAnUnknownControlIsAProblem() {
+        XCTAssertFalse(problems(#"{ "source": "off", "monitors": [ { "match": "X", "control": "magic" } ] }"#).isEmpty)
     }
 }

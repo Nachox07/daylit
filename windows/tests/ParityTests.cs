@@ -34,6 +34,7 @@ public class ParityTests {
         ["redirects.json"] = RedirectCases,
         ["config-roundtrip.json"] = ConfigRoundTrip,
         ["numeric-inputs.json"] = NumericInputs,
+        ["cli-args.json"] = CliArgsCases,
     };
 
     /// Catch fixtures that are missing or have no runner.
@@ -294,8 +295,23 @@ public class ParityTests {
             case "targetIndex":
                 return TurnOffTarget.Index(OptStr(i["target"]), OptStr(i["label"]), i["others"]!.AsArray().Select(Str).ToList(), i["names"]!.AsArray().Select(Str).ToList());
             case "targetValue": return TurnOffTarget.Value(OptStr(i["match"]), Str(i["name"]));
+            case "recordKey": {
+                var kind = Str(i["key"]) switch { "escape" => ShortcutKeyKind.Escape, "tab" => ShortcutKeyKind.Tab, "modifier" => ShortcutKeyKind.Modifier, _ => ShortcutKeyKind.Other };
+                var act = ShortcutRecording.Classify(kind, Bool(i["ctrl"]), Bool(i["alt"]), Bool(i["shift"]), Bool(i["meta"]), Bool(i["altCounts"]));
+                return act switch {
+                    ShortcutKeyAction.Record => "record", ShortcutKeyAction.Cancel => "cancel", ShortcutKeyAction.MoveFocus => "moveFocus",
+                    ShortcutKeyAction.Ignore => "ignore", ShortcutKeyAction.RejectShift => "rejectShift", _ => "rejectNoModifier",
+                };
+            }
             default: throw new UnknownFunction(fn);
         }
+    }
+
+    static JsonNode? CliArgsCases(string fn, JsonObject i) {
+        var args = i["args"]!.AsArray().Select(Str).ToArray();
+        if (fn is not ("mac" or "windows")) throw new UnknownFunction(fn);
+        return CliArgs.Classify(args, windows: fn == "windows") switch {
+            CliDecision.App => "app", CliDecision.Command => "command", _ => "usage" };
     }
 
     static JsonNode? VolumeCases(string fn, JsonObject i) {
@@ -457,6 +473,8 @@ public class ParityTests {
             case "cardTitle": return MonitorMatch.CardTitle(Strs(i["names"]));
             case "parseNumber": return SettingsRule.ParseNumber(Str(i["text"])) is double pn ? JsonValue.Create(pn) : null;
             case "newEntryMatches": return new JsonArray(MonitorMatch.NewEntryMatches(Strs(i["names"]), Strs(i["existing"])).Select(x => (JsonNode?)JsonValue.Create(x)).ToArray());
+            case "bestMatch": return MonitorMatch.Best(Str(i["name"]), Strs(i["matches"])) is int bm ? JsonValue.Create(bm) : null;
+            case "matchNotes": return new JsonArray(MonitorMatch.Notes(Strs(i["names"]), Strs(i["matches"])).Select(x => (JsonNode?)JsonValue.Create(x)).ToArray());
             case "entryKey": return MonitorMatch.EntryKey(Str(i["name"]), Strs(i["matches"]));
             default: throw new UnknownFunction(fn);
         }

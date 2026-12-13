@@ -122,14 +122,17 @@ def cli_errors(read):
     rows = re.findall(r"^\| `([^`]+)` \| (Both|macOS|Windows) \|", table, re.M)
     documented = {platform: set().union(*(usage(row) for row, os in rows if os in ("Both", platform)))
                   for platform in PLATFORMS}
-    for platform, path in zip(PLATFORMS, ("mac/Sources/Daylit/Cli.swift", "windows/Cli.cs")):
+    for platform, path, args_path, flags_name in zip(
+            PLATFORMS, ("mac/Sources/Daylit/Cli.swift", "windows/Cli.cs"),
+            (CORE + "CliArgs.swift", "windows/CliArgs.cs"), ("macFlags", "WindowsFlags")):
         source = read(path)
         help_text = source.split('"""', 2)[1]
         commands = re.findall(r"^ +Daylit(?:\.exe)? ([-/].*?) {2,}", help_text, re.M)
         help_items = set().union(*(usage(command) for command in commands))
         docs = documented[platform]
         # Also compare help to dispatch, so a flag missing in both places still fails.
-        registry = re.search(r"\b(?:guard let cmd =|if \(cmd is not)[^\n]+", source)[0]
+        args_source = read(args_path)
+        registry = re.search(r"\bstatic (?:let|readonly)[^\n]*\b(?i:" + flags_name + r")\b[^\n]+", args_source)[0]
         parsed = set(re.findall(FLAG, registry))
         if platform == "macOS":
             for command, file in (("display", "DisplayOffCommand"), ("screen", "VirtualScreen"), ("usb", "UsbSwitch")):
@@ -139,7 +142,7 @@ def cli_errors(read):
             tv = re.search(r"enum Command:[^{]+\{\s*case ([a-z, ]+)", read(CORE + "TV.swift"))
             parsed.update(f"--tv {word.strip()}" for word in tv[1].split(","))
         else:
-            parsed.update(f"--display {word}" for word in re.findall(r'args\[1\]\.Equals\("(\w+)"', source))
+            parsed.update(f"--display {word}" for word in re.findall(r'args\[1\]\.Equals\("(\w+)"', args_source))
         for label, items in (("CLI documentation", docs), ("CLI dispatch", parsed)):
             for item in sorted(help_items - items):
                 yield f"{platform} help: {item} missing from {label}"

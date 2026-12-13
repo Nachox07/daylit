@@ -826,6 +826,38 @@ static class ShortcutRule {
     }
 }
 
+/// Which key was pressed while a shortcut box records: the ones with a job of their own, a modifier alone, or anything else.
+enum ShortcutKeyKind { Escape, Tab, Modifier, Other }
+
+/// What a key press does while a shortcut box records.
+enum ShortcutKeyAction { Record, Cancel, MoveFocus, Ignore, RejectShift, RejectNoModifier }
+
+/// The recording rule (mac/Sources/DaylitCore/Rules.swift is the twin; tests/parity/shortcuts.json holds the shared cases).
+static class ShortcutRecording {
+    /// Escape alone cancels (the old shortcut stays, no error); Tab and Shift+Tab leave the field; a modifier alone waits for the key;
+    /// Shift is refused (it is added by the app for fine steps); a combination needs Ctrl or the platform key (Command / Windows), and Alt
+    /// too where it does not type characters (`altCounts`: Windows yes, macOS Option no). Escape or Tab with Ctrl, Alt or the platform key
+    /// is a combination like any other.
+    public static ShortcutKeyAction Classify(ShortcutKeyKind key, bool ctrl, bool alt, bool shift, bool meta, bool altCounts) {
+        if (key == ShortcutKeyKind.Modifier) return ShortcutKeyAction.Ignore;
+        bool held = ctrl || alt || meta;
+        if (key == ShortcutKeyKind.Tab && !held) return ShortcutKeyAction.MoveFocus;
+        if (key == ShortcutKeyKind.Escape && !held && !shift) return ShortcutKeyAction.Cancel;
+        if (shift) return ShortcutKeyAction.RejectShift;
+        if (!(ctrl || meta || (altCounts && alt))) return ShortcutKeyAction.RejectNoModifier;
+        return ShortcutKeyAction.Record;
+    }
+
+    /// Which box gets the focus after an action in box `box` of `count`: null is a place outside every box. A box starts recording
+    /// when it takes the focus, so Escape must never land on another box (it would record the next key into it); Tab (WPF's own move)
+    /// may, because the user chose to enter that box.
+    public static int? FocusAfter(ShortcutKeyAction action, int box, int count) => action switch {
+        ShortcutKeyAction.Cancel => null,
+        ShortcutKeyAction.MoveFocus => box + 1 < count ? box + 1 : null,
+        _ => box,
+    };
+}
+
 /// The shortcuts that cannot be changed, listed once for the Keyboard shortcuts page of Settings and the menus (mac/Sources/DaylitCore/Rules.swift
 /// is the twin; tests/parity/shortcuts.json holds the shared cases). Both apps take the key's letter from here, so a window row and the
 /// key that really fires cannot drift. The modifiers are the platform's own (⌃⌥⌘ on macOS, Ctrl+Alt on Windows).
@@ -905,15 +937,18 @@ static class TurnOffTarget {
     /// Which of `names` (the screens' names, in the caller's order) the target names: the first screen whose config entry the
     /// target is, by the same longest-match rule as MonitorMatch (`others`: the other entries' matches, so "Dell" does not take
     /// the screen that has its own "AW3821DW" entry). `label`: the target entry's label, which a screen turned off under that
-    /// label (Windows records it) also answers to. Null when there is no target or no screen it names.
+    /// label (Windows records it) also answers to, unless another entry wins that screen. Null when there is no target or no screen it names.
     public static int? Index(string? target, string? label, IEnumerable<string?> others, IReadOnlyList<string> names) {
         var t = target?.Trim();
         if (string.IsNullOrEmpty(t)) return null;
         var l = label?.Trim() ?? "";
         var matches = new List<string?> { t };
-        matches.AddRange(others.Where(o => !string.Equals(o?.Trim(), t, StringComparison.OrdinalIgnoreCase)));
-        for (int i = 0; i < names.Count; i++)
-            if (MonitorMatch.Best(names[i], matches) == 0 || (l != "" && string.Equals(names[i], l, StringComparison.OrdinalIgnoreCase))) return i;
+        matches.AddRange(others.Where(o => MonitorMatch.Fold(o ?? "") != MonitorMatch.Fold(t)));
+        // The label answers only for a screen no other entry wins: the entry that wins a screen in the matcher owns its label.
+        for (int i = 0; i < names.Count; i++) {
+            var b = MonitorMatch.Best(names[i], matches);
+            if (b == 0 || (b == null && l != "" && MonitorMatch.Fold(names[i]) == MonitorMatch.Fold(l))) return i;
+        }
         return null;
     }
 

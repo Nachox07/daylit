@@ -209,6 +209,7 @@ struct VisualEffect: View {
         StatusController.shared = StatusController(model: m)
         TVMode.shared.model = m
         ScreenOff.shared.model = m
+        SleepScreens.shared.configInUse = { [weak m] in m?.config }
         ScreenOff.shared.recover()   // a screen an earlier Daylit left off comes back
         m.syncPowerHotkey()          // the lock is taken now: the first detection could not judge the shortcut
         ScreenOff.shared.listenForRequests()
