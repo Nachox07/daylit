@@ -38,6 +38,8 @@
     {"name": "a screen turned off under the entry's label answers to the target", "fn": "targetIndex", "in": {"target": "AW3821DW", "label": "Desk left", "others": [], "names": ["Desk left"]}, "out": 0},
     {"name": "the picker stores the entry's match", "fn": "targetValue", "in": {"match": "AW3821DW", "name": "Dell AW3821DW"}, "out": "AW3821DW"},
     {"name": "the picker stores the name of a screen with no entry", "fn": "targetValue", "in": {"match": null, "name": "Dell U2720Q"}, "out": "Dell U2720Q"},
-    {"name": "a blank match is no entry", "fn": "targetValue", "in": {"match": "  ", "name": "Dell U2720Q"}, "out": "Dell U2720Q"}
+    {"name": "a blank match is no entry", "fn": "targetValue", "in": {"match": "  ", "name": "Dell U2720Q"}, "out": "Dell U2720Q"},
+    {"name": "an exact target is the screen with that whole name", "fn": "targetIndex", "in": {"target": "=LG HDR", "label": null, "others": [], "names": ["LG HDR 4K", "LG HDR"]}, "out": 1},
+    {"name": "an exact target is not a longer name that contains it", "fn": "targetIndex", "in": {"target": "=LG HDR", "label": null, "others": [], "names": ["LG HDR 4K"]}, "out": null}
   ]
 }

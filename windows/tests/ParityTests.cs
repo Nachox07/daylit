@@ -455,6 +455,8 @@ public class ParityTests {
             case "cardTitle": return MonitorMatch.CardTitle(Strs(i["names"]));
             case "parseNumber": return SettingsRule.ParseNumber(Str(i["text"])) is double pn ? JsonValue.Create(pn) : null;
             case "newEntryMatches": return new JsonArray(MonitorMatch.NewEntryMatches(Strs(i["names"]), Strs(i["existing"])).Select(x => (JsonNode?)JsonValue.Create(x)).ToArray());
+            case "bestMatch": return MonitorMatch.Best(Str(i["name"]), Strs(i["matches"])) is int bm ? JsonValue.Create(bm) : null;
+            case "matchNotes": return new JsonArray(MonitorMatch.Notes(Strs(i["names"]), Strs(i["matches"])).Select(x => (JsonNode?)JsonValue.Create(x)).ToArray());
             case "entryKey": return MonitorMatch.EntryKey(Str(i["name"]), Strs(i["matches"]));
             default: throw new UnknownFunction(fn);
         }

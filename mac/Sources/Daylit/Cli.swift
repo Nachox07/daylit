@@ -124,6 +124,7 @@ import VirtualDisplay
                        "ports": (UsbSwitch.explicitTarget(u)?.ports ?? []) as Any, "uhubctl": (path ?? NSNull()) as Any] as [String: Any]
             }
         }
+        notes += MonitorMatch.notes(names: names, matches: (cfg.monitors ?? []).map(\.match))
         if !exists { notes.append("no config.json: Daylit runs with sliders and brightness keys only") }
         if (cfg.monitors ?? []).contains(where: { $0.control != "native" }) || cfg.monitors == nil, !DDC.available {
             notes.append(DDC.missingNote)

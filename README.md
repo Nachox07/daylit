@@ -239,7 +239,9 @@ iCloud bringing it over. macOS only: Windows keeps its own file.
 - **What stays on each Mac:** the Home Assistant token (in that Mac's keychain), levels set by hand,
   *Automatic*, linked monitors, and the switches in Settings → General (pause on battery, open at login) and the daylight switch for light/dark mode.
 - **Monitors match by name** (`match` is part of the display name), not by an id, so the same
-  model is found on every Mac. Everything else in the file is shared, `builtIn` and `ddcTool` too.
+  model is found on every Mac. The longest `match` that fits wins. Start a `match` with `=` for an exact
+  one (`"=LG HDR"` fits only a monitor named exactly `LG HDR`, not `LG HDR 4K`); it beats any partial match.
+  `--check-config` notes a `match` that fits several connected monitors. Everything else in the file is shared, `builtIn` and `ddcTool` too.
 - If the file is broken or still downloading, Daylit keeps the last settings that loaded and shows
   the problem. `DAYLIT_CONFIG`, when set, wins and turns the switch off.
 

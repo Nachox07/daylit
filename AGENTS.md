@@ -77,7 +77,7 @@ If SmartScreen shows "Windows protected your PC", tell the user to click **More 
                   "control": "sdr-white-level", "brightness": 82, "controllable": true } ] }
 ```
 
-Use `match` in the config (any case-insensitive part of `name`; the model number is the stable
+Use `match` in the config (any case-insensitive part of `name`, or `=` plus the whole name for an exact match; the model number is the stable
 choice). `controllable: false` means DDC/CI is off in the monitor's menu or the cable/dock blocks it.
 
 **macOS:**

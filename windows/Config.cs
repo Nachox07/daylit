@@ -266,16 +266,46 @@ sealed record SettingsEdit(string Source, double? Latitude, double? Longitude, I
 
 /// Which config entry a connected monitor belongs to: the longest `Match` (trimmed, case-insensitive, contained
 /// in the monitor's name) wins, so a "Dell" entry does not take the "Dell AW3821DW" that has its own entry.
-/// An empty match never matches; on equal length the first entry wins. Same rule as mac/ (DaylitCore/Config.swift).
+/// An empty match never matches; on equal length the first entry wins.
+/// An exact entry, `"=LG HDR"`, matches only the monitor whose whole name is that text (trimmed, case-insensitive), and beats
+/// every substring entry for it: use it when one monitor's name is part of another's. The rule never looks at which monitors
+/// are connected. Same rule as mac/ (DaylitCore/Config.swift).
 static class MonitorMatch {
     public static int? Best(string name, IEnumerable<string?> matches) {
         int? best = null; int length = 0, i = 0;
+        var n = name.Trim();
         foreach (var m in matches) {
             var t = m?.Trim();
-            if (!string.IsNullOrEmpty(t) && name.Contains(t, StringComparison.OrdinalIgnoreCase) && t.Length > length) { best = i; length = t.Length; }
+            if (ExactText(t) is { } x) {
+                if (x.Length > 0 && string.Equals(n, x, StringComparison.OrdinalIgnoreCase)) return i;   // an exact entry wins; the first of them
+            }
+            else if (!string.IsNullOrEmpty(t) && name.Contains(t, StringComparison.OrdinalIgnoreCase) && t.Length > length) { best = i; length = t.Length; }
             i++;
         }
         return best;
+    }
+
+    /// The name an exact entry stands for (`=LG HDR` gives `LG HDR`, may be empty), or null for an ordinary substring entry.
+    static string? ExactText(string? trimmedMatch) => trimmedMatch != null && trimmedMatch.StartsWith('=') ? trimmedMatch[1..].Trim() : null;
+
+    /// For `--check-config`: an entry whose match is part of several connected monitors' different names takes all of them, which is
+    /// rarely meant. Names the monitors and the exact form that pins an entry to one of them. Read-only; nothing else uses the names.
+    public static List<string> Notes(IReadOnlyList<string> names, IReadOnlyList<string?> matches) {
+        var users = new SortedDictionary<int, List<string>>(); var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var n in names) {
+            if (!seen.Add(n.Trim())) continue;
+            if (Best(n, matches) is int b && ExactText(matches[b]?.Trim()) == null) { if (!users.TryGetValue(b, out var u)) users[b] = u = []; u.Add(n); }
+        }
+        var output = new List<string>();
+        foreach (var (i, u) in users) {
+            if (u.Count < 2) continue;
+            var t = matches[i]!.Trim();
+            var list = string.Join(", ", u.Select(x => $"\"{x}\""));
+            var own = u.FirstOrDefault(x => string.Equals(x.Trim(), t, StringComparison.OrdinalIgnoreCase));
+            output.Add(own != null ? $"config entry \"{t}\" fits several connected monitors ({list}); use \"match\": \"={own}\" for the {own} monitor"
+                                   : $"config entry \"{t}\" fits several connected monitors ({list}); use \"match\": \"=<full name>\" to pin it to one");
+        }
+        return output;
     }
 
     /// Connected monitors that save into the same config entry (the one that matches them, or the one Save would create for the
@@ -304,7 +334,7 @@ static class MonitorMatch {
         var m = names.Select(ConfigPatch.SuggestMatch).ToArray();
         var full = new bool[names.Count];
         var hasEntry = names.Select(n => Best(n, existing) != null).ToArray();
-        int OwnLength(int j) => Best(names[j], existing) is int b ? existing[b]!.Trim().Length : m[j].Length;
+        int OwnLength(int j) => Best(names[j], existing) is int b ? (ExactText(existing[b]!.Trim()) != null ? int.MaxValue : existing[b]!.Trim().Length) : m[j].Length;   // an exact entry beats any new substring entry
         bool changed = true; int rounds = 0;
         while (changed && rounds++ < names.Count + 2) {
             changed = false;
