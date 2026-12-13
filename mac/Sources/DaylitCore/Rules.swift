@@ -937,6 +937,15 @@ public enum ShortcutKeyKind: Sendable { case escape, tab, modifier, other }
 public enum ShortcutKeyAction: String, Sendable { case record, cancel, moveFocus, ignore, rejectShift, rejectNoModifier }
 
 public enum ShortcutRecording {
+    /// The text shown for a recorded key: a symbol for the keys that have no printable character (so a screen reader never reads a
+    /// control character), otherwise the key's character in capitals. `code` is the virtual key code.
+    public static func keyName(code: Int, characters: String?) -> String {
+        let names: [Int: String] = [126: "↑", 125: "↓", 123: "←", 124: "→", 116: "⇞", 121: "⇟", 115: "↖", 119: "↘", 48: "⇥", 53: "⎋"]
+        if let n = names[code] { return n }
+        let c = (characters ?? "").uppercased()
+        return c.isEmpty || c.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) ? "?" : c
+    }
+
     /// Escape alone cancels (the old shortcut stays, no error); Tab and Shift+Tab leave the field; a modifier alone waits for the key;
     /// Shift is refused (it is added by the app for fine steps); a combination needs Ctrl or the platform key (Command / Windows), and Alt
     /// too where it does not type characters (`altCounts`: Windows yes, macOS Option no). Escape or Tab with Ctrl, Alt or the platform key

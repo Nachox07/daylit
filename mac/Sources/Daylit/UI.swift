@@ -623,9 +623,7 @@ struct ShortcutsPane: View {
             if f.contains(.control) { mods |= UInt32(controlKey) }
             if f.contains(.option) { mods |= UInt32(optionKey) }
             if f.contains(.command) { mods |= UInt32(cmdKey) }
-            let names: [Int: String] = [kVK_UpArrow: "↑", kVK_DownArrow: "↓", kVK_LeftArrow: "←", kVK_RightArrow: "→",
-                                        kVK_PageUp: "⇞", kVK_PageDown: "⇟", kVK_Home: "↖", kVK_End: "↘"]
-            let ch = names[Int(e.keyCode)] ?? (e.charactersIgnoringModifiers ?? "?").uppercased()
+            let ch = ShortcutRecording.keyName(code: Int(e.keyCode), characters: e.charactersIgnoringModifiers)
             let c = HotKeys.Combo(key: UInt32(e.keyCode), mods: mods, char: ch)
             let which = recording
             switch which { case 0: apply(c, down, theme); case 1: apply(up, c, theme); default: apply(up, down, c) }

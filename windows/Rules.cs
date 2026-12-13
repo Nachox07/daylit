@@ -841,6 +841,15 @@ static class ShortcutRecording {
         if (!(ctrl || meta || (altCounts && alt))) return ShortcutKeyAction.RejectNoModifier;
         return ShortcutKeyAction.Record;
     }
+
+    /// Which box gets the focus after an action in box `box` of `count`: null is a place outside every box. A box starts recording
+    /// when it takes the focus, so Escape must never land on another box (it would record the next key into it); Tab (WPF's own move)
+    /// may, because the user chose to enter that box.
+    public static int? FocusAfter(ShortcutKeyAction action, int box, int count) => action switch {
+        ShortcutKeyAction.Cancel => null,
+        ShortcutKeyAction.MoveFocus => box + 1 < count ? box + 1 : null,
+        _ => box,
+    };
 }
 
 /// The shortcuts that cannot be changed, listed once for the Keyboard shortcuts page of Settings and the menus (mac/Sources/DaylitCore/Rules.swift

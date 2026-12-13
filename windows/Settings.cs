@@ -505,6 +505,7 @@ sealed class SettingsWindow : Window {
         var error = new TextBlock { Foreground = Palette.Error, TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 4, 0, 0), Visibility = Visibility.Collapsed };
         void Fail(string? msg) { error.Text = msg ?? ""; error.Visibility = msg == null ? Visibility.Collapsed : Visibility.Visible; }
         var boxes = new TextBox[3];
+        Button? outside = null;   // where Escape sends the focus: not a recording box, which would start recording on focus
         void Show() { boxes[0].Text = up.ToString(); boxes[1].Text = down.ToString(); boxes[2].Text = theme.ToString(); }
         bool Try(Shortcut u, Shortcut d, Shortcut t) {
             if (app.ApplyShortcuts(u, d, t) is { } why) { Fail(why); return false; }
@@ -528,7 +529,7 @@ sealed class SettingsWindow : Window {
                     case ShortcutKeyAction.MoveFocus: return;   // WPF moves the focus (Shift+Tab goes back)
                     case ShortcutKeyAction.Cancel:
                         e.Handled = true; Fail(null); Show();   // the saved shortcut stays; leave the box so recording ends
-                        box.MoveFocus(new WI.TraversalRequest(WI.FocusNavigationDirection.Next));
+                        if (ShortcutRecording.FocusAfter(ShortcutKeyAction.Cancel, i, boxes.Length) is null) WI.Keyboard.Focus(outside);
                         return;
                     case ShortcutKeyAction.Ignore: e.Handled = true; return;
                     case ShortcutKeyAction.RejectShift: e.Handled = true; Fail(shiftMsg); return;
@@ -547,6 +548,7 @@ sealed class SettingsWindow : Window {
         var themeBox = Capture(2, "Leave Shift out: Brighter and Dimmer use it for steps of 1.");
         Show();
         var reset = new Button { Content = "Reset to defaults", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 8, 0, 0) };
+        outside = reset;
         reset.Click += (_, _) => { app.BeginShortcutEdit(); Try(Shortcut.DefaultUp, Shortcut.DefaultDown, Shortcut.DefaultTheme); app.EndShortcutEdit(); };
 
         // One row per fixed shortcut: what it does on the left, its keys on the right; a row that has nothing to act on yet is greyed.

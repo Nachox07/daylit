@@ -31,3 +31,18 @@ final class ShortcutListTests: XCTestCase {
     }
 }
 
+
+final class ShortcutKeyNameTests: XCTestCase {
+    func testTabAndEscapeHaveReadableNames() {
+        XCTAssertEqual(ShortcutRecording.keyName(code: 48, characters: "\t"), "⇥")
+        XCTAssertEqual(ShortcutRecording.keyName(code: 53, characters: "\u{1B}"), "⎋")
+    }
+    func testArrowsAndLettersKeepTheirNames() {
+        XCTAssertEqual(ShortcutRecording.keyName(code: 126, characters: "\u{F700}"), "↑")
+        XCTAssertEqual(ShortcutRecording.keyName(code: 40, characters: "k"), "K")
+    }
+    func testAControlCharacterIsNeverShown() {
+        XCTAssertEqual(ShortcutRecording.keyName(code: 999, characters: "\u{03}"), "?")
+        XCTAssertEqual(ShortcutRecording.keyName(code: 999, characters: nil), "?")
+    }
+}
