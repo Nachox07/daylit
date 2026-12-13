@@ -1027,12 +1027,16 @@ public enum TurnOffTarget {
     /// Which of `names` (the screens' names, in the caller's order) the target names: the first screen whose config entry the
     /// target is, by the same longest-match rule as MonitorMatch (`others`: the other entries' matches, so "Dell" does not take
     /// the screen that has its own "AW3821DW" entry). `label`: the target entry's label, which a screen turned off under that
-    /// label (Windows records it) also answers to. Nil when there is no target or no screen it names.
+    /// label (Windows records it) also answers to, unless another entry wins that screen. Nil when there is no target or no screen it names.
     public static func index(target: String?, label: String? = nil, others: [String] = [], names: [String]) -> Int? {
         guard let t = target?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
         let l = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let matches = [t] + others.filter { $0.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(t) != .orderedSame }
-        return names.firstIndex { n in MonitorMatch.best(name: n, matches: matches) == 0 || (!l.isEmpty && n.caseInsensitiveCompare(l) == .orderedSame) }
+        let matches = [t] + others.filter { MonitorMatch.fold($0) != MonitorMatch.fold(t) }
+        // The label answers only for a screen no other entry wins: the entry that wins a screen in the matcher owns its label.
+        return names.firstIndex { n in
+            let b = MonitorMatch.best(name: n, matches: matches)
+            return b == 0 || (b == nil && !l.isEmpty && MonitorMatch.fold(n) == MonitorMatch.fold(l))
+        }
     }
 
     /// What the picker stores for a screen: its config entry's `match`, else its own name.

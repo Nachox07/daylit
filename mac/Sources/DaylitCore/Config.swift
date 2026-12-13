@@ -232,18 +232,29 @@ public enum Source { case off, sun, homeAssistant }
 /// are connected. Same rule as windows/Config.cs.
 public enum MonitorMatch {
     public static func best(name: String, matches: [String]) -> Int? {
-        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let n = fold(name)
         var best: (index: Int, length: Int)?
         for (i, m) in matches.enumerated() {
             let t = m.trimmingCharacters(in: .whitespacesAndNewlines)
             if let x = exactText(t) {
-                if !x.isEmpty, n.caseInsensitiveCompare(x) == .orderedSame { return i }   // an exact entry wins; the first of them
+                if !x.isEmpty, n == fold(x) { return i }   // an exact entry wins; the first of them
                 continue
             }
-            guard !t.isEmpty, name.localizedCaseInsensitiveContains(t), t.utf16.count > (best?.length ?? 0) else { continue }
+            guard !t.isEmpty, n.contains(fold(t)), t.utf16.count > (best?.length ?? 0) else { continue }
             best = (i, t.utf16.count)
         }
         return best?.index
+    }
+
+    /// A name as compared: trimmed, in canonical composed form (NFC), each character in lower case by its one-to-one mapping.
+    /// Windows does the same (`MonitorMatch.Fold`), so "Büro TV" and "BÜRO TV" are one name on both, however they were typed.
+    public static func fold(_ s: String) -> String {
+        var out = String.UnicodeScalarView()
+        for u in s.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping.unicodeScalars {
+            let m = u.properties.lowercaseMapping.unicodeScalars
+            if m.count == 1 { out.append(m.first!) } else { out.append(u) }
+        }
+        return String(out).precomposedStringWithCanonicalMapping
     }
 
     /// The name an exact entry stands for (`=LG HDR` gives `LG HDR`, may be empty), or nil for an ordinary substring entry.

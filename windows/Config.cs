@@ -273,17 +273,21 @@ sealed record SettingsEdit(string Source, double? Latitude, double? Longitude, I
 static class MonitorMatch {
     public static int? Best(string name, IEnumerable<string?> matches) {
         int? best = null; int length = 0, i = 0;
-        var n = name.Trim();
+        var n = Fold(name);
         foreach (var m in matches) {
             var t = m?.Trim();
             if (ExactText(t) is { } x) {
-                if (x.Length > 0 && string.Equals(n, x, StringComparison.OrdinalIgnoreCase)) return i;   // an exact entry wins; the first of them
+                if (x.Length > 0 && n == Fold(x)) return i;   // an exact entry wins; the first of them
             }
-            else if (!string.IsNullOrEmpty(t) && name.Contains(t, StringComparison.OrdinalIgnoreCase) && t.Length > length) { best = i; length = t.Length; }
+            else if (!string.IsNullOrEmpty(t) && n.Contains(Fold(t), StringComparison.Ordinal) && t.Length > length) { best = i; length = t.Length; }
             i++;
         }
         return best;
     }
+
+    /// A name as compared: trimmed, in canonical composed form (NFC), each character in lower case. Same rule as mac/ (MonitorMatch.fold),
+    /// so "Büro TV" and "BÜRO TV" are one name on both, however they were typed.
+    public static string Fold(string s) => s.Trim().Normalize(System.Text.NormalizationForm.FormC).ToLowerInvariant().Normalize(System.Text.NormalizationForm.FormC);
 
     /// The name an exact entry stands for (`=LG HDR` gives `LG HDR`, may be empty), or null for an ordinary substring entry.
     static string? ExactText(string? trimmedMatch) => trimmedMatch != null && trimmedMatch.StartsWith('=') ? trimmedMatch[1..].Trim() : null;

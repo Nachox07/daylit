@@ -899,15 +899,18 @@ static class TurnOffTarget {
     /// Which of `names` (the screens' names, in the caller's order) the target names: the first screen whose config entry the
     /// target is, by the same longest-match rule as MonitorMatch (`others`: the other entries' matches, so "Dell" does not take
     /// the screen that has its own "AW3821DW" entry). `label`: the target entry's label, which a screen turned off under that
-    /// label (Windows records it) also answers to. Null when there is no target or no screen it names.
+    /// label (Windows records it) also answers to, unless another entry wins that screen. Null when there is no target or no screen it names.
     public static int? Index(string? target, string? label, IEnumerable<string?> others, IReadOnlyList<string> names) {
         var t = target?.Trim();
         if (string.IsNullOrEmpty(t)) return null;
         var l = label?.Trim() ?? "";
         var matches = new List<string?> { t };
-        matches.AddRange(others.Where(o => !string.Equals(o?.Trim(), t, StringComparison.OrdinalIgnoreCase)));
-        for (int i = 0; i < names.Count; i++)
-            if (MonitorMatch.Best(names[i], matches) == 0 || (l != "" && string.Equals(names[i], l, StringComparison.OrdinalIgnoreCase))) return i;
+        matches.AddRange(others.Where(o => MonitorMatch.Fold(o ?? "") != MonitorMatch.Fold(t)));
+        // The label answers only for a screen no other entry wins: the entry that wins a screen in the matcher owns its label.
+        for (int i = 0; i < names.Count; i++) {
+            var b = MonitorMatch.Best(names[i], matches);
+            if (b == 0 || (b == null && l != "" && MonitorMatch.Fold(names[i]) == MonitorMatch.Fold(l))) return i;
+        }
         return null;
     }
 
