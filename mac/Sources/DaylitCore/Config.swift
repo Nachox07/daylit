@@ -227,15 +227,57 @@ public enum Source { case off, sun, homeAssistant }
 /// Which config entry a connected display belongs to: the longest `match` (trimmed, case-insensitive,
 /// contained in the display's name) wins, so a "Dell" entry does not take the "Dell AW3821DW" that has its
 /// own entry. An empty match never matches; on equal length the first entry wins.
+/// An exact entry, `"=LG HDR"`, matches only the display whose whole name is that text (trimmed, case-insensitive), and beats
+/// every substring entry for it: use it when one display's name is part of another's. The rule never looks at which displays
+/// are connected. Same rule as windows/Config.cs.
 public enum MonitorMatch {
     public static func best(name: String, matches: [String]) -> Int? {
+        let n = fold(name)
         var best: (index: Int, length: Int)?
         for (i, m) in matches.enumerated() {
             let t = m.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !t.isEmpty, name.localizedCaseInsensitiveContains(t), t.utf16.count > (best?.length ?? 0) else { continue }
+            if let x = exactText(t) {
+                if !x.isEmpty, n == fold(x) { return i }   // an exact entry wins; the first of them
+                continue
+            }
+            guard !t.isEmpty, n.contains(fold(t)), t.utf16.count > (best?.length ?? 0) else { continue }
             best = (i, t.utf16.count)
         }
         return best?.index
+    }
+
+    /// A name as compared: trimmed, in canonical composed form (NFC), each character in lower case by its one-to-one mapping.
+    /// Windows does the same (`MonitorMatch.Fold`), so "Büro TV" and "BÜRO TV" are one name on both, however they were typed.
+    public static func fold(_ s: String) -> String {
+        var out = String.UnicodeScalarView()
+        for u in s.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping.unicodeScalars {
+            let m = u.properties.lowercaseMapping.unicodeScalars
+            if m.count == 1 { out.append(m.first!) } else { out.append(u) }
+        }
+        return String(out).precomposedStringWithCanonicalMapping
+    }
+
+    /// The name an exact entry stands for (`=LG HDR` gives `LG HDR`, may be empty), or nil for an ordinary substring entry.
+    static func exactText(_ trimmedMatch: String) -> String? {
+        trimmedMatch.hasPrefix("=") ? String(trimmedMatch.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) : nil
+    }
+
+    /// For `--check-config`: an entry whose match is part of several connected displays' different names takes all of them, which is
+    /// rarely meant. Names the displays and the exact form that pins an entry to one of them. Read-only; nothing else uses the names.
+    public static func notes(names: [String], matches: [String]) -> [String] {
+        var users: [Int: [String]] = [:], seen = Set<String>()
+        for n in names where seen.insert(n.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()).inserted {
+            if let b = best(name: n, matches: matches), exactText(matches[b].trimmingCharacters(in: .whitespacesAndNewlines)) == nil { users[b, default: []].append(n) }
+        }
+        return users.keys.sorted().compactMap { i in
+            guard let u = users[i], u.count > 1 else { return nil }
+            let t = matches[i].trimmingCharacters(in: .whitespacesAndNewlines)
+            let list = u.map { "\"\($0)\"" }.joined(separator: ", ")
+            if let own = u.first(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(t) == .orderedSame }) {
+                return "config entry \"\(t)\" fits several connected monitors (\(list)); use \"match\": \"=\(own)\" for the \(own) monitor"
+            }
+            return "config entry \"\(t)\" fits several connected monitors (\(list)); use \"match\": \"=<full name>\" to pin it to one"
+        }
     }
 
     /// A short, stable part of a monitor's name: the model ("AW3821DW") rather than the brand.
@@ -271,7 +313,9 @@ public enum MonitorMatch {
         var m = names.map(suggest)
         var full = [Bool](repeating: false, count: names.count)
         let hasEntry = names.map { best(name: $0, matches: existing) != nil }
-        func ownLength(_ j: Int) -> Int { best(name: names[j], matches: existing).map { existing[$0].trimmingCharacters(in: .whitespacesAndNewlines).utf16.count } ?? m[j].utf16.count }
+        func ownLength(_ j: Int) -> Int {   // an exact entry beats any new substring entry, however short its text
+            best(name: names[j], matches: existing).map { let t = existing[$0].trimmingCharacters(in: .whitespacesAndNewlines); return exactText(t) != nil ? Int.max : t.utf16.count } ?? m[j].utf16.count
+        }
         var changed = true, rounds = 0
         while changed, rounds < names.count + 2 {
             changed = false; rounds += 1

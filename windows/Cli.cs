@@ -100,6 +100,7 @@ static class Cli {
         bool tokenStored = cfg.Effective == Source.HomeAssistant && Cred.Stored(cfg.TokenName);
         var notes = new List<string>();
         notes.AddRange(lightsNotes);
+        notes.AddRange(MonitorMatch.Notes(displays.Select(d => d.Friendly).ToList(), (cfg.Monitors ?? []).Select(m => (string?)m.Match).ToList()));
         if (!exists) notes.Add("no config.json: Daylit runs with sliders and hotkeys only");
         foreach (var m in monitors.Where(m => m.connected == null)) notes.Add($"monitor \"{m.match}\" is not connected right now (fine if it is used elsewhere)");
         if (cfg.Effective == Source.HomeAssistant && !tokenStored)
