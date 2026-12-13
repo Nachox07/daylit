@@ -39,7 +39,7 @@ import DaylitCore
     private var timer = PushTimer()
     /// The once-then-every-10-minutes rule (HAErrorRule.shouldLog) for "lost" lines.
     private var lastReason: String?, loggedAt: Date?
-    private let session = URLSession(configuration: .ephemeral)
+    private let session = URLSession(configuration: .ephemeral, delegate: RefuseRedirects(), delegateQueue: nil)   // no redirects: the token must not follow one to another host
     private var path: NWPathMonitor?
     private var lastPath: String?
     private var waitingForPath = false   // the network went away: reconnect when it is back

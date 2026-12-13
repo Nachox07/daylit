@@ -26,9 +26,38 @@ sealed record Inputs(double Elev, double Pos, bool Lights, double Bri, double Sa
     public IReadOnlyList<string> Missing { get; init; } = [];
 }
 
+/// Where this computer may send its token (TokenDestinationRule): the address and token name it last approved, kept in
+/// the registry (not in config.json, which a sync tool or a hand edit can change), so a changed address is asked about
+/// before the token goes there.
+static class TokenGate {
+    static readonly object gate = new();
+
+    public static TokenDestination? Destination(HaConfig? h) => TokenDestination.Create(h?.Url, h?.TokenName);
+    public static TokenDestination? Remembered => Settings.ApprovedToken;
+
+    /// The decision for this config. Read only: an address is remembered only by Trust / TrustUrlEdit.
+    public static TokenDestinationRule.Decision Decide(HaConfig? h) {
+        lock (gate) {
+            var cur = Destination(h);
+            return TokenDestinationRule.Decide(cur, Remembered, () => cur != null && Cred.Stored(cur.TokenName));   // presence only, never read
+        }
+    }
+
+    /// Whether the token may go to this config's address now.
+    public static bool Allows(HaConfig? h) => TokenDestinationRule.Allows(Decide(h));
+
+    /// Approved on this computer: Use in the panel, or a token pasted in the token window (for the destination it showed).
+    public static void Trust(TokenDestination? d) { lock (gate) { if (d != null) Settings.ApprovedToken = d; } }
+
+    /// The URL typed in this computer's Settings window: approved, keeping the remembered token name.
+    public static void TrustUrlEdit(TokenDestination? d) {
+        lock (gate) { if (d != null) Settings.ApprovedToken = TokenDestinationRule.AfterUrlEdit(d, Remembered); }
+    }
+}
+
 /// Home Assistant REST: one template call per tick returns everything; sensors are posted back.
 static class HAClient {
-    static readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(6) };
+    static readonly HttpClient http = HaErrorRule.NoRedirectClient(TimeSpan.FromSeconds(6));   // no redirects: the token must not follow one
     public static volatile string? Token;   // written on the UI thread, read by REST ticks and the push client
     public static string? LastError;
     /// The underlying cause of the last failure (exception or HTTP status), for the log.
@@ -38,9 +67,22 @@ static class HAClient {
 
     record Answer(double? elev, double pos, bool lights, bool? auto, double[][] m, double bri = 0, double sat = 100, double light = -1, double lightAge = -1, string? lightUnit = null);
 
-    public static async Task<string?> Call(Config c, string path, object body) {
+    /// The token for this config's address, or null when it may not go there yet (TokenGate) or none is stored.
+    static string? TokenFor(HaConfig? h) => TokenGate.Allows(h) ? Token : null;
+
+    public static Task<string?> Call(Config c, string path, object body) => Send(c, path, body, ownToken: false, null);
+
+    /// The Settings window's Test: only the token it read for the pair the gate approved, never the running one (which
+    /// belongs to the running config and may be for another address). null sends no token and fails as "no token".
+    public static Task<string?> CallWithToken(Config c, string path, object body, string? token) => Send(c, path, body, ownToken: true, token);
+
+    static async Task<string?> Send(Config c, string path, object body, bool ownToken, string? token) {
         if (c.HomeAssistant?.Url is not { } url) { LastError = "Home Assistant is not configured"; Transient = false; return null; }
-        var tok = Token;   // one read: Load() can set it to null meanwhile
+        var decision = TokenGate.Decide(c.HomeAssistant);
+        if (decision is TokenDestinationRule.Decision.Ask or TokenDestinationRule.Decision.Hold) {
+            LastError = "Waiting for you to approve the Home Assistant address (panel)"; LastCause = null; Transient = false; return null;
+        }
+        var tok = TokenDestinationRule.TokenToSend(decision, ownToken, token, Token);   // one read: Load() can set Token to null meanwhile; NoToken: nothing was stored when checked, so none is read now
         if (tok == null) { LastError = "No Home Assistant token (Settings → Home Assistant → Token…)"; Transient = false; return null; }
         try {
             using var req = new HttpRequestMessage(HttpMethod.Post, url.TrimEnd('/') + path) {
@@ -50,7 +92,10 @@ static class HAClient {
             Transient = false;
             if (!r.IsSuccessStatusCode && HaErrorRule.Transient((int)r.StatusCode)) Transient = true;
             if ((int)r.StatusCode == 401) { LastError = "Home Assistant rejected the token"; LastCause = "HTTP 401"; return null; }
-            if (!r.IsSuccessStatusCode) { LastError = $"Home Assistant answered {(int)r.StatusCode}"; LastCause = $"HTTP {(int)r.StatusCode}"; return null; }
+            if (!r.IsSuccessStatusCode) {
+                LastError = HaErrorRule.IsRedirect((int)r.StatusCode) ? "Home Assistant redirected the request; Daylit does not follow redirects" : $"Home Assistant answered {(int)r.StatusCode}";
+                LastCause = HaErrorRule.StatusCause((int)r.StatusCode); return null;
+            }
             LastError = null; LastCause = null;
             return await r.Content.ReadAsStringAsync();
         } catch (Exception e) {
@@ -84,12 +129,12 @@ static class HAClient {
         } catch { LastError = "Unexpected answer from Home Assistant"; Transient = false; return null; }
     }
 
-    static readonly HttpClient slow = new() { Timeout = TimeSpan.FromSeconds(60) };
+    static readonly HttpClient slow = HaErrorRule.NoRedirectClient(TimeSpan.FromSeconds(60));
 
     /// The last `days` of a sensor's history, as Home Assistant returns it, or the cause of the failure.
     /// Leaves LastError and Transient alone: it runs beside the tick, which reads them.
     public static async Task<(string? Body, string? Cause)> History(Config c, string entity, double days) {
-        if (c.HomeAssistant?.Url is not { } url || Token is not { } tok) return (null, "not configured");
+        if (c.HomeAssistant?.Url is not { } url || TokenFor(c.HomeAssistant) is not { } tok) return (null, "not configured");
         static string Iso(DateTimeOffset t) =>
             t.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture).Replace("+", "%2B");   // "+" would read as a space
         var end = DateTimeOffset.UtcNow; var start = end.AddDays(-days);
@@ -98,7 +143,7 @@ static class HAClient {
             using var req = new HttpRequestMessage(HttpMethod.Get, url.TrimEnd('/') + path);
             req.Headers.Authorization = new("Bearer", tok);
             using var r = await slow.SendAsync(req);
-            if (!r.IsSuccessStatusCode) return (null, $"HTTP {(int)r.StatusCode}");
+            if (!r.IsSuccessStatusCode) return (null, HaErrorRule.StatusCause((int)r.StatusCode));
             return (await r.Content.ReadAsStringAsync(), null);
         } catch (Exception e) {
             var inner = e.InnerException ?? e;
@@ -128,13 +173,24 @@ static class HAClient {
     /// does not answer or the entity has none. Leaves LastError and Transient alone, like History.
     /// Answered is true when Home Assistant gave a 200 (Step is null then if the entity has no min/max/step).
     public static async Task<(NumberStep? Step, bool Answered)> GetNumberStep(Config c, string entity) {
-        if (c.HomeAssistant?.Url is not { } url || Token is not { } tok || !Config.IsEntityId(entity)) return (null, false);
+        if (c.HomeAssistant?.Url is not { } url || TokenFor(c.HomeAssistant) is not { } tok || !Config.IsEntityId(entity)) return (null, false);
         try {
             using var req = new HttpRequestMessage(HttpMethod.Get, url.TrimEnd('/') + "/api/states/" + entity);
             req.Headers.Authorization = new("Bearer", tok);
             using var r = await http.SendAsync(req);
             return r.IsSuccessStatusCode ? (NumberStep.Parse(await r.Content.ReadAsStringAsync()), true) : (null, false);
         } catch { return (null, false); }
+    }
+
+    /// Settings → Test connection for an address that is not approved: asks Home Assistant's front page with no token at all.
+    /// Any HTTP answer shows a server is there; the token is never sent. Returns null when something answered, else why not.
+    public static async Task<string?> Probe(string url) {
+        if (TokenDestination.Normalise(url) is null) return "That is not an http:// or https:// address.";
+        try {
+            using var req = new HttpRequestMessage(HttpMethod.Get, url.Trim().TrimEnd('/') + "/api/");
+            using var r = await http.SendAsync(req);
+            return null;
+        } catch (Exception e) { var inner = e.InnerException ?? e; return $"Cannot reach Home Assistant ({inner.GetType().Name}: {inner.Message})"; }
     }
 
     public static Task<string?> SetSwitch(Config c, bool on) =>

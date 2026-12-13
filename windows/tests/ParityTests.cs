@@ -30,6 +30,8 @@ public class ParityTests {
         ["push-status.json"] = PushStatusCases,
         ["action-feedback.json"] = ActionFeedbackCases,
         ["config-keys.json"] = ConfigKeys,
+        ["token-destination.json"] = TokenDestinationCases,
+        ["redirects.json"] = RedirectCases,
         ["config-roundtrip.json"] = ConfigRoundTrip,
         ["numeric-inputs.json"] = NumericInputs,
         ["cli-args.json"] = CliArgsCases,
@@ -640,6 +642,34 @@ public class ParityTests {
             default: throw new UnknownFunction(fn);
         }
     }
+
+    static TokenDestination? Dest(JsonNode? n) => n is JsonObject o ? TokenDestination.Create(OptStr(o["url"]), OptStr(o["tokenName"])) : null;
+    static JsonNode Json(TokenDestination d) => new JsonObject { ["url"] = d.Url, ["tokenName"] = d.TokenName };
+    static string Decision(TokenDestinationRule.Decision d) => d switch {
+        TokenDestinationRule.Decision.Send => "send", TokenDestinationRule.Decision.NoToken => "noToken",
+        TokenDestinationRule.Decision.Ask => "ask", _ => "hold" };
+
+    static JsonNode? TokenDestinationCases(string fn, JsonObject i) => fn switch {
+        "normalise" => TokenDestination.Normalise(Str(i["url"])),
+        "shown" => TokenDestination.Create(OptStr(i["url"]), OptStr(i["tokenName"]))!.Shown,
+        "urlToApprove" => TokenDestinationRule.UrlToApprove(Str(i["typed"]), Str(i["loaded"]), OptStr(i["written"])),
+        "resolveName" => TokenDestination.ResolveName(OptStr(i["tokenName"])),
+        "tokenName" => TokenDestination.Create(OptStr(i["url"]), OptStr(i["tokenName"]))!.TokenName,
+        "decide" => Decision(TokenDestinationRule.Decide(Dest(i["current"]), Dest(i["remembered"]), () => Bool(i["tokenStored"]))),
+        "allows" => TokenDestinationRule.Allows(Enum.GetValues<TokenDestinationRule.Decision>().FirstOrDefault(d => Decision(d) == Str(i["decision"]), TokenDestinationRule.Decision.Hold)),
+        "afterURLEdit" => Json(TokenDestinationRule.AfterUrlEdit(Dest(i["current"])!, Dest(i["remembered"]))),
+        "testMayUseToken" => TokenDestinationRule.TestMayUseToken(Dest(i["typed"]), Dest(i["remembered"])),
+        "question" => TokenDestinationRule.Question(Dest(i["current"])!, Dest(i["remembered"])),
+        "heldLine" => TokenDestinationRule.HeldLine(Dest(i["current"])!, Dest(i["remembered"])),
+        "showQuestion" => TokenDestinationRule.ShowQuestion(Dest(i["current"])!, Dest(i["dismissed"]), OptNum(i["dismissedAt"]), Num(i["now"])),
+        _ => throw new UnknownFunction(fn),
+    };
+
+    static JsonNode? RedirectCases(string fn, JsonObject i) => fn switch {
+        "isRedirect" => HaErrorRule.IsRedirect((int)Num(i["status"])),
+        "statusCause" => HaErrorRule.StatusCause((int)Num(i["status"])),
+        _ => throw new UnknownFunction(fn),
+    };
 
     static JsonNode? HaCache(string fn, JsonObject i) => fn switch {
         "stale" => HaCacheRule.Stale(OptStr(i["oldURL"]), OptStr(i["newURL"]), OptStr(i["oldEntity"]), OptStr(i["newEntity"])),

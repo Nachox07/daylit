@@ -30,7 +30,7 @@ final class ParityTests: XCTestCase {
         "write-commit.json": writeCommitCase, "inputs.json": inputs, "volume.json": volume, "display-off.json": displayOff, "color.json": color, "dim-below.json": dimBelow, "soft-dim.json": softDim, "warmth.json": warmth,
         "motion.json": motion, "push-status.json": pushStatus, "shortcuts.json": shortcuts, "sleep-screens.json": sleepScreens,
         "action-feedback.json": actionFeedback, "cli-args.json": cliArgs,
-        "config-keys.json": configKeys, "config-roundtrip.json": configRoundTrip, "numeric-inputs.json": numericInputs,
+        "config-keys.json": configKeys, "token-destination.json": tokenDestination, "redirects.json": redirects, "config-roundtrip.json": configRoundTrip, "numeric-inputs.json": numericInputs,
     ]
 
     /// Catch fixtures that are missing or have no runner.
@@ -688,6 +688,46 @@ final class ParityTests: XCTestCase {
                 }
             }
             return woke
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
+
+    static func tokenDestination(_ fn: String, _ i: [String: Any]) throws -> Any {
+        func dest(_ v: Any?) -> TokenDestination? {
+            guard let o = v as? [String: Any] else { return nil }
+            return TokenDestination(url: optStr(o["url"]), tokenName: optStr(o["tokenName"]))
+        }
+        func json(_ d: TokenDestination) -> [String: Any] { ["url": d.url, "tokenName": d.tokenName] }
+        func decision(_ d: TokenDestinationRule.Decision) -> String {
+            switch d { case .send: return "send"; case .noToken: return "noToken"; case .ask: return "ask"; case .hold: return "hold" }
+        }
+        switch fn {
+        case "normalise": return TokenDestination.normalise(str(i["url"])).map { $0 as Any } ?? NSNull()
+        case "shown": return TokenDestination(url: optStr(i["url"]), tokenName: optStr(i["tokenName"]))!.shown
+        case "urlToApprove": return TokenDestinationRule.urlToApprove(typed: str(i["typed"]), loaded: str(i["loaded"]), written: optStr(i["written"])).map { $0 as Any } ?? NSNull()
+        case "resolveName": return TokenDestination.resolveName(optStr(i["tokenName"]))
+        case "tokenName": return TokenDestination(url: optStr(i["url"]), tokenName: optStr(i["tokenName"]))!.tokenName
+        case "decide":
+            return decision(TokenDestinationRule.decide(current: dest(i["current"]), remembered: dest(i["remembered"])) { bool(i["tokenStored"]) })
+        case "allows":
+            let d: TokenDestinationRule.Decision = [.send, .noToken, .ask, .hold].first { decision($0) == str(i["decision"]) } ?? .hold
+            return TokenDestinationRule.allows(d)
+        case "afterURLEdit":
+            return json(TokenDestinationRule.afterURLEdit(current: dest(i["current"])!, remembered: dest(i["remembered"])))
+        case "testMayUseToken": return TokenDestinationRule.testMayUseToken(typed: dest(i["typed"]), remembered: dest(i["remembered"]))
+        case "question": return TokenDestinationRule.question(current: dest(i["current"])!, remembered: dest(i["remembered"]))
+        case "heldLine": return TokenDestinationRule.heldLine(current: dest(i["current"])!, remembered: dest(i["remembered"]))
+        case "showQuestion":
+            return TokenDestinationRule.showQuestion(current: dest(i["current"])!, dismissed: dest(i["dismissed"]),
+                                                     dismissedAt: optNum(i["dismissedAt"]), now: num(i["now"]))
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
+
+    static func redirects(_ fn: String, _ i: [String: Any]) throws -> Any {
+        switch fn {
+        case "isRedirect": return HAErrorRule.isRedirect(status: Int(num(i["status"])))
+        case "statusCause": return HAErrorRule.statusCause(Int(num(i["status"])))
         default: throw UnknownFunction(fn: fn)
         }
     }

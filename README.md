@@ -144,6 +144,14 @@ a target per monitor from three levels you choose: *day*, *blind closed* and *ni
    on several days, the panel offers to change its level, with *Apply* and *Not now*; nothing changes
    without the click ([details](docs/setup.md#suggested-levels)).
 
+**The token goes only to an address this computer approved.** Both apps remember the Home Assistant address and token name
+they last used with the token (on Windows in local app data, on macOS in the app's preferences). If either changes in
+`config.json` without going through the Settings window (a hand edit, a sync tool, iCloud on macOS), nothing is sent and
+the panel asks *Send the token there?* with **Use** and **Not now**; the question names both the new address and the
+new token name when both changed. The Settings window's *Test connection* sends the token only to the approved address:
+an address typed there is tried without it until you save it
+([details](docs/setup.md#security-notes)).
+
 Settings → *Automatic* draws all of this for today, with handles to choose when full brightness starts
 and when night starts, and shows each step with the numbers right now
 ([the chart](docs/setup.md#when-the-screens-brighten)). The sun's position is computed locally; the tests check it against NOAA reference values to within 0.05°.
@@ -237,7 +245,7 @@ iCloud bringing it over. macOS only: Windows keeps its own file.
 - **Open Config File** never writes a starter over a file that iCloud is still downloading.
 - **A changed Home Assistant address** (or token name) from another Mac is not used until you
   choose **Use** in the panel: until then this Mac's token goes nowhere and the sun stands in
-  ([docs/setup.md → Security notes](docs/setup.md#security-notes)).
+  ([docs/setup.md → Security notes](docs/setup.md#security-notes)); Windows asks the same way.
 - **What stays on each Mac:** the Home Assistant token (in that Mac's keychain), levels set by hand,
   *Automatic*, linked monitors, and the switches in Settings → General (pause on battery, open at login) and the daylight switch for light/dark mode.
 - **Monitors match by name** (`match` is part of the display name), not by an id, so the same

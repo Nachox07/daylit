@@ -599,6 +599,10 @@ public struct SavedHolds: Equatable, Codable {
 public enum HAErrorRule {
     /// Whether an HTTP status is a brief outage rather than an answer to act on.
     public static func transient(status: Int) -> Bool { status == 502 || status == 503 || status == 504 }
+    /// A redirect is never followed: the token must not leave for an address nobody approved, so a 3xx fails the call.
+    public static func isRedirect(status: Int) -> Bool { status >= 300 && status < 400 }
+    /// The cause for the log: a redirect says so, since "HTTP 302" alone reads like a Home Assistant fault.
+    public static func statusCause(_ status: Int) -> String { isRedirect(status: status) ? "HTTP \(status) (redirect refused)" : "HTTP \(status)" }
     public static let retryDelays: [Double] = [2, 5]
     public static let showAfter: Double = 60
     /// Whether the panel should show the error: `downSince` is when the current outage started.

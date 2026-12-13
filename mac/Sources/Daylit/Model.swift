@@ -213,7 +213,7 @@ import DaylitCore
         guard PushRule.wanted(push: config.homeAssistant?.push, source: source, paused: paused, auto: auto, hasMonitors: !mons.isEmpty),
               let ha = config.homeAssistant, let url = PushRule.socketURL(ha.url ?? ""),
               TokenGate.allows(ha) else { push.update(nil); return }   // a changed address waits for Use in the panel
-        push.update(.init(url: url, haURL: ha.url ?? "", tokenName: ha.tokenName ?? "daylit-home-assistant", entities: PushRule.entities(config),
+        push.update(.init(url: url, haURL: ha.url ?? "", tokenName: HAConfig.resolvedTokenName(ha), entities: PushRule.entities(config),
                           daylight: ha.light), force: force)
     }
 

@@ -233,3 +233,13 @@ public struct PushTimer: Equatable {
     /// The timer fired (or the socket closed): nothing pending.
     public mutating func clear() { due = nil; immediate = false }
 }
+
+/// The push socket's session delegate: it refuses every redirect of the handshake, so a server (or whoever answers in its place)
+/// cannot send the connection, and the token that follows auth_required, to another host.
+public final class RefuseRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    public override init() { super.init() }
+    public func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                           newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)   // nil: do not follow
+    }
+}

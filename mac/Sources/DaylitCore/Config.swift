@@ -11,6 +11,10 @@ public struct HAConfig: Decodable {
     public var lights: String?          // optional light; on at night = a little brighter
     public var light: String?           // optional outdoor light sensor (solar power W, or lux): a cloudy day dims the monitors
     public var push: Bool?              // Home Assistant says when something changed (Push.swift); on unless false
+    /// The token name every reader uses (trimmed, default when blank): the same one TokenDestination approves.
+    public var resolvedTokenName: String { TokenDestination.resolveName(tokenName) }
+    public static func resolvedTokenName(_ ha: HAConfig?) -> String { TokenDestination.resolveName(ha?.tokenName) }
+
     public init(url: String? = nil, tokenName: String? = nil, autoSwitch: String? = nil, sun: String? = nil,
                 cover: String? = nil, lights: String? = nil, light: String? = nil, push: Bool? = nil) {
         self.url = url; self.tokenName = tokenName; self.autoSwitch = autoSwitch; self.sun = sun; self.cover = cover; self.lights = lights

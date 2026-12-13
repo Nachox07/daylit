@@ -267,7 +267,7 @@ app (`-psn_…`, `-NS…` and `-Apple…` pairs) are ignored, so a normal launch
 3. Store the token (it never goes in the config file):
    - macOS: the app asks on first start and saves it in the keychain. Settings → Home Assistant → *Token…* changes it. From Terminal instead:
      `security add-generic-password -s daylit-home-assistant -a homeassistant -w` (it prompts).
-     The next time Daylit reads it, it moves the token to a keychain item only Daylit can read
+     The next time Daylit reads it, it copies the token into a keychain item only Daylit can read
      (macOS may ask once, naming `security`).
    - Windows: the app asks on first start and saves it in Credential Manager. Settings → Home Assistant → *Token…* changes it.
    Settings → *Home Assistant* shows whether a token is stored ("Token: stored"), never the token.
@@ -341,20 +341,33 @@ The Settings window's *Home Assistant* pane has the field and shows what the sen
   build: after an update the keychain asks once more (*Always Allow*), then not again for that version. A token saved by an
   older Daylit, or added from Terminal with `security add-generic-password`, trusts
   `/usr/bin/security` instead; Daylit reads it once that way (an older Daylit's item without a
-  question, a Terminal one asks once, naming `security`), then replaces it with an item only Daylit
-  can read and logs `token: moved to an app-only keychain item`. A build you sign ad-hoc yourself
+  question, a Terminal one asks once, naming `security`), then copies it into an item only Daylit
+  can read (the older item stays) and logs `token: copied to an app-only keychain item`. A build you sign ad-hoc yourself
   gets a new signature each time, so the keychain asks after every rebuild.
-- **A changed Home Assistant address (macOS).** Each Mac remembers the address (scheme, host, port
-  and path) and the token name it last used with its token. If they change in the file underneath
-  it (another Mac through *Keep settings in iCloud Drive*, or a hand edit), Daylit sends the token
-  nowhere and the panel asks: "Home Assistant address changed to *address*. Send the token there?"
-  **Use** approves it on this Mac; **Not now** keeps waiting and asks again in an hour. Meanwhile
+- **A changed Home Assistant address.** Each computer remembers the address (scheme, host, port
+  and path) and the token name it last used with its token: on macOS in the app's preferences, on
+  Windows in `%LOCALAPPDATA%\Daylit\token-approval.json` (local data, so a roaming profile does not carry an approval to another computer), never in `config.json`. If they change in the
+  file underneath it (another Mac through *Keep settings in iCloud Drive*, a sync tool, or a hand edit),
+  Daylit sends the token nowhere and the panel asks: "Home Assistant address changed to *address*. Send
+  the token there?" When the token name changed too, the question names both: "Home Assistant address
+  changed to *address* and token name to *name*. Send that token there?"
+  **Use** approves it on this computer; **Not now** keeps waiting and asks again in an hour. Meanwhile
   the sun stands in, as when Home Assistant is down (with a `location`), and push updates stay off.
-  A URL typed in this Mac's Settings window is approved at once, and so is the address shown in
-  *Token…* in Settings → Home Assistant when you paste a token there. A token stored before any address was
-  approved on this Mac (added from Terminal, or kept from a version without this check) is asked
-  about once: "Send this Mac's Home Assistant token to *address*?" Windows has no synced config and
-  doesn't ask.
+  A URL typed in the Settings window and saved is approved at once (the token name stays the one
+  already approved, so a name changed in the file is still asked about), and so is the address shown in
+  *Token…* when you paste a token there. A token stored before any address was
+  approved on this computer (added from Terminal, or kept from a version without this check) is asked
+  about once: "Send this computer's Home Assistant token *name* to *address*?" `--check-config` notes a pending
+  question and never approves anything.
+- **Test connection (Settings → Home Assistant).** Test sends the token only to the address already
+  approved on this computer. An address you typed and have not saved is tried without a token: it says
+  whether something answers there, and after you save it (which approves it) Test also checks the token
+  and your entities.
+- **Keychain items (macOS).** The keychain service is the config's `tokenName`, so it can match an item
+  another program made. Daylit reads only its own items (they carry its marker) and older ones whose account is
+  `homeassistant`. It never deletes or changes an item without its marker: an older item is read once and its token
+  copied into a marked item, and the original stays where it was (delete it in Keychain Access if you want it gone).
+- **Redirects.** Both apps refuse every redirect, on the push socket and on the REST calls, so the token cannot follow one to another host. A redirect fails the call, and the log says `HTTP 3xx (redirect refused)`.
 - **The config file is trusted.** Whoever can edit `config.json` already runs code as you, so
   Daylit doesn't try to defend against a hostile config beyond rejecting malformed values (entity
   ids and the URL above).

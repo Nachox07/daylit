@@ -139,10 +139,10 @@ computer right now, or no token stored yet) and which config entry matched which
 - Home Assistant: the app asks for a long-lived token (HA profile → Security) and the user pastes it.
   Windows keeps it in Credential Manager, macOS in the keychain. On macOS the user can also store it
   from Terminal: `security add-generic-password -s daylit-home-assistant -a homeassistant -w` (it prompts);
-  Daylit then moves it to a keychain item only Daylit can read, and the panel asks once (**Use**) before
-  sending it to the configured address. With *Keep settings in iCloud Drive*, a
-  `homeAssistant.url` or `tokenName` changed on another Mac (or by hand in the file) waits for the user to
-  choose **Use** in the panel before the token goes there; a URL changed in the Settings window does not.
+  Daylit then copies it into a keychain item only Daylit can read (the original stays), and the panel asks once (**Use**) before
+  sending it to the configured address (Windows asks the same way once for a token stored before this check). A
+  `homeAssistant.url` or `tokenName` changed on another Mac (iCloud), by a sync tool or by hand in the file waits for
+  the user to choose **Use** in the panel before the token goes there; a URL changed in the Settings window does not.
 - Hotkeys default to `Ctrl+Alt+PgUp/PgDn` on Windows and `⌃⌥⌘↑/↓` on macOS (+Shift for steps of 1);
   gear menu → *Keyboard Shortcuts…* (the *Keyboard Shortcuts* pane of Settings; it also lists the fixed shortcuts: sleep, turn off, switch input, volume, USB
   Power; the list is `ShortcutList` in `Rules.swift` / `Rules.cs`, shared by the window and the menu labels). `⌃⌥⌘D` / `Ctrl+Alt+D` switch light and dark mode (same switch as the
@@ -243,8 +243,9 @@ Each of these shipped once. Check for them in any change that touches the same k
   before arithmetic or `Int(...)`; a huge value crashed the Mac app.
 - **Everything external gets a deadline.** Subprocesses (`m1ddc`), socket setup (auth *and* subscribe),
   HTTP calls. A call that never returns must not block the tick or other monitors.
-- **The token goes only to an address approved on this machine** (macOS `TokenGate`). Never approve an
-  address the user did not see; never let a synced config pick the token name.
+- **The token goes only to an address approved on this machine** (`TokenGate` on both apps, the pure rule in
+  `TokenDestinationRule`). Never approve an address the user did not see; never let a synced config pick the token name;
+  Settings → Test sends no token to an address that is not the approved one (on both apps).
 - **Settings never rewrites what the user didn't touch.** Keep unknown keys, keep values untouched in
   the window (no rounding or truncating on save), keep comments or refuse to save.
 - **A first observation is not a command.** A Home Assistant helper's current value, seen for the first

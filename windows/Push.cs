@@ -23,6 +23,11 @@ readonly record struct PushTick(PushTickKind Kind, double Seconds = 0) {
 }
 
 static class PushRule {
+    /// What the push socket's handshake goes through: it never follows a redirect, so a server (or whoever answers in its place)
+    /// cannot send the connection, and the token that follows auth_required, to another host.
+    public static System.Net.Http.HttpMessageInvoker NoRedirectInvoker() =>
+        new(new System.Net.Http.SocketsHttpHandler { AllowAutoRedirect = false }, disposeHandler: true);
+
     /// A burst of changes within this many seconds runs one tick.
     public const double Debounce = 1;
     /// The daylight sensor alone ticks at most this often (it can report every few seconds).

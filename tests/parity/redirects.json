@@ -1,0 +1,61 @@
+{
+  "about": "What Home Assistant calls do with a redirect on both apps (HaErrorRule / HAErrorRule): never followed, and the log cause says so.",
+  "cases": [
+    {
+      "name": "a 302 is a redirect",
+      "fn": "isRedirect",
+      "in": {
+        "status": 302
+      },
+      "out": true
+    },
+    {
+      "name": "a 200 is not",
+      "fn": "isRedirect",
+      "in": {
+        "status": 200
+      },
+      "out": false
+    },
+    {
+      "name": "a 404 is not",
+      "fn": "isRedirect",
+      "in": {
+        "status": 404
+      },
+      "out": false
+    },
+    {
+      "name": "a 400 is not a redirect",
+      "fn": "isRedirect",
+      "in": {
+        "status": 400
+      },
+      "out": false
+    },
+    {
+      "name": "a 308 is a redirect",
+      "fn": "isRedirect",
+      "in": {
+        "status": 308
+      },
+      "out": true
+    },
+    {
+      "name": "a redirect's cause says it was refused",
+      "fn": "statusCause",
+      "in": {
+        "status": 301
+      },
+      "out": "HTTP 301 (redirect refused)"
+    },
+    {
+      "name": "another status keeps the plain cause",
+      "fn": "statusCause",
+      "in": {
+        "status": 500
+      },
+      "out": "HTTP 500"
+    }
+  ]
+}

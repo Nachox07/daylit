@@ -42,6 +42,7 @@ sealed class SettingsWindow : Window {
     readonly Button test = new() { Content = "Test connection" };
     readonly TextBlock tokenState = Hint("");
     string tokenName = "daylit-home-assistant";
+    string haUrlLoaded = "";   // the address the file held when the window loaded: a different one typed here is an edit made in this window
     CheckBox? lookBox;
     readonly StackPanel monitors = new();
     readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
@@ -981,7 +982,7 @@ sealed class SettingsWindow : Window {
         lon.Text = c.Location?.Longitude.ToString("0.00", CultureInfo.InvariantCulture) ?? "";
         var h = c.HomeAssistant;
         ShowTokenState(c.TokenName);
-        haUrl.Text = h?.Url ?? ""; cover.Text = h?.Cover ?? ""; lights.Text = h?.Lights ?? ""; autoSwitch.Text = h?.AutoSwitch ?? ""; sun.Text = h?.Sun ?? ""; daylightSensor.Text = h?.Light ?? "";
+        haUrl.Text = haUrlLoaded = h?.Url ?? ""; cover.Text = h?.Cover ?? ""; lights.Text = h?.Lights ?? ""; autoSwitch.Text = h?.AutoSwitch ?? ""; sun.Text = h?.Sun ?? ""; daylightSensor.Text = h?.Light ?? "";
         sleepDelayShown = c.SleepDelay; sleepDelayBox.Text = c.SleepDelay.ToString();
         SyncToggles(() => {
             checkUpdatesBox.IsChecked = c.CheckUpdates ?? true;
@@ -1298,6 +1299,9 @@ sealed class SettingsWindow : Window {
                 File.Move(tmp, path, overwrite: true);
             }
             Log.Write($"settings: saved config.json ({changes.Count} change{(changes.Count == 1 ? "" : "s")})");
+            // An address typed in this window is approved for the token, but only if that is what the file holds now (a "keep the file's" answer may have dropped it).
+            if (TokenDestinationRule.UrlToApprove(haUrl.Text, haUrlLoaded, Config.Parse(File.ReadAllText(path)).cfg.HomeAssistant?.Url) is { } approve)
+                TokenGate.TrustUrlEdit(TokenDestination.Create(approve, tokenName));
             app.Reload();
             CloseNow();
         } catch (InvalidDataException e) {
@@ -1355,9 +1359,12 @@ sealed class SettingsWindow : Window {
 
     void AskToken() {
         var (c, _) = Config.Load(path);
-        var t = TokenDialog.Ask(c.TokenName);
+        // The address the file holds as the window opens: a token pasted here is approved for that one only.
+        var opened = TokenGate.Destination(c.HomeAssistant);
+        var t = TokenDialog.Ask(c.TokenName, opened?.Shown);
         if (t == null) return;
         if (Cred.Write(c.TokenName, "homeassistant", t)) {
+            TokenGate.Trust(opened);
             // The token the app uses now only when it is the one the running config names; another name waits for Save.
             if (c.TokenName == app.Cfg.TokenName) app.TokenSaved(t);
             ShowTokenState(c.TokenName); Say("Token saved.", false);
@@ -1371,10 +1378,18 @@ sealed class SettingsWindow : Window {
         if (ids.FirstOrDefault(s => !Config.IsEntityId(s)) is { } bad) { Say($"\"{bad}\" is not an entity id like light.office.", true); return; }
         var (c, _) = Config.Load(path);
         var probe = new Config { HomeAssistant = new HaConfig { Url = haUrl.Text.Trim(), TokenName = c.HomeAssistant?.TokenName } };
-        HAClient.Token ??= Cred.ReadUsable(probe.TokenName);
+        // The token goes only to the address already approved on this computer (TokenGate): never the running server's token to
+        // an address typed here. A typed one is tried without it; saving it approves it, and then Test sends the token.
+        bool withToken = TokenDestinationRule.TestMayUseToken(TokenGate.Destination(probe.HomeAssistant), TokenGate.Remembered);
         string template = ids.Count == 0 ? "ok" : string.Join(" ", ids.Select(id => $"{{{{ '{id}' if states('{id}') in ['unknown', 'unavailable'] else '' }}}}"));
         test.IsEnabled = false; Say("Testing…", false);
-        var answer = await HAClient.Call(probe, "/api/template", new { template });
+        if (!withToken) {
+            var why = await HAClient.Probe(probe.HomeAssistant!.Url!);
+            test.IsEnabled = true;
+            Say(why ?? "Home Assistant answers at this address. Save it so Daylit may send it the token, then test again.", why != null);
+            return;
+        }
+        var answer = await HAClient.CallWithToken(probe, "/api/template", new { template }, Cred.ReadUsable(probe.TokenName));
         test.IsEnabled = true;
         if (answer == null) { Say((HAClient.LastError ?? "Cannot reach Home Assistant") + (HAClient.LastCause != null ? $" ({HAClient.LastCause})" : ""), true); return; }
         var missing = answer.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(s => s != "ok").ToList();

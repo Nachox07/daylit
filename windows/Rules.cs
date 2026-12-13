@@ -544,6 +544,12 @@ public static class HaErrorRule {
     /// Whether an HTTP status is a brief outage (502, 503, 504: Home Assistant restarting behind a proxy)
     /// rather than an answer that will not fix itself (403, 404, 500...).
     public static bool Transient(int status) => status is 502 or 503 or 504;
+    /// A redirect is never followed: the token must not leave for an address nobody approved, so a 3xx fails the call.
+    public static bool IsRedirect(int status) => status is >= 300 and < 400;
+    /// The cause for the log: a redirect says so, since "HTTP 302" alone reads like a Home Assistant fault.
+    public static string StatusCause(int status) => IsRedirect(status) ? $"HTTP {status} (redirect refused)" : $"HTTP {status}";
+    /// The client Home Assistant calls go through: it never follows a redirect.
+    public static System.Net.Http.HttpClient NoRedirectClient(TimeSpan timeout) => new(new System.Net.Http.SocketsHttpHandler { AllowAutoRedirect = false }, disposeHandler: true) { Timeout = timeout };
     public static readonly double[] RetryDelays = { 2, 5 };
     public const double ShowAfter = 60;
     public static bool ShouldShow(bool transient, double? downSince, double now) =>
@@ -1279,5 +1285,145 @@ public static class Warmth {
     public static (double r, double g, double b) TableFactors(double dim, (double r, double g, double b) f) {
         double d = double.IsFinite(dim) ? Math.Min(1, Math.Max(0, dim)) : 1;
         return (Round4(d * f.r), Round4(d * f.g), Round4(d * f.b));
+    }
+}
+
+/// A Home Assistant address (normalised: scheme, host, port and path) and the token name used with it. This computer
+/// remembers the pair it last approved for its token; anything else waits for the user (TokenDestinationRule).
+sealed record TokenDestination(string Url, string TokenName) {
+    public const string DefaultTokenName = "daylit-home-assistant";
+
+    /// null when `url` is not an http(s) URL with a host: there is nowhere to send a token.
+    public static TokenDestination? Create(string? url, string? tokenName) {
+        if (Normalise(url ?? "") is not { } n) return null;
+        return new TokenDestination(n, ResolveName(tokenName));
+    }
+
+    /// The token name as the gate and the credential reader both use it: trimmed, and the default when blank.
+    public static string ResolveName(string? tokenName) {
+        var t = (tokenName ?? "").Trim();
+        return t.Length == 0 ? DefaultTokenName : t;
+    }
+
+    /// `https://HA.example.local:8123/ha/` → `https://ha.example.local:8123/ha`. The port is always written, so
+    /// `http://ha.example.local` and `http://ha.example.local:80` are the same address; query, fragment and user info are dropped.
+    public static string? Normalise(string url) {
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var u)) return null;
+        var scheme = u.Scheme.ToLowerInvariant();
+        if (scheme != "http" && scheme != "https") return null;
+        var host = u.Host.ToLowerInvariant();
+        if (host.Length == 0) return null;
+        if (host.Contains(':') && !host.StartsWith('[')) host = $"[{host}]";   // IPv6
+        var path = u.AbsolutePath.TrimEnd('/');   // as written (%2F stays %2F), so /office%2Fha is not /office/ha
+        return $"{scheme}://{host}:{u.Port}{path}";
+    }
+
+    /// The address as a person reads it: `https://ha.example.local:443/ha` → `https://ha.example.local/ha` (the default port left out).
+    public string Shown {
+        get {
+            int at = Url.IndexOf("://", StringComparison.Ordinal);
+            if (at < 0) return Url;
+            var rest = Url[(at + 3)..];
+            int slash = rest.IndexOf('/');
+            var authority = slash < 0 ? rest : rest[..slash];
+            var tail = slash < 0 ? "" : rest[slash..];
+            var defaultPort = Url.StartsWith("https://", StringComparison.Ordinal) ? ":443" : ":80";
+            if (authority.EndsWith(defaultPort, StringComparison.Ordinal)) authority = authority[..^defaultPort.Length];
+            return Url[..(at + 3)] + authority + tail;
+        }
+    }
+
+    /// The host for the log and the panel line ("ha.example.local").
+    public string Host {
+        get {
+            var h = Uri.TryCreate(Url, UriKind.Absolute, out var u) ? u.Host : Url;
+            return h.StartsWith('[') && h.EndsWith(']') ? h[1..^1] : h;
+        }
+    }
+}
+
+/// Where the approved address is kept: in this computer's local data, never in the roaming profile (HKCU\Software and
+/// %APPDATA% roam), so an approval made on one computer is not trusted on another.
+static class TokenApprovalStore {
+    public static string PathIn(string localAppData) => System.IO.Path.Combine(localAppData, "Daylit", "token-approval.json");
+
+    public static string Serialize(TokenDestination d) => System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, string> { ["url"] = d.Url, ["tokenName"] = d.TokenName });
+
+    /// null for anything that is not a valid pair: nothing is approved then.
+    public static TokenDestination? Parse(string? text) {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        try {
+            var o = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(text);
+            return o != null && o.TryGetValue("url", out var u) ? TokenDestination.Create(u, o.GetValueOrDefault("tokenName")) : null;
+        } catch (System.Text.Json.JsonException) { return null; }
+    }
+}
+
+/// The pure decisions about where the token may go (the twin of DaylitCore's TokenDestinationRule).
+static class TokenDestinationRule {
+    public enum Decision {
+        /// The remembered destination: send the token.
+        Send,
+        /// Nothing remembered and no token stored: nothing to send, so nothing to ask (the caller says "no token").
+        NoToken,
+        /// Changed since the token was last used, or a token is stored but no address was ever approved for it on this
+        /// computer (an upgrade from a version without this check): send nothing until the user chooses Use.
+        Ask,
+        /// No valid address: send nothing (the config check already says why).
+        Hold,
+    }
+
+    /// `tokenStored` is only consulted when nothing is remembered (a closure, so Credential Manager is not queried on every call).
+    public static Decision Decide(TokenDestination? current, TokenDestination? remembered, Func<bool> tokenStored) {
+        if (current == null) return Decision.Hold;
+        if (remembered == null) return tokenStored() ? Decision.Ask : Decision.NoToken;
+        return current == remembered ? Decision.Send : Decision.Ask;
+    }
+
+    /// Whether the token may be read and sent. Not with NoToken: a token stored a moment later must still be asked about.
+    public static bool Allows(Decision d) => d == Decision.Send;
+
+    /// The token a request carries: nothing unless the gate allows it. `ownToken` (Settings → Test) uses only the credential it read for the
+    /// approved pair: when that one is missing no token goes, never the running one, which belongs to the running config.
+    public static string? TokenToSend(Decision d, bool ownToken, string? own, string? running) => !Allows(d) ? null : ownToken ? own : running;
+
+    /// What to remember after the URL is edited in this computer's Settings window. The window has no token-name field,
+    /// so a token name changed in the file is not approved by saving it: the remembered one stays.
+    public static TokenDestination AfterUrlEdit(TokenDestination current, TokenDestination? remembered) =>
+        remembered == null ? current : current with { TokenName = remembered.TokenName };
+
+    /// After Settings saved: the address to approve, or null. Only a URL typed in the window (it differs from what the file held when
+    /// the window loaded) and actually written to the file; one the user discarded ("use the file's") approves nothing.
+    public static string? UrlToApprove(string typed, string loaded, string? written) {
+        if (TokenDestination.Normalise(typed) is not { } t || t == TokenDestination.Normalise(loaded)) return null;
+        return written != null && TokenDestination.Normalise(written) == t ? written : null;
+    }
+
+    /// Settings → Test connection: the token goes only to the address already approved on this computer. An address typed
+    /// in the window and not saved yet is tried without it; saving approves it, and then Test sends the token.
+    public static bool TestMayUseToken(TokenDestination? typed, TokenDestination? remembered) => typed != null && typed == remembered;
+
+    /// The question in the panel: the whole address (scheme, port and path), since Use approves all of it.
+    public static string Question(TokenDestination current, TokenDestination? remembered) {
+        if (remembered == null) return $"Send this computer’s Home Assistant token “{current.TokenName}” to {current.Shown}?";
+        bool url = remembered.Url != current.Url, name = remembered.TokenName != current.TokenName;
+        if (url && name) return $"Home Assistant address changed to {current.Shown} and token name to “{current.TokenName}”. Send that token there?";
+        if (name) return $"The Home Assistant token name changed to “{current.TokenName}”. Send that token to {current.Shown}?";
+        return $"Home Assistant address changed to {current.Shown}. Send the token there?";
+    }
+
+    /// The log line when a change is first held back (never the token).
+    public static string HeldLine(TokenDestination current, TokenDestination? remembered) =>
+        remembered == null
+            ? $"home assistant: no address approved for the token on this computer yet (now {current.Host}, token \"{current.TokenName}\"); not sending the token until Use is chosen in the panel"
+            : $"home assistant: address or token name changed (now {current.Host}, token \"{current.TokenName}\"); not sending the token until Use is chosen in the panel";
+
+    /// "Not now" hides the question for this long; then it shows again. Nothing is sent meanwhile.
+    public const double SnoozeSeconds = 3600;
+
+    /// Whether the panel shows the question: always, unless "Not now" was chosen for this same destination less than an hour ago.
+    public static bool ShowQuestion(TokenDestination current, TokenDestination? dismissed, double? dismissedAt, double now) {
+        if (dismissed == null || dismissed != current || dismissedAt is not double at) return true;
+        return now - at >= SnoozeSeconds || now < at;
     }
 }

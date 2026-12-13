@@ -13,11 +13,11 @@ import DaylitCore
 /// Older Daylit versions, and `security add-generic-password` from Terminal, made items that trust
 /// /usr/bin/security instead. Reading one from here would ask the user, so the first read of such an item goes
 /// through `security` once (no question for an item an older Daylit saved; one, naming `security`, for an item
-/// added from Terminal), then the item is replaced by one only Daylit can read: the new item is saved first, the old
-/// one deleted after (DaylitCore.TokenItems.replace), so the token is always in the keychain. Daylit's own items
-/// carry a marker in the generic attribute, which can be read without the secret, so telling the two apart never asks.
+/// added from Terminal), then its token is copied into an item only Daylit can read (DaylitCore.TokenItems.copy). The old
+/// item is left as it was: its account name does not prove Daylit made it, so Daylit never deletes or changes it. Daylit's
+/// own items carry a marker in the generic attribute, which can be read without the secret, so telling the two apart never asks.
 enum TokenStore {
-    static let account = "homeassistant"
+    static let account = TokenItems.account
     /// One read, save or migration at a time: the REST tick and the push client can ask at once.
     private static let lock = NSLock()
     /// Once per launch: the move away from /usr/bin/security, and a token that could not be moved (DaylitCore.TokenReads).
@@ -25,7 +25,7 @@ enum TokenStore {
     private static let keychain = SystemKeychain()
 
     /// Whether a token is stored, without reading it (attributes only: never asks, never touches the secret).
-    static func stored(_ service: String) -> Bool { !keychain.items(service: service).isEmpty }
+    static func stored(_ service: String) -> Bool { !TokenItems.daylits(keychain.items(service: service)).isEmpty }
 
     /// The token, or nil (none stored, or the read was refused). Moves an old item on the first read of a launch.
     static func read(_ service: String) -> String? {
@@ -37,18 +37,18 @@ enum TokenStore {
     static func save(_ token: String, service: String) -> String? {
         lock.lock(); defer { lock.unlock() }
         defer { reads.saved(service: service) }
-        guard let item = TokenItems.pick(keychain.items(service: service)) else {
+        guard let item = TokenItems.pick(TokenItems.daylits(keychain.items(service: service))) else {
             return keychain.addOwn(service: service, account: account, token: token) ? nil : "Could not save to the keychain"
         }
         if item.ours {
             let st = keychain.updateOwn(service: service, account: item.account, token: token)
             return st == errSecSuccess ? nil : "Could not update the keychain item (\(st))"
         }
-        // An old item trusts /usr/bin/security: replace it rather than keep its access list. The old one goes
-        // only once the new one is saved.
-        switch TokenItems.replace(item, with: token, service: service, in: keychain) {
-        case .replaced, .replacedUnderTemporaryAccount: Log.write(TokenReads.movedLine); return nil
-        case .keptOld(let why): return "Could not replace the old keychain item (\(why))"
+        // An old item trusts /usr/bin/security and may not be Daylit's: leave it alone and save the token in an item only Daylit
+        // can read. That one is picked first from now on.
+        switch TokenItems.copy(item, token: token, service: service, in: keychain) {
+        case .copied: Log.write(TokenReads.movedLine); return nil
+        case .failed(let why): return "Could not save to the keychain (\(why))"
         }
     }
 }
@@ -100,23 +100,6 @@ struct SystemKeychain: TokenKeychain {
 
     func updateOwn(service: String, account: String, token: String) -> OSStatus {
         SecItemUpdate(base(service, account) as CFDictionary, [kSecValueData as String: Data(token.utf8)] as CFDictionary)
-    }
-
-    func deleteOwn(service: String, account: String) -> Bool {
-        let st = SecItemDelete(base(service, account) as CFDictionary)
-        return st == errSecSuccess || st == errSecItemNotFound
-    }
-
-    /// The old item trusts /usr/bin/security, so that tool deletes it without a question; the Security framework is
-    /// the fallback (it may ask, as the item does not trust this app).
-    func deleteLegacy(service: String, account: String) -> Bool {
-        if Self.security(["delete-generic-password", "-s", service, "-a", account]).0 { return true }
-        let st = SecItemDelete(base(service, account) as CFDictionary)
-        return st == errSecSuccess || st == errSecItemNotFound
-    }
-
-    func renameOwn(service: String, from: String, to: String) -> Bool {
-        SecItemUpdate(base(service, from) as CFDictionary, [kSecAttrAccount as String: to] as CFDictionary) == errSecSuccess
     }
 
     private static func security(_ args: [String]) -> (Bool, Data) {
@@ -184,7 +167,7 @@ struct TokenView: View {
     static func show(_ model: Daylit) {
         StatusController.shared?.close()
         if let w = window { AppMenu.opened(w); w.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return }
-        let service = model.config.homeAssistant?.tokenName ?? "daylit-home-assistant"
+        let service = HAConfig.resolvedTokenName(model.config.homeAssistant)
         // The address written in the window when it opened: a token pasted here is approved for that one only. If
         // the config changes while the window is open, the new address still gets the Use / Not now question.
         let opened = TokenGate.destination(model.config.homeAssistant)
@@ -215,14 +198,14 @@ struct TokenView: View {
     static func askIfMissing(_ model: Daylit) {
         guard !askedAtStart, model.source == .homeAssistant else { return }
         askedAtStart = true
-        let service = model.config.homeAssistant?.tokenName ?? "daylit-home-assistant"
+        let service = HAConfig.resolvedTokenName(model.config.homeAssistant)
         DispatchQueue.global(qos: .utility).async {
             let stored = HAClient.tokenStored(service)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     // Unchanged meanwhile: the source is still Home Assistant with the same token name.
                     guard !stored, model.source == .homeAssistant,
-                          (model.config.homeAssistant?.tokenName ?? "daylit-home-assistant") == service else { return }
+                          (HAConfig.resolvedTokenName(model.config.homeAssistant)) == service else { return }
                     show(model)
                 }
             }

@@ -102,7 +102,7 @@ final class TokenDestinationTests: XCTestCase {
 
     func testTheFirstQuestionAsksWhetherToSendTheTokenAtAll() {
         XCTAssertEqual(TokenDestinationRule.question(current: d("https://ha.example.local"), remembered: nil),
-                       "Send this Mac’s Home Assistant token to https://ha.example.local?")
+                       "Send this computer’s Home Assistant token “daylit-home-assistant” to https://ha.example.local?")
     }
 
     func testTheLogLineNamesTheHostAndNeverAToken() {

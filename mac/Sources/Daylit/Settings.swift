@@ -317,7 +317,7 @@ struct SettingsView: View {
         .onChange(of: dirty, initial: true) { _, d in SettingsSession.shared.dirty = d }
         .onChange(of: m.mons.map(\.uuid)) { _, _ in refreshMonitors() }   // a monitor plugged in (or out) while the window is open
         .onReceive(NotificationCenter.default.publisher(for: .daylitTokenSaved)) { _ in
-            tokenStored = Self.fixedTokenStored ?? HAClient.tokenStored(m.config.homeAssistant?.tokenName ?? "daylit-home-assistant")
+            tokenStored = Self.fixedTokenStored ?? HAClient.tokenStored(HAConfig.resolvedTokenName(m.config.homeAssistant))
         }
         .onChange(of: source) { _, s in if s != "homeAssistant" && current == .homeAssistant { pane = .automatic } }
         .onReceive(SettingsNav.shared.$request) { r in
@@ -1047,7 +1047,7 @@ struct SettingsView: View {
 
     /// Puts a config's values in the form.
     func populate(_ c: Config) {
-        tokenStored = Self.fixedTokenStored ?? HAClient.tokenStored(c.homeAssistant?.tokenName ?? "daylit-home-assistant")
+        tokenStored = Self.fixedTokenStored ?? HAClient.tokenStored(HAConfig.resolvedTokenName(c.homeAssistant))
         let (src, _) = c.resolvedSource()
         source = SettingsRule.sourceTag(c.source, resolved: src == .homeAssistant ? "homeAssistant" : src == .sun ? "sun" : "off")
         if let l = c.location { lat = String(format: "%.2f", l.latitude); lon = String(format: "%.2f", l.longitude) } else { lat = ""; lon = "" }
@@ -1271,7 +1271,10 @@ struct SettingsView: View {
                 try out.write(to: path, options: .atomic)
             }
             Log.write("settings: saved config.json (\(changes.count) change\(changes.count == 1 ? "" : "s")\(usbStaged == nil ? "" : ", USB Power"))")
-            if urlEdited { TokenGate.trustURLEdit(TokenDestination(url: haURL, tokenName: tokenNameLoaded)) }   // the URL typed here, not what the file holds by the time it reloads
+            // Only the URL actually written: one dropped by "Use the File's" is not approved.
+            if let approve = TokenDestinationRule.urlToApprove(typed: haURL, loaded: haURLLoaded, written: Config.load(from: path).0.homeAssistant?.url) {
+                TokenGate.trustURLEdit(TokenDestination(url: approve, tokenName: tokenNameLoaded))
+            }
             m.reload()
             // One baseline rule: whatever was written, and whatever "Use the File's" dropped, the form and what edits are compared with are
             // now exactly what is on disk, on every page (USB Power included).
@@ -1386,28 +1389,26 @@ struct SettingsView: View {
         }
     }
 
-    /// The URL field differs from the file's: typed here, so approved for the token (TokenGate).
-    var urlEdited: Bool {
-        TokenDestination.normalise(haURL) != TokenDestination.normalise(haURLLoaded) && TokenDestination.normalise(haURL) != nil
-    }
-
-    /// Checks the URL and the stored token, then that each entity typed here exists. A URL typed here may get the
-    /// token; one that changed underneath waits for Use in the panel, as everywhere else.
+    /// Checks the URL and the stored token, then that each entity typed here exists. The token goes only to the approved address;
+    /// an address typed here and not saved is tried without it.
     func test() {
         let ids = [cover, lights, autoSwitch, sun, daylightSensor].map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         if let bad = ids.first(where: { !Config.isEntityId($0) }) { error = "\"\(bad)\" is not an entity id like light.office."; return }
         var ha = m.config.homeAssistant ?? HAConfig()
         ha.url = haURL.trimmingCharacters(in: .whitespaces)
-        let approved = urlEdited
-        if approved, let typed = TokenDestination(url: ha.url, tokenName: tokenNameLoaded) {
-            // A URL typed here may get the token, but only the token name already approved on this Mac (as Save
-            // remembers it), not one the file changed to underneath.
-            ha.tokenName = TokenDestinationRule.afterURLEdit(current: typed, remembered: TokenGate.remembered).tokenName
-        }
+        // The token goes only to the address already approved on this Mac (TokenGate). An address typed here and not saved is
+        // tried without it; saving approves it, and then Test sends the token.
+        let withToken = TokenDestinationRule.testMayUseToken(typed: TokenDestination(url: ha.url, tokenName: ha.tokenName), remembered: TokenGate.remembered)
         let template = ids.isEmpty ? "ok" : ids.map { "{{ '\($0)' if states('\($0)') in ['unknown', 'unavailable'] else '' }}" }.joined(separator: " ")
         testing = true; error = nil; note = nil
         Task { @MainActor in
-            let r = await HAClient.call(ha, "/api/template", ["template": template], approved: approved)
+            if !withToken {
+                let why = await HAClient.probe(ha.url ?? "")
+                testing = false
+                if let why { error = why } else { note = "Home Assistant answers at this address. Save it so Daylit may send it the token, then test again." }
+                return
+            }
+            let r = await HAClient.call(ha, "/api/template", ["template": template])
             testing = false
             switch r {
             case .success(let d):

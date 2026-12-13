@@ -130,6 +130,22 @@ static class Settings {
             foreach (var n in new[] { "PendingAuto", "PendingAutoDelivered", "PendingAutoAt", "PendingAutoEntity" }) k.DeleteValue(n, false);
         }
     }
+    /// The Home Assistant address and token name this computer approved for its token (TokenGate), or null when none was.
+    /// Kept in %LOCALAPPDATA%\Daylit, not in config.json (a config that changed underneath must not approve itself) and not in
+    /// HKCU\Software or %APPDATA% (they roam with a roaming profile, so another computer's approval would be trusted here).
+    public static TokenDestination? ApprovedToken {
+        get {
+            try { var f = TokenApprovalStore.PathIn(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)); return File.Exists(f) ? TokenApprovalStore.Parse(File.ReadAllText(f)) : null; }
+            catch { return null; }
+        }
+        set {
+            if (value == null) return;
+            var f = TokenApprovalStore.PathIn(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            Directory.CreateDirectory(Path.GetDirectoryName(f)!);
+            File.WriteAllText(f + ".tmp", TokenApprovalStore.Serialize(value));
+            File.Move(f + ".tmp", f, overwrite: true);
+        }
+    }
     /// Light/dark mode from daylight and room lights.
     public static bool AutoLook { get => Get("AutoLook", true); set => Set("AutoLook", value); }
     /// Pause on battery, once changed in the panel; null = use the config's pauseOnBattery (default on).
