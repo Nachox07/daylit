@@ -32,6 +32,7 @@ public class ParityTests {
         ["config-keys.json"] = ConfigKeys,
         ["config-roundtrip.json"] = ConfigRoundTrip,
         ["numeric-inputs.json"] = NumericInputs,
+        ["cli-args.json"] = CliArgsCases,
     };
 
     /// Catch fixtures that are missing or have no runner.
@@ -302,6 +303,13 @@ public class ParityTests {
             }
             default: throw new UnknownFunction(fn);
         }
+    }
+
+    static JsonNode? CliArgsCases(string fn, JsonObject i) {
+        var args = i["args"]!.AsArray().Select(Str).ToArray();
+        if (fn is not ("mac" or "windows")) throw new UnknownFunction(fn);
+        return CliArgs.Classify(args, windows: fn == "windows") switch {
+            CliDecision.App => "app", CliDecision.Command => "command", _ => "usage" };
     }
 
     static JsonNode? VolumeCases(string fn, JsonObject i) {

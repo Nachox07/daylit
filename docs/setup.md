@@ -247,6 +247,12 @@ Home Assistant URL.
 
 See the [command-line reference](../CONTRIBUTING.md#cli-and-debug-switches) for the full list of flags.
 
+**Exit codes.** `0`: done (`--help` and `--version` too). `1`: the command ran and found something to fix (a problem in
+`--check-config`) or failed. `2`: usage error: an unknown flag, a missing argument or an extra one. The usage goes to
+stderr and nothing starts: Daylit never opens the app because of a misspelled flag. The words after `--tv`, `--screen`,
+`--display` and `--usb` (macOS) are checked by those commands and also exit 2. The arguments macOS adds when it opens an
+app (`-psn_…`, `-NS…` and `-Apple…` pairs) are ignored, so a normal launch still starts the app.
+
 ## Home Assistant
 
 <p align="center">
