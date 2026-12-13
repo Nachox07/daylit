@@ -137,7 +137,7 @@ import VirtualDisplay
                                      "tuning": Dictionary(uniqueKeysWithValues: Tuning.allFields.map { f in
                                          (f.id, cfg.tuned.setValues[f.id] ?? f.defaultValue) }).merging(["theme.room": cfg.tuned.room ? 1 : 0]) { a, _ in a }]
         if src == .homeAssistant, let ha = cfg.homeAssistant {
-            let name = ha.tokenName ?? "daylit-home-assistant"
+            let name = HAConfig.resolvedTokenName(ha)
             let stored = HAClient.tokenStored(name)   // presence only, never read or printed
             if !stored { notes.append("no Home Assistant token in the keychain as \"\(name)\" (see README; the user adds it)") }
             // Read only: the check never approves or remembers an address.

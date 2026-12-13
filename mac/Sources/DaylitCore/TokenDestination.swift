@@ -16,19 +16,24 @@ public struct TokenDestination: Codable, Equatable, Sendable {
     public init?(url: String?, tokenName: String?) {
         guard let n = TokenDestination.normalise(url ?? "") else { return nil }
         self.url = n
-        let t = (tokenName ?? "").trimmingCharacters(in: .whitespaces)
-        self.tokenName = t.isEmpty ? Self.defaultTokenName : t
+        self.tokenName = Self.resolveName(tokenName)
+    }
+
+    /// The token name as the gate and the keychain reader both use it: trimmed, and the default when blank.
+    public static func resolveName(_ tokenName: String?) -> String {
+        let t = (tokenName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? defaultTokenName : t
     }
 
     /// `https://HA.example.local:8123/ha/` → `https://ha.example.local:8123/ha`. The port is always written,
     /// so `http://ha.example.local` and `http://ha.example.local:80` are the same address; query, fragment
     /// and user info are dropped.
     public static func normalise(_ url: String) -> String? {
-        guard let c = URLComponents(string: url.trimmingCharacters(in: .whitespaces)),
+        guard let c = URLComponents(string: url.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = c.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = c.host?.lowercased(), !host.isEmpty else { return nil }
         let port = c.port ?? (scheme == "https" ? 443 : 80)
-        var path = c.path
+        var path = c.percentEncodedPath   // as written (%2F stays %2F), so /office%2Fha is not /office/ha
         while path.hasSuffix("/") { path.removeLast() }
         let h = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host   // IPv6
         return "\(scheme)://\(h):\(port)\(path)"
@@ -91,6 +96,14 @@ public enum TokenDestinationRule {
         return d
     }
 
+    /// After Settings saved: the address to approve, or nil. Only a URL typed in the window (it differs from what the file held when
+    /// the window loaded) and actually written to the file; one the user discarded ("use the file's") approves nothing.
+    public static func urlToApprove(typed: String, loaded: String, written: String?) -> String? {
+        guard let t = TokenDestination.normalise(typed), t != TokenDestination.normalise(loaded),
+              let w = written, TokenDestination.normalise(w) == t else { return nil }
+        return w
+    }
+
     /// Settings → Test Connection: the token goes only to the address already approved on this computer. An address typed in
     /// the window and not saved yet is tried without it; saving approves it, and then Test sends the token.
     public static func testMayUseToken(typed: TokenDestination?, remembered: TokenDestination?) -> Bool {
@@ -100,7 +113,7 @@ public enum TokenDestinationRule {
 
     /// The question in the panel: the whole address (scheme, port and path), since Use approves all of it.
     public static func question(current: TokenDestination, remembered: TokenDestination?) -> String {
-        guard let r = remembered else { return "Send this computer’s Home Assistant token to \(current.shown)?" }
+        guard let r = remembered else { return "Send this computer’s Home Assistant token “\(current.tokenName)” to \(current.shown)?" }
         if r.url == current.url, r.tokenName != current.tokenName {
             return "The Home Assistant token name changed to “\(current.tokenName)”. Send that token to \(current.shown)?"
         }

@@ -145,7 +145,7 @@ a target per monitor from three levels you choose: *day*, *blind closed* and *ni
    without the click ([details](docs/setup.md#suggested-levels)).
 
 **The token goes only to an address this computer approved.** Both apps remember the Home Assistant address and token name
-they last used with the token (on Windows in the registry, on macOS in the app's preferences). If either changes in
+they last used with the token (on Windows in local app data, on macOS in the app's preferences). If either changes in
 `config.json` without going through the Settings window (a hand edit, a sync tool, iCloud on macOS), nothing is sent and
 the panel asks *Send the token there?* with **Use** and **Not now**; the question names both the new address and the
 new token name when both changed. The Settings window's *Test connection* sends the token only to the approved address:

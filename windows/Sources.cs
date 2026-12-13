@@ -70,14 +70,19 @@ static class HAClient {
     /// The token for this config's address, or null when it may not go there yet (TokenGate) or none is stored.
     static string? TokenFor(HaConfig? h) => TokenGate.Allows(h) ? Token : null;
 
-    /// `token`: the Settings window's Test passes the stored token for the name it checked; every other call uses the running one.
-    public static async Task<string?> Call(Config c, string path, object body, string? token = null) {
+    public static Task<string?> Call(Config c, string path, object body) => Send(c, path, body, ownToken: false, null);
+
+    /// The Settings window's Test: only the token it read for the pair the gate approved, never the running one (which
+    /// belongs to the running config and may be for another address). null sends no token and fails as "no token".
+    public static Task<string?> CallWithToken(Config c, string path, object body, string? token) => Send(c, path, body, ownToken: true, token);
+
+    static async Task<string?> Send(Config c, string path, object body, bool ownToken, string? token) {
         if (c.HomeAssistant?.Url is not { } url) { LastError = "Home Assistant is not configured"; Transient = false; return null; }
         var decision = TokenGate.Decide(c.HomeAssistant);
         if (decision is TokenDestinationRule.Decision.Ask or TokenDestinationRule.Decision.Hold) {
             LastError = "Waiting for you to approve the Home Assistant address (panel)"; LastCause = null; Transient = false; return null;
         }
-        var tok = TokenDestinationRule.Allows(decision) ? token ?? Token : null;   // NoToken: nothing was stored when checked, so none is read now   // one read: Load() can set it to null meanwhile
+        var tok = TokenDestinationRule.TokenToSend(decision, ownToken, token, Token);   // one read: Load() can set Token to null meanwhile; NoToken: nothing was stored when checked, so none is read now
         if (tok == null) { LastError = "No Home Assistant token (Settings → Home Assistant → Token…)"; Transient = false; return null; }
         try {
             using var req = new HttpRequestMessage(HttpMethod.Post, url.TrimEnd('/') + path) {

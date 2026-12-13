@@ -20,4 +20,46 @@ public class TokenGateTests {
         TokenDestinationRule.Decide(null, null, () => { asked++; return true; });
         Assert.Equal(0, asked);
     }
+
+    [Fact]
+    public void ATestUsesOnlyTheCredentialItReadNeverTheRunningToken() {
+        var send = TokenDestinationRule.Decision.Send;
+        Assert.Equal("own", TokenDestinationRule.TokenToSend(send, true, "own", "running"));
+        Assert.Null(TokenDestinationRule.TokenToSend(send, true, null, "running"));
+        Assert.Equal("running", TokenDestinationRule.TokenToSend(send, false, "own", "running"));
+        foreach (var held in new[] { TokenDestinationRule.Decision.Ask, TokenDestinationRule.Decision.NoToken, TokenDestinationRule.Decision.Hold })
+            Assert.Null(TokenDestinationRule.TokenToSend(held, false, "own", "running"));
+    }
+
+    [Fact]
+    public void TheApprovalIsKeptInLocalDataNeverInTheRoamingProfile() {
+        var local = Path.Combine(Path.GetTempPath(), "local");
+        Assert.Equal(Path.Combine(local, "Daylit", "token-approval.json"), TokenApprovalStore.PathIn(local));
+        Assert.DoesNotContain(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData) + Path.DirectorySeparatorChar, TokenApprovalStore.PathIn(local) + Path.DirectorySeparatorChar,
+            StringComparison.OrdinalIgnoreCase);   // the roaming folder
+    }
+
+    [Fact]
+    public void ASavedApprovalReadsBackAndGarbageApprovesNothing() {
+        var d = D("https://ha.example.local:8123/ha", "spare");
+        Assert.Equal(d, TokenApprovalStore.Parse(TokenApprovalStore.Serialize(d)));
+        foreach (var bad in new[] { null, "", "not json", "{}", "[]", "{\"url\":\"ftp://x\"}" }) Assert.Null(TokenApprovalStore.Parse(bad));
+    }
+
+    [Fact]
+    public async Task ThePushHandshakeDoesNotFollowARedirect() {
+        int Free() { var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0); l.Start(); int p = ((System.Net.IPEndPoint)l.LocalEndpoint).Port; l.Stop(); return p; }
+        int a = Free(), b = Free(), hitsB = 0;
+        using var first = new System.Net.HttpListener(); first.Prefixes.Add($"http://127.0.0.1:{a}/");
+        using var second = new System.Net.HttpListener(); second.Prefixes.Add($"http://127.0.0.1:{b}/");
+        first.Start(); second.Start();
+        _ = Task.Run(async () => { try { var c = await first.GetContextAsync(); c.Response.StatusCode = 302; c.Response.RedirectLocation = $"http://127.0.0.1:{b}/api/websocket"; c.Response.Close(); } catch { } });
+        _ = Task.Run(async () => { try { var c = await second.GetContextAsync(); Interlocked.Increment(ref hitsB); c.Response.StatusCode = 400; c.Response.Close(); } catch { } });
+        using var invoker = PushRule.NoRedirectInvoker();
+        using var ws = new System.Net.WebSockets.ClientWebSocket();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await Assert.ThrowsAnyAsync<Exception>(() => ws.ConnectAsync(new Uri($"ws://127.0.0.1:{a}/api/websocket"), invoker, limit.Token));
+        await Task.Delay(300);
+        Assert.Equal(0, Volatile.Read(ref hitsB));
+    }
 }

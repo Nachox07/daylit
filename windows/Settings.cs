@@ -1288,9 +1288,8 @@ sealed class SettingsWindow : Window {
             }
             Log.Write($"settings: saved config.json ({changes.Count} change{(changes.Count == 1 ? "" : "s")})");
             // An address typed in this window is approved for the token, but only if that is what the file holds now (a "keep the file's" answer may have dropped it).
-            if (TokenDestination.Normalise(haUrl.Text) is { } typedUrl && typedUrl != TokenDestination.Normalise(haUrlLoaded)
-                && Config.Parse(File.ReadAllText(path)).cfg.HomeAssistant?.Url is { } writtenUrl && TokenDestination.Normalise(writtenUrl) == typedUrl)
-                TokenGate.TrustUrlEdit(TokenDestination.Create(writtenUrl, tokenName));
+            if (TokenDestinationRule.UrlToApprove(haUrl.Text, haUrlLoaded, Config.Parse(File.ReadAllText(path)).cfg.HomeAssistant?.Url) is { } approve)
+                TokenGate.TrustUrlEdit(TokenDestination.Create(approve, tokenName));
             app.Reload();
             CloseNow();
         } catch (InvalidDataException e) {
@@ -1378,7 +1377,7 @@ sealed class SettingsWindow : Window {
             Say(why ?? "Home Assistant answers at this address. Save it so Daylit may send it the token, then test again.", why != null);
             return;
         }
-        var answer = await HAClient.Call(probe, "/api/template", new { template }, Cred.ReadUsable(probe.TokenName));
+        var answer = await HAClient.CallWithToken(probe, "/api/template", new { template }, Cred.ReadUsable(probe.TokenName));
         test.IsEnabled = true;
         if (answer == null) { Say((HAClient.LastError ?? "Cannot reach Home Assistant") + (HAClient.LastCause != null ? $" ({HAClient.LastCause})" : ""), true); return; }
         var missing = answer.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(s => s != "ok").ToList();

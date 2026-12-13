@@ -633,6 +633,8 @@ public class ParityTests {
     static JsonNode? TokenDestinationCases(string fn, JsonObject i) => fn switch {
         "normalise" => TokenDestination.Normalise(Str(i["url"])),
         "shown" => TokenDestination.Create(OptStr(i["url"]), OptStr(i["tokenName"]))!.Shown,
+        "urlToApprove" => TokenDestinationRule.UrlToApprove(Str(i["typed"]), Str(i["loaded"]), OptStr(i["written"])),
+        "resolveName" => TokenDestination.ResolveName(OptStr(i["tokenName"])),
         "tokenName" => TokenDestination.Create(OptStr(i["url"]), OptStr(i["tokenName"]))!.TokenName,
         "decide" => Decision(TokenDestinationRule.Decide(Dest(i["current"]), Dest(i["remembered"]), () => Bool(i["tokenStored"]))),
         "allows" => TokenDestinationRule.Allows(Enum.GetValues<TokenDestinationRule.Decision>().FirstOrDefault(d => Decision(d) == Str(i["decision"]), TokenDestinationRule.Decision.Hold)),

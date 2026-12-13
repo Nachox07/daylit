@@ -84,7 +84,7 @@ enum HAClient {
 
     /// A POST with `body`, or a GET without one. Only to an approved address (TokenGate).
     static func call(_ ha: HAConfig, _ path: String, _ body: [String: Any]?, timeout: Double = 6) async -> Result<Data, Failure> {
-        let name = ha.tokenName ?? "daylit-home-assistant"
+        let name = HAConfig.resolvedTokenName(ha)
         switch TokenGate.decide(ha) {
         case .send: break
         case .noToken: return .failure(.noToken)   // nothing stored when checked: never read one that appears now
@@ -157,7 +157,7 @@ enum HAClient {
     }
     static func describe(_ f: Failure, _ ha: HAConfig) -> String {
         switch f {
-        case .noToken: return "No Home Assistant token in the keychain (\"\(ha.tokenName ?? "daylit-home-assistant")\", Settings → Home Assistant → Token…)"
+        case .noToken: return "No Home Assistant token in the keychain (\"\(HAConfig.resolvedTokenName(ha))\", Settings → Home Assistant → Token…)"
         case .rejected: return "Home Assistant rejected the token"
         case .unreachable: return "Cannot reach Home Assistant"
         case .http(let code): return "Home Assistant answered \(code)"

@@ -1255,20 +1255,25 @@ sealed record TokenDestination(string Url, string TokenName) {
     /// null when `url` is not an http(s) URL with a host: there is nowhere to send a token.
     public static TokenDestination? Create(string? url, string? tokenName) {
         if (Normalise(url ?? "") is not { } n) return null;
-        var t = (tokenName ?? "").Trim(' ', '\t');
-        return new TokenDestination(n, t.Length == 0 ? DefaultTokenName : t);
+        return new TokenDestination(n, ResolveName(tokenName));
+    }
+
+    /// The token name as the gate and the credential reader both use it: trimmed, and the default when blank.
+    public static string ResolveName(string? tokenName) {
+        var t = (tokenName ?? "").Trim();
+        return t.Length == 0 ? DefaultTokenName : t;
     }
 
     /// `https://HA.example.local:8123/ha/` → `https://ha.example.local:8123/ha`. The port is always written, so
     /// `http://ha.example.local` and `http://ha.example.local:80` are the same address; query, fragment and user info are dropped.
     public static string? Normalise(string url) {
-        if (!Uri.TryCreate(url.Trim(' ', '\t'), UriKind.Absolute, out var u)) return null;
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var u)) return null;
         var scheme = u.Scheme.ToLowerInvariant();
         if (scheme != "http" && scheme != "https") return null;
         var host = u.Host.ToLowerInvariant();
         if (host.Length == 0) return null;
         if (host.Contains(':') && !host.StartsWith('[')) host = $"[{host}]";   // IPv6
-        var path = u.AbsolutePath.TrimEnd('/');
+        var path = u.AbsolutePath.TrimEnd('/');   // as written (%2F stays %2F), so /office%2Fha is not /office/ha
         return $"{scheme}://{host}:{u.Port}{path}";
     }
 
@@ -1296,6 +1301,23 @@ sealed record TokenDestination(string Url, string TokenName) {
     }
 }
 
+/// Where the approved address is kept: in this computer's local data, never in the roaming profile (HKCU\Software and
+/// %APPDATA% roam), so an approval made on one computer is not trusted on another.
+static class TokenApprovalStore {
+    public static string PathIn(string localAppData) => System.IO.Path.Combine(localAppData, "Daylit", "token-approval.json");
+
+    public static string Serialize(TokenDestination d) => System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, string> { ["url"] = d.Url, ["tokenName"] = d.TokenName });
+
+    /// null for anything that is not a valid pair: nothing is approved then.
+    public static TokenDestination? Parse(string? text) {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        try {
+            var o = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(text);
+            return o != null && o.TryGetValue("url", out var u) ? TokenDestination.Create(u, o.GetValueOrDefault("tokenName")) : null;
+        } catch (System.Text.Json.JsonException) { return null; }
+    }
+}
+
 /// The pure decisions about where the token may go (the twin of DaylitCore's TokenDestinationRule).
 static class TokenDestinationRule {
     public enum Decision {
@@ -1320,10 +1342,21 @@ static class TokenDestinationRule {
     /// Whether the token may be read and sent. Not with NoToken: a token stored a moment later must still be asked about.
     public static bool Allows(Decision d) => d == Decision.Send;
 
+    /// The token a request carries: nothing unless the gate allows it. `ownToken` (Settings → Test) uses only the credential it read for the
+    /// approved pair: when that one is missing no token goes, never the running one, which belongs to the running config.
+    public static string? TokenToSend(Decision d, bool ownToken, string? own, string? running) => !Allows(d) ? null : ownToken ? own : running;
+
     /// What to remember after the URL is edited in this computer's Settings window. The window has no token-name field,
     /// so a token name changed in the file is not approved by saving it: the remembered one stays.
     public static TokenDestination AfterUrlEdit(TokenDestination current, TokenDestination? remembered) =>
         remembered == null ? current : current with { TokenName = remembered.TokenName };
+
+    /// After Settings saved: the address to approve, or null. Only a URL typed in the window (it differs from what the file held when
+    /// the window loaded) and actually written to the file; one the user discarded ("use the file's") approves nothing.
+    public static string? UrlToApprove(string typed, string loaded, string? written) {
+        if (TokenDestination.Normalise(typed) is not { } t || t == TokenDestination.Normalise(loaded)) return null;
+        return written != null && TokenDestination.Normalise(written) == t ? written : null;
+    }
 
     /// Settings → Test connection: the token goes only to the address already approved on this computer. An address typed
     /// in the window and not saved yet is tried without it; saving approves it, and then Test sends the token.
@@ -1331,7 +1364,7 @@ static class TokenDestinationRule {
 
     /// The question in the panel: the whole address (scheme, port and path), since Use approves all of it.
     public static string Question(TokenDestination current, TokenDestination? remembered) {
-        if (remembered == null) return $"Send this computer’s Home Assistant token to {current.Shown}?";
+        if (remembered == null) return $"Send this computer’s Home Assistant token “{current.TokenName}” to {current.Shown}?";
         bool url = remembered.Url != current.Url, name = remembered.TokenName != current.TokenName;
         if (url && name) return $"Home Assistant address changed to {current.Shown} and token name to “{current.TokenName}”. Send that token there?";
         if (name) return $"The Home Assistant token name changed to “{current.TokenName}”. Send that token to {current.Shown}?";

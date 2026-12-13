@@ -131,16 +131,19 @@ static class Settings {
         }
     }
     /// The Home Assistant address and token name this computer approved for its token (TokenGate), or null when none was.
-    /// Kept here, not in config.json: a config that changed underneath must not approve itself.
+    /// Kept in %LOCALAPPDATA%\Daylit, not in config.json (a config that changed underneath must not approve itself) and not in
+    /// HKCU\Software or %APPDATA% (they roam with a roaming profile, so another computer's approval would be trusted here).
     public static TokenDestination? ApprovedToken {
         get {
-            using var k = Registry.CurrentUser.OpenSubKey(Key);
-            return TokenDestination.Create(k?.GetValue("TokenUrl") as string, k?.GetValue("TokenName") as string);
+            try { var f = TokenApprovalStore.PathIn(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)); return File.Exists(f) ? TokenApprovalStore.Parse(File.ReadAllText(f)) : null; }
+            catch { return null; }
         }
         set {
             if (value == null) return;
-            using var k = Registry.CurrentUser.CreateSubKey(Key);
-            k.SetValue("TokenUrl", value.Url, RegistryValueKind.String); k.SetValue("TokenName", value.TokenName, RegistryValueKind.String);
+            var f = TokenApprovalStore.PathIn(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            Directory.CreateDirectory(Path.GetDirectoryName(f)!);
+            File.WriteAllText(f + ".tmp", TokenApprovalStore.Serialize(value));
+            File.Move(f + ".tmp", f, overwrite: true);
         }
     }
     /// Light/dark mode from daylight and room lights.

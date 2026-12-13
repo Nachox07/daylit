@@ -366,3 +366,16 @@ final class PushStatusLineTests: XCTestCase {
         XCTAssertEqual(line(connected: false, onBattery: true), "Live updates: reconnecting — checking every 2 minutes meanwhile.")
     }
 }
+
+final class RefuseRedirectsTests: XCTestCase {
+    func testARedirectIsNotFollowed() {
+        let session = URLSession(configuration: .ephemeral)
+        let task = session.dataTask(with: URL(string: "http://ha.example.local:8123/api/websocket")!)   // never resumed
+        let other = URL(string: "http://other.example.com/")!
+        let response = HTTPURLResponse(url: task.originalRequest!.url!, statusCode: 302, httpVersion: nil, headerFields: ["Location": other.absoluteString])!
+        var answered = false, followed: URLRequest? = URLRequest(url: other)
+        RefuseRedirects().urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: URLRequest(url: other)) { followed = $0; answered = true }
+        XCTAssertTrue(answered)
+        XCTAssertNil(followed, "nil tells URLSession not to follow")
+    }
+}

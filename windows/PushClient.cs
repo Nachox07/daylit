@@ -136,7 +136,8 @@ sealed class PushClient {
         int pongPending = 0;   // 1 while a pong waits for the UI thread: more pongs before it runs add nothing
         string reason;
         try {
-            await socket.ConnectAsync(t.Url, stop).ConfigureAwait(false);
+            using var invoker = PushRule.NoRedirectInvoker();
+            await socket.ConnectAsync(t.Url, invoker, stop).ConfigureAwait(false);
             var buffer = new byte[16 * 1024];
             using var message = new MemoryStream();
             while (true) {

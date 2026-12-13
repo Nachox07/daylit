@@ -80,7 +80,7 @@ sealed class Config {
     [JsonIgnore] public Tuning Tuned => Tuning ?? new Tuning();
 
     public const double DefaultDay = 70, DefaultBlindDown = 40, DefaultNight = 20;
-    public string TokenName => string.IsNullOrWhiteSpace(HomeAssistant?.TokenName) ? "daylit-home-assistant" : HomeAssistant!.TokenName!;
+    public string TokenName => TokenDestination.ResolveName(HomeAssistant?.TokenName);
     public bool HasHa => !string.IsNullOrWhiteSpace(HomeAssistant?.Url);
 
     /// The source in effect, after defaults and consistency checks.

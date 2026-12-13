@@ -689,6 +689,8 @@ final class ParityTests: XCTestCase {
         switch fn {
         case "normalise": return TokenDestination.normalise(str(i["url"])).map { $0 as Any } ?? NSNull()
         case "shown": return TokenDestination(url: optStr(i["url"]), tokenName: optStr(i["tokenName"]))!.shown
+        case "urlToApprove": return TokenDestinationRule.urlToApprove(typed: str(i["typed"]), loaded: str(i["loaded"]), written: optStr(i["written"])).map { $0 as Any } ?? NSNull()
+        case "resolveName": return TokenDestination.resolveName(optStr(i["tokenName"]))
         case "tokenName": return TokenDestination(url: optStr(i["url"]), tokenName: optStr(i["tokenName"]))!.tokenName
         case "decide":
             return decision(TokenDestinationRule.decide(current: dest(i["current"]), remembered: dest(i["remembered"])) { bool(i["tokenStored"]) })

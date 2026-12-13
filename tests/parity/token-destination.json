@@ -230,7 +230,7 @@
       }
     },
     {
-      "name": "the question for a first approval names the address",
+      "name": "the question for a first approval names the address and the token name",
       "fn": "question",
       "in": {
         "current": {
@@ -239,7 +239,7 @@
         },
         "remembered": null
       },
-      "out": "Send this computer’s Home Assistant token to http://ha.example.local:8123?"
+      "out": "Send this computer’s Home Assistant token “daylit-home-assistant” to http://ha.example.local:8123?"
     },
     {
       "name": "the question for a changed address",
@@ -463,6 +463,121 @@
         }
       },
       "out": false
+    },
+    {
+      "name": "an encoded slash in the path is not a slash",
+      "fn": "normalise",
+      "in": {
+        "url": "http://ha.example.local/office%2Fha"
+      },
+      "out": "http://ha.example.local:80/office%2Fha"
+    },
+    {
+      "name": "an encoded slash makes a different destination",
+      "fn": "decide",
+      "in": {
+        "current": {
+          "url": "http://ha.example.local/office%2Fha",
+          "tokenName": null
+        },
+        "remembered": {
+          "url": "http://ha.example.local/office/ha",
+          "tokenName": null
+        },
+        "tokenStored": true
+      },
+      "out": "ask"
+    },
+    {
+      "name": "spaces around the token name are dropped",
+      "fn": "tokenName",
+      "in": {
+        "url": "http://ha.example.local",
+        "tokenName": "  spare \t"
+      },
+      "out": "spare"
+    },
+    {
+      "name": "a padded token name is the same destination as the trimmed one",
+      "fn": "decide",
+      "in": {
+        "current": {
+          "url": "http://ha.example.local",
+          "tokenName": " spare "
+        },
+        "remembered": {
+          "url": "http://ha.example.local",
+          "tokenName": "spare"
+        },
+        "tokenStored": true
+      },
+      "out": "send"
+    },
+    {
+      "name": "the same token name the readers use",
+      "fn": "resolveName",
+      "in": {
+        "tokenName": "  spare\n"
+      },
+      "out": "spare"
+    },
+    {
+      "name": "a blank token name resolves to the default",
+      "fn": "resolveName",
+      "in": {
+        "tokenName": " "
+      },
+      "out": "daylit-home-assistant"
+    },
+    {
+      "name": "a URL typed and written is approved",
+      "fn": "urlToApprove",
+      "in": {
+        "typed": "https://new.example.com",
+        "loaded": "http://old.example.com",
+        "written": "https://new.example.com/"
+      },
+      "out": "https://new.example.com/"
+    },
+    {
+      "name": "a typed URL the user discarded approves nothing",
+      "fn": "urlToApprove",
+      "in": {
+        "typed": "https://new.example.com",
+        "loaded": "http://old.example.com",
+        "written": "http://old.example.com"
+      },
+      "out": null
+    },
+    {
+      "name": "an untouched URL approves nothing",
+      "fn": "urlToApprove",
+      "in": {
+        "typed": "http://old.example.com/",
+        "loaded": "http://old.example.com",
+        "written": "http://old.example.com"
+      },
+      "out": null
+    },
+    {
+      "name": "a typed text that is not an address approves nothing",
+      "fn": "urlToApprove",
+      "in": {
+        "typed": "nonsense",
+        "loaded": "http://old.example.com",
+        "written": "nonsense"
+      },
+      "out": null
+    },
+    {
+      "name": "nothing written approves nothing",
+      "fn": "urlToApprove",
+      "in": {
+        "typed": "https://new.example.com",
+        "loaded": "http://old.example.com",
+        "written": null
+      },
+      "out": null
     }
   ]
 }
