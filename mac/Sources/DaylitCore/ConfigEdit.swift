@@ -103,6 +103,12 @@ public struct SettingsEdit: Equatable {
     public var themeRoom: Bool? = nil
     /// The window shows the TV mode section (macOS): nil leaves the "tv" block as it is.
     public var tv: TV.Edit? = nil
+    /// A monitor card (re)built from the file: it replaces the card of the same entry, so no older copy is compared first.
+    public mutating func replaceMonitor(_ m: Monitor) {
+        let k = ConfigPatch.key(ofMatch: m.suggestedMatch)
+        monitors.removeAll { ConfigPatch.key(ofMatch: $0.suggestedMatch) == k }
+        monitors.append(m)
+    }
     public init(source: String, latitude: Double? = nil, longitude: Double? = nil, monitors: [Monitor] = [],
                 haURL: String = "", autoSwitch: String = "", sun: String = "", cover: String = "", lights: String = "") {
         self.source = source; self.latitude = latitude; self.longitude = longitude; self.monitors = monitors
@@ -613,13 +619,13 @@ extension ConfigPatch {
         func op(_ path: [String], _ v: Any?, _ m: SettingsEdit.Monitor? = nil) {
             out.append(ConfigChange(path: path, value: v, matchText: m?.suggestedMatch, display: m?.name))
         }
+        var locationOps: [ConfigChange] = []   // not filtered against the file: both coordinates are always written together
         if e.source != l.source { op(["source"], e.source) }
         if e.latitude == nil, e.longitude == nil, l.latitude != nil || l.longitude != nil {
             op(["location"], nil)   // both cleared: the whole object goes (a location without its coordinates would not load)
-        } else {
-            for (k, new, old) in [("latitude", e.latitude, l.latitude), ("longitude", e.longitude, l.longitude)] where new.map(round2) != old.map(round2) {
-                op(["location", k], new.map(round2))
-            }
+        } else if e.latitude.map(round2) != l.latitude.map(round2) || e.longitude.map(round2) != l.longitude.map(round2) {
+            // Either coordinate edited: both are written, so the object is always complete (even when it has to be created again).
+            for (k, new) in [("latitude", e.latitude), ("longitude", e.longitude)] { locationOps.append(ConfigChange(path: ["location", k], value: new.map(round2))) }
         }
         let ha: [(String, String, String)] = [("url", e.haURL, l.haURL), ("autoSwitch", e.autoSwitch, l.autoSwitch), ("sun", e.sun, l.sun),
                                                ("cover", e.cover, l.cover), ("lights", e.lights, l.lights), ("light", e.light, l.light)]
@@ -677,7 +683,20 @@ extension ConfigPatch {
             }
         }
         let base = (try? rootObject(of: baseline)) ?? [:]
-        return out.filter { !same(rawValue(base, $0.path), $0.value) }
+        var result = out.filter { !same(rawValue(base, $0.path), $0.value) } + locationOps
+        // A file with no source of its own has the one the loader infers from what else it holds (a location means the sun). Whatever is
+        // written, the source the user chose is written with it, so an explicit Nothing is never turned into Sun by the coordinates.
+        if !result.contains(where: { $0.path == ["source"] }),
+           ((rawValue(base, ["source"]) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty {
+            var hasLocation = rawValue(base, ["location"]) != nil, hasHA = !(((rawValue(base, ["homeAssistant", "url"]) as? String) ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
+            for c in result {
+                if c.path.first == "location" { hasLocation = c.path.count == 1 ? c.value != nil : (hasLocation || c.value != nil) }
+                if c.path == ["homeAssistant", "url"] { hasHA = !(((c.value as? String) ?? "").trimmingCharacters(in: .whitespaces).isEmpty) }
+            }
+            let inferred = hasHA ? "homeassistant" : hasLocation ? "sun" : "off"
+            if inferred != e.source.lowercased() { result.insert(ConfigChange(path: ["source"], value: e.source), at: 0) }
+        }
+        return result
     }
 
     /// The key a monitors entry is found by: its match, trimmed and lowercased; nil when empty.

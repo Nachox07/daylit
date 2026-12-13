@@ -119,7 +119,7 @@ sealed class SettingsWindow : Window {
         void ShowNames(string[] names) {
             if (!Current() || names.Length == 0) return;
             var choices = names.Select(n => (n, n));
-            FillClean(m.Key, () => {
+            FillClean(m.Key, true, () => {
                 Fill(cb.Profile, choices, spec?.ColorProfile, "(not installed)");
                 Fill(cb.ProfileDark, choices, spec?.ColorProfileDark, "(not installed)");
             });
@@ -130,7 +130,7 @@ sealed class SettingsWindow : Window {
         void ShowPresets(List<int>? presets) {
             if (!Current() || presets == null || presets.Count == 0) return;
             var list = presets.Select(v => (v.ToString(), ColorRule.PresetName(v))).ToList();
-            FillClean(m.Key, () => {
+            FillClean(m.Key, false, () => {
                 Fill(cb.Preset, list, spec?.ColorPreset?.ToString(), "(not listed)");
                 Fill(cb.PresetDark, list, spec?.ColorPresetDark?.ToString(), "(not listed)");
             });
@@ -333,7 +333,7 @@ sealed class SettingsWindow : Window {
     Button saveButton = null!, cancelButton = null!;
     const string ImmediateNote = "Changes apply right away.";
     string loadedBase = "";   // the pages' text as Load left it
-    readonly Dictionary<string, (string Core, string Colors)> loadedRows = new();   // each monitor card as it was loaded (monitors come and go while the window is open); the pickers separately: they fill in later
+    readonly Dictionary<string, (string Core, string Profile, string Preset)> loadedRows = new();   // each monitor card as it was loaded (monitors come and go while the window is open); the pickers separately: they fill in later
     string? baselineText;   // the file as the window last loaded it, card by card: what each edited value is compared with
 
     // Narrator can change the checked state without raising Click.
@@ -355,12 +355,13 @@ sealed class SettingsWindow : Window {
         roomBox.IsChecked.ToString(), string.Join(",", tuneRows.OrderBy(r => r.Key).Select(r => r.Key + "=" + r.Value.box.Text)) });
 
     /// One monitor card's text: the levels and boxes, the warmth and the color pickers (Save writes them, so a change there is an unsaved edit).
-    (string Core, string Colors) RowSignature(string key) {
+    (string Core, string Profile, string Preset) RowSignature(string key) {
         var r = rows.FirstOrDefault(x => x.mon.Key == key);
-        if (r.mon == null) return ("", "");
+        if (r.mon == null) return ("", "", "");
         return (string.Join("/", r.label.Text, r.day.Value, r.blind.Value, r.night.Value, r.contrast?.Text, r.nightLights.Text, r.dim?.Text, r.soft?.IsChecked,
-                    warm.TryGetValue(key, out var w) ? w.slider.Value + "/" + w.night.IsChecked : ""),
-                colors.TryGetValue(key, out var c) ? string.Join("/", Pick(c.Profile), Pick(c.ProfileDark), Pick(c.Preset), Pick(c.PresetDark), c.ByAppearance.IsChecked) : "");
+                    warm.TryGetValue(key, out var w) ? w.slider.Value + "/" + w.night.IsChecked : "", colors.TryGetValue(key, out var a) ? a.ByAppearance.IsChecked : null),
+                colors.TryGetValue(key, out var c) ? string.Join("/", Pick(c.Profile), Pick(c.ProfileDark)) : "",
+                colors.TryGetValue(key, out var d) ? string.Join("/", Pick(d.Preset), Pick(d.PresetDark)) : "");
     }
 
     void RebaseRows() { loadedRows.Clear(); foreach (var r in rows) loadedRows[r.mon.Key] = RowSignature(r.mon.Key); }
@@ -369,11 +370,11 @@ sealed class SettingsWindow : Window {
     bool CanSave => SettingsRule.CanSave(loadProblem, conflict != Conflict.None);
 
     /// The color pickers fill in after the window opens (profiles and presets are read in the background): that is not an edit.
-    void FillClean(string key, Action fill) {
+    void FillClean(string key, bool profile, Action fill) {
         fill();
-        // Only the picker part of the card's loaded signature follows what the pickers now show: whatever the user changed on the card
+        // Only the part of the card's loaded signature that this picker owns follows what it now shows (the profile and the preset arrive separately): whatever the user changed on the card
         // before they arrived stays an edit, and a pick made afterwards is compared with what was loaded.
-        if (loadedBase != "" && loadedRows.TryGetValue(key, out var l)) loadedRows[key] = (l.Core, RowSignature(key).Colors);
+        if (loadedBase != "" && loadedRows.TryGetValue(key, out var l)) { var now = RowSignature(key); loadedRows[key] = profile ? (l.Core, now.Profile, l.Preset) : (l.Core, l.Profile, now.Preset); }
         UpdateFooter();
     }
 

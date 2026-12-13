@@ -182,4 +182,39 @@ public class SettingsPatchTests {
     [InlineData("Infinity")]
     [InlineData("-Infinity")]
     public void ANonFiniteNumberIsNotANumber(string text) => Assert.Null(SettingsRule.ParseNumber(text));
+
+    [Fact]
+    public void NothingChosenAfterTryingSunStaysNothingWhenCoordinatesAreSaved() {
+        var file = Path.GetTempFileName();
+        try {
+            File.WriteAllText(file, "{}");
+            var r = Save(file, Edit(), new SettingsEdit("off", 40.4, -3.7, []), "{}");
+            Assert.Equal("off", (string)r.saved["source"]!);   // without it the loader would infer the sun from the location
+        } finally { File.Delete(file); }
+    }
+
+    [Fact]
+    public void AFileWhoseEffectiveSourceIsSunNeedsNoExplicitSourceForALocationEdit() {
+        const string text = """{"location":{"latitude":40.4,"longitude":-3.7}}""";
+        var loaded = new SettingsEdit("sun", 40.4, -3.7, []);
+        var f1 = Path.GetTempFileName(); var f2 = Path.GetTempFileName();
+        try {
+            File.WriteAllText(f1, text); File.WriteAllText(f2, text);
+            Assert.Null(Save(f1, loaded, new SettingsEdit("sun", 41, -3.7, []), text).saved["source"]);
+            Assert.Equal("off", (string)Save(f2, loaded, new SettingsEdit("off", 40.4, -3.7, []), text).saved["source"]!);
+        } finally { File.Delete(f1); File.Delete(f2); }
+    }
+
+    [Fact]
+    public void EditingOneCoordinateWritesBothSoSaveMineRecreatesTheWholeLocation() {
+        const string baseline = """{"source":"off","location":{"latitude":40.4,"longitude":-3.7}}""";
+        var file = Path.GetTempFileName();
+        try {
+            File.WriteAllText(file, """{"source":"off"}""");
+            var r = Save(file, new SettingsEdit("off", 40.4, -3.7, []), new SettingsEdit("off", 41, -3.7, []), baseline, keepMine: true);
+            var loc = r.saved["location"]!.AsObject();
+            Assert.Equal(41, (double)loc["latitude"]!);
+            Assert.Equal(-3.7, (double)loc["longitude"]!);
+        } finally { File.Delete(file); }
+    }
 }

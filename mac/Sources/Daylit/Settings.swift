@@ -1129,7 +1129,7 @@ struct SettingsView: View {
                 loadedMonitors[f.entry] = f.signature
                 // A monitor connected later: its card starts as the file has it, so only what is changed on it makes an operation.
                 let before = error
-                if var le = loadedEdit, let me = monitorEdit(f) { le.monitors.append(me); loadedEdit = le }
+                if var le = loadedEdit, let me = monitorEdit(f) { le.replaceMonitor(me); loadedEdit = le }
                 error = before
                 if let k = ConfigPatch.key(ofMatch: f.matchText) { baselineData = ConfigPatch.adoptEntry(k, into: baselineData, from: ConfigLocation.open(at: path).data) }   // its conflict baseline is the file at this moment too
                 if f.moreHasValue { moreOpen.insert(f.id) }

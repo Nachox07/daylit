@@ -163,4 +163,41 @@ final class SettingsPatchTests: XCTestCase {
         XCTAssertEqual(fresh.map(\.path), [["monitors", "dell", "contrast"]])
         XCTAssertTrue(ConfigPatch.conflicts(fresh, baseline: baseline, current: Data(onDisk.utf8), usbDirty: false).isEmpty)
     }
+
+    func testNothingChosenAfterTryingSunStaysNothingWhenCoordinatesAreSaved() throws {
+        let file = try tempFile("{}")
+        var e = edit([]); e.latitude = 40.4; e.longitude = -3.7
+        let r = try save(file, loaded: edit([]), edit: e, baseline: Data("{}".utf8))
+        XCTAssertEqual(r.saved["source"] as? String, "off")   // without it the loader would infer the sun from the location
+    }
+
+    func testAFileWhoseEffectiveSourceIsSunNeedsNoExplicitSourceForALocationEdit() throws {
+        let text = #"{"location":{"latitude":40.4,"longitude":-3.7}}"#
+        let file = try tempFile(text)
+        var loaded = edit([]); loaded.source = "sun"; loaded.latitude = 40.4; loaded.longitude = -3.7
+        var e = loaded; e.latitude = 41
+        let r = try save(file, loaded: loaded, edit: e, baseline: Data(text.utf8))
+        XCTAssertNil(r.saved["source"])
+        var back = loaded; back.source = "off"
+        let off = try save(try tempFile(text), loaded: loaded, edit: back, baseline: Data(text.utf8))
+        XCTAssertEqual(off.saved["source"] as? String, "off")   // choosing the other source is compared with what the loader infers
+    }
+
+    func testEditingOneCoordinateWritesBothSoSaveMineRecreatesTheWholeLocation() throws {
+        let baseline = #"{"source":"off","location":{"latitude":40.4,"longitude":-3.7}}"#
+        let file = try tempFile(#"{"source":"off"}"#)
+        var loaded = edit([]); loaded.latitude = 40.4; loaded.longitude = -3.7
+        var e = loaded; e.latitude = 41
+        let r = try save(file, loaded: loaded, edit: e, baseline: Data(baseline.utf8), keepMine: true)
+        let loc = try XCTUnwrap(r.saved["location"] as? [String: Any])
+        XCTAssertEqual(loc["latitude"] as? Double, 41)
+        XCTAssertEqual(loc["longitude"] as? Double, -3.7)
+        XCTAssertNotNil(try Config.parse(Data(contentsOf: file)).0?.location)
+    }
+
+    func testAReconnectedMonitorReplacesItsOlderLoadedCard() {
+        var loaded = edit([monitor("Dell U2720Q", "Dell", day: 70)])
+        loaded.replaceMonitor(monitor("Dell U2720Q", "Dell", day: 55))
+        XCTAssertEqual(loaded.monitors.map(\.day), [55])
+    }
 }

@@ -629,13 +629,15 @@ static class ConfigPatch {
     public static List<ConfigChange> Changes(SettingsEdit loaded, SettingsEdit edit, string? baseline) {
         var l = loaded; var e = edit;
         var result = new List<ConfigChange>();
+        var locationOps = new List<ConfigChange>();   // not filtered against the file: both coordinates are always written together
         void Op(string[] path, JsonNode? v, SettingsEdit.Monitor? m = null) => result.Add(new ConfigChange(path, v, m?.SuggestedMatch, m?.Name));
         if (e.Source != l.Source) Op(["source"], JsonValue.Create(e.Source));
         static decimal? R(double? v) => v is double d ? Round2(d) : null;
         if (e.Latitude == null && e.Longitude == null && (l.Latitude != null || l.Longitude != null)) Op(["location"], null);   // both cleared: the whole object goes (a location without its coordinates would not load)
-        else {
-            if (R(e.Latitude) != R(l.Latitude)) Op(["location", "latitude"], R(e.Latitude) is decimal d1 ? JsonValue.Create(d1) : null);
-            if (R(e.Longitude) != R(l.Longitude)) Op(["location", "longitude"], R(e.Longitude) is decimal d2 ? JsonValue.Create(d2) : null);
+        else if (R(e.Latitude) != R(l.Latitude) || R(e.Longitude) != R(l.Longitude)) {
+            // Either coordinate edited: both are written, so the object is always complete (even when it has to be created again).
+            locationOps.Add(new ConfigChange(["location", "latitude"], R(e.Latitude) is decimal d1 ? JsonValue.Create(d1) : null));
+            locationOps.Add(new ConfigChange(["location", "longitude"], R(e.Longitude) is decimal d2 ? JsonValue.Create(d2) : null));
         }
         foreach (var (k, now, was) in new[] { ("url", e.HaUrl, l.HaUrl), ("autoSwitch", e.AutoSwitch, l.AutoSwitch), ("sun", e.Sun, l.Sun), ("cover", e.Cover, l.Cover), ("lights", e.Lights, l.Lights), ("light", e.Light, l.Light) }) {
             var n = now.Trim(); var o = was.Trim();
@@ -680,7 +682,20 @@ static class ConfigPatch {
             }
         }
         var baseTree = TryRoot(baseline) ?? new JsonObject();
-        return result.Where(c => !JsonNode.DeepEquals(RawValue(baseTree, c.Path), c.Value)).ToList();
+        var kept = result.Where(c => !JsonNode.DeepEquals(RawValue(baseTree, c.Path), c.Value)).Concat(locationOps).ToList();
+        // A file with no source of its own has the one the loader infers from what else it holds (a location means the sun). Whatever is
+        // written, the source the user chose is written with it, so an explicit Nothing is never turned into Sun by the coordinates.
+        if (!kept.Any(c => c.Path is ["source"]) && !(RawValue(baseTree, ["source"]) is { } rs && rs.GetValueKind() == JsonValueKind.String && rs.GetValue<string>().Trim() != "")) {
+            bool hasLocation = RawValue(baseTree, ["location"]) != null;
+            bool hasHA = RawValue(baseTree, ["homeAssistant", "url"]) is { } u0 && u0.GetValueKind() == JsonValueKind.String && u0.GetValue<string>().Trim() != "";
+            foreach (var c in kept) {
+                if (c.Path.Length > 0 && c.Path[0] == "location") hasLocation = c.Path.Length == 1 ? c.Value != null : (hasLocation || c.Value != null);
+                if (c.Path is ["homeAssistant", "url"]) hasHA = c.Value is { } u && u.GetValueKind() == JsonValueKind.String && u.GetValue<string>().Trim() != "";
+            }
+            var inferred = hasHA ? "homeassistant" : hasLocation ? "sun" : "off";
+            if (inferred != e.Source.ToLowerInvariant()) kept.Insert(0, new ConfigChange(["source"], JsonValue.Create(e.Source)));
+        }
+        return kept;
     }
 
     /// The key a monitors entry is found by: its match, trimmed and lowercased; null when empty.
