@@ -292,6 +292,14 @@ public class ParityTests {
             case "targetIndex":
                 return TurnOffTarget.Index(OptStr(i["target"]), OptStr(i["label"]), i["others"]!.AsArray().Select(Str).ToList(), i["names"]!.AsArray().Select(Str).ToList());
             case "targetValue": return TurnOffTarget.Value(OptStr(i["match"]), Str(i["name"]));
+            case "recordKey": {
+                var kind = Str(i["key"]) switch { "escape" => ShortcutKeyKind.Escape, "tab" => ShortcutKeyKind.Tab, "modifier" => ShortcutKeyKind.Modifier, _ => ShortcutKeyKind.Other };
+                var act = ShortcutRecording.Classify(kind, Bool(i["ctrl"]), Bool(i["alt"]), Bool(i["shift"]), Bool(i["meta"]), Bool(i["altCounts"]));
+                return act switch {
+                    ShortcutKeyAction.Record => "record", ShortcutKeyAction.Cancel => "cancel", ShortcutKeyAction.MoveFocus => "moveFocus",
+                    ShortcutKeyAction.Ignore => "ignore", ShortcutKeyAction.RejectShift => "rejectShift", _ => "rejectNoModifier",
+                };
+            }
             default: throw new UnknownFunction(fn);
         }
     }
