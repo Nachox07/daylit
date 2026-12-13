@@ -305,36 +305,79 @@ final class ParityTests: XCTestCase {
         return ["problem": problem, "source": name]
     }
 
-    static func configEdit(_ fn: String, _ i: [String: Any]) throws -> Any {
-        if fn == "hasComments" { return ConfigText.hasComments(Data(str(i["text"]).utf8)) }
-        let original = optStr(i["original"]).map { Data($0.utf8) }
-        guard let d = try? configEditData(fn, i, original) else { return ["error": true] }
-        return try JSONSerialization.jsonObject(with: d)
+    /// A SettingsEdit from the shared cases' JSON.
+    static func settingsEdit(_ json: Any?) -> SettingsEdit {
+        let e = json as? [String: Any] ?? [:]
+        let monitors = (e["monitors"] as? [[String: Any]] ?? []).map { j -> SettingsEdit.Monitor in
+            var m = SettingsEdit.Monitor(name: str(j["name"]), suggestedMatch: str(j["suggestedMatch"]), label: str(j["label"]),
+                                         day: int(j["day"]), blindDown: int(j["blindDown"]), night: int(j["night"]))
+            m.colorEditable = bool(j["colorEditable"])
+            m.colorProfile = optStr(j["colorProfile"]); m.colorProfileDark = optStr(j["colorProfileDark"])
+            m.colorPreset = optInt(j["colorPreset"]); m.colorPresetDark = optInt(j["colorPresetDark"])
+            m.colorByAppearance = bool(j["colorByAppearance"])
+            m.warmthEditable = bool(j["warmthEditable"]); m.warmth = optInt(j["warmth"]); m.warmthNightOnly = bool(j["warmthNightOnly"]); m.warmthNightOnlyEditable = bool(j["warmthNightOnlyEditable"])
+            m.contrastEditable = bool(j["contrastEditable"]); m.contrast = optInt(j["contrast"])
+            m.nightLightsEditable = bool(j["nightLightsEditable"]); m.nightLights = optInt(j["nightLights"])
+            m.dimBelowEditable = bool(j["dimBelowEditable"]); m.dimBelow = optInt(j["dimBelow"])
+            m.softwareDimEditable = bool(j["softwareDimEditable"]); m.softwareDim = bool(j["softwareDim"])
+            return m
+        }
+        var edit = SettingsEdit(source: str(e["source"]), latitude: optNum(e["latitude"]), longitude: optNum(e["longitude"]), monitors: monitors,
+                                haURL: optStr(e["haURL"]) ?? "", autoSwitch: optStr(e["autoSwitch"]) ?? "", sun: optStr(e["sun"]) ?? "",
+                                cover: optStr(e["cover"]) ?? "", lights: optStr(e["lights"]) ?? "")
+        edit.tuning = (e["tuning"] as? [String: Any] ?? [:]).mapValues { num($0) }
+        edit.light = optStr(e["light"]) ?? ""
+        edit.themeRoom = optBool(e["themeRoom"])
+        return edit
     }
 
+    static func configEdit(_ fn: String, _ i: [String: Any]) throws -> Any {
+        let original = optStr(i["original"]).map { Data($0.utf8) }
+        func saved(_ make: () throws -> Data) -> Any {
+            guard let d = try? make() else { return ["error": true] }
+            return (try? JSONSerialization.jsonObject(with: d)) ?? ["error": true]
+        }
+        switch fn {
+        case "setLevels":
+            let levels = (i["levels"] as? [String: Any] ?? [:]).mapValues { int($0) }
+            return saved { try ConfigPatch.setLevels(levels, display: str(i["display"]), suggestedMatch: str(i["suggestedMatch"]), in: original) }
+        case "apply": return saved { try ConfigPatch.apply(settingsEdit(i["edit"]), to: original) }
+        case "patch":
+            // The form against the form as loaded, written onto the file as it is now, after the user's answer to the conflicts.
+            do {
+                let baseline = optStr(i["baseline"]).map { Data($0.utf8) }, current = optStr(i["current"]).map { Data($0.utf8) } ?? baseline
+                let changes = try ConfigPatch.changes(loaded: settingsEdit(i["loaded"]), edit: settingsEdit(i["edit"]), baseline: baseline)
+                let conflicts = ConfigPatch.conflicts(changes, baseline: baseline, current: current, usbDirty: bool(i["usbDirty"]))
+                let kept = ConfigPatch.resolve(changes, conflicts, keepMine: bool(i["keepMine"]))
+                let out = try ConfigPatch.applyChanges(kept, to: current)
+                return ["saved": try JSONSerialization.jsonObject(with: out), "conflicts": conflicts.map(\.text)]
+            } catch { return ["error": true] }
+        case "setCheckUpdates": return saved { try ConfigPatch.setCheckUpdates(bool(i["on"]), in: original) }
+        case "setTurnOffTarget": return saved { try ConfigPatch.setTurnOffTarget(optStr(i["target"]), in: original) }
+        case "setSleepScreens": return saved { try ConfigPatch.setSleepScreens(delay: int(i["delay"]), wakeOnDevices: bool(i["wakeOnDevices"]), in: original) }
+        case "hasComments": return ConfigText.hasComments(Data(str(i["text"]).utf8))
+        case "percent": return SettingsRule.percent(num(i["v"]))
+        case "sourceTag": return SettingsRule.sourceTag(optStr(i["raw"]), resolved: str(i["resolved"]))
+        case "closeAction": return SettingsRule.closeAction(dirty: bool(i["dirty"])).rawValue
+        case "diskAction": return SettingsRule.diskAction(fileChanged: bool(i["fileChanged"]), dirty: bool(i["dirty"]), replacesDraft: bool(i["replacesDraft"])).rawValue
+        case "problemBanner": return SettingsRule.problemBanner(optStr(i["problem"])) ?? NSNull()
+        case "canSave": return SettingsRule.canSave(problem: optStr(i["problem"]), fileConflict: bool(i["fileConflict"]))
+        case "monitorGroups": return MonitorMatch.groups(names: strs(i["names"]), matches: strs(i["matches"]))
+        case "cardTitle": return MonitorMatch.cardTitle(strs(i["names"]))
+        case "parseNumber": return SettingsRule.number(str(i["text"])).map { $0 as Any } ?? NSNull()
+        case "newEntryMatches": return MonitorMatch.newEntryMatches(names: strs(i["names"]), existing: strs(i["existing"]))
+        case "entryKey": return MonitorMatch.entryKey(name: str(i["name"]), matches: strs(i["matches"]))
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
+
+    /// The config bytes a save produces, for the round-trip runner (the same helpers configEdit uses).
     static func configEditData(_ fn: String, _ i: [String: Any], _ original: Data?) throws -> Data {
         switch fn {
         case "setLevels":
             let levels = (i["levels"] as? [String: Any] ?? [:]).mapValues { int($0) }
             return try ConfigPatch.setLevels(levels, display: str(i["display"]), suggestedMatch: str(i["suggestedMatch"]), in: original)
-        case "apply":
-            let e = i["edit"] as? [String: Any] ?? [:]
-            let monitors = (e["monitors"] as? [[String: Any]] ?? []).map { j -> SettingsEdit.Monitor in
-                var m = SettingsEdit.Monitor(name: str(j["name"]), suggestedMatch: str(j["suggestedMatch"]), label: str(j["label"]),
-                                             day: int(j["day"]), blindDown: int(j["blindDown"]), night: int(j["night"]))
-                m.colorEditable = bool(j["colorEditable"])
-                m.colorProfile = optStr(j["colorProfile"]); m.colorProfileDark = optStr(j["colorProfileDark"])
-                m.colorPreset = optInt(j["colorPreset"]); m.colorPresetDark = optInt(j["colorPresetDark"])
-                m.colorByAppearance = bool(j["colorByAppearance"])
-                m.warmthEditable = bool(j["warmthEditable"]); m.warmth = optInt(j["warmth"]); m.warmthNightOnly = bool(j["warmthNightOnly"]); m.warmthNightOnlyEditable = bool(j["warmthNightOnlyEditable"])
-                return m
-            }
-            var edit = SettingsEdit(source: str(e["source"]), latitude: optNum(e["latitude"]), longitude: optNum(e["longitude"]), monitors: monitors,
-                                    haURL: optStr(e["haURL"]) ?? "", autoSwitch: optStr(e["autoSwitch"]) ?? "", sun: optStr(e["sun"]) ?? "",
-                                    cover: optStr(e["cover"]) ?? "", lights: optStr(e["lights"]) ?? "")
-            edit.tuning = (e["tuning"] as? [String: Any] ?? [:]).mapValues { num($0) }
-            edit.themeRoom = optBool(e["themeRoom"])
-            return try ConfigPatch.apply(edit, to: original)
+        case "apply": return try ConfigPatch.apply(settingsEdit(i["edit"]), to: original)
         case "setCheckUpdates": return try ConfigPatch.setCheckUpdates(bool(i["on"]), in: original)
         case "setTurnOffTarget": return try ConfigPatch.setTurnOffTarget(optStr(i["target"]), in: original)
         case "setSleepScreens": return try ConfigPatch.setSleepScreens(delay: int(i["delay"]), wakeOnDevices: bool(i["wakeOnDevices"]), in: original)
@@ -644,6 +687,7 @@ final class ParityTests: XCTestCase {
         return (v as? NSNumber)?.doubleValue ?? .nan
     }
     static func optNum(_ v: Any?) -> Double? { isNull(v) ? nil : num(v) }
+    static func strs(_ v: Any?) -> [String] { (v as? [Any] ?? []).map { str($0) } }
     static func nums(_ v: Any?) -> [Double] { (v as? [Any] ?? []).map { num($0) } }
     static func int(_ v: Any?) -> Int { (v as? NSNumber)?.intValue ?? 0 }
     static func optInt(_ v: Any?) -> Int? { isNull(v) ? nil : int(v) }

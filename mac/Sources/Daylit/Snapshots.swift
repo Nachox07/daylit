@@ -11,7 +11,7 @@ import DaylitCore
     static let scale: CGFloat = 2
 
     /// Every scene: a name and the view to render.
-    static func scenes(settingsFile: URL) -> [(String, AnyView)] {
+    static func scenes(settingsFile: URL, problemFile: URL) -> [(String, AnyView)] {
         func mon(_ id: CGDirectDisplayID, _ label: String, _ level: Double, manual: Bool = false, control: Control = .native) -> Mon {
             var m = Mon(id: id, uuid: "00000000-0000-0000-0000-00000000000\(id)", name: label, label: label, control: control,
                         day: 70, blindDown: 40, night: 20, ha: nil)
@@ -86,6 +86,8 @@ import DaylitCore
             ("hud", AnyView(HUDView(label: "LG 27UP850", value: 72))),
         ].map { ($0.0, AnyView($0.1.background(PanelBackground(cornerRadius: 16)))) } + [
             ("settings-brightness", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, locator: Locator()))),
+            ("settings-brightness-identical", AnyView(SettingsView(m: model([mon(1, "Dell U2723QE", 72), mon(2, "Dell U2723QE", 48)], source: .homeAssistant), close: {}, file: settingsFile, locator: Locator()))),
+            ("settings-config-problem", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: problemFile, locator: Locator()))),
             ("settings-automatic", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, locator: Locator(), initialPane: .automatic))),
             ("settings-homeassistant", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, locator: Locator(), initialPane: .homeAssistant))),
             ("settings-appearance", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, locator: Locator(), initialPane: .appearance))),
@@ -207,6 +209,14 @@ import DaylitCore
         """.utf8).write(to: file)
     }
 
+    /// A config that parses but fails a check: Settings shows its banner and keeps Save off.
+    static func writeProblemFile(to file: URL) throws {
+        try Data("""
+        { "source": "sun", "location": { "latitude": 51.48, "longitude": 0.00 },
+          "monitors": [ { "match": "27UP850", "day": 150, "blindDown": 45, "night": 25 } ] }
+        """.utf8).write(to: file)
+    }
+
     static func render(to dir: URL) -> Int32 {
         PanelBackground.plain = true
         SettingsView.fixedTokenStored = true
@@ -224,14 +234,16 @@ import DaylitCore
         defer { try? fm.removeItem(at: scratch) }
 
         let settingsFile = scratch.appendingPathComponent("settings.json")
+        let problemFile = scratch.appendingPathComponent("settings-problem.json")
         do {
             try writeSettingsFile(to: settingsFile)
+            try writeProblemFile(to: problemFile)
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         } catch {
             print(error)
             return 1
         }
-        for (name, view) in scenes(settingsFile: settingsFile) {
+        for (name, view) in scenes(settingsFile: settingsFile, problemFile: problemFile) {
             for dark in [false, true] {
                 let file = dir.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png")
                 guard let png = image(view, dark: dark) else { FileHandle.standardError.write(Data("failed: \(file.lastPathComponent)\n".utf8)); return 1 }

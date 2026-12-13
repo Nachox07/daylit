@@ -66,6 +66,31 @@ Moving its sliders does not change the screen; a line under each monitor shows i
 It saves into the config file below and keeps everything else in it (other monitors, per-monitor Home
 Assistant helpers, keys it does not show). Comments in the file are not kept.
 
+Your edits are a draft until you press **Save**. Switching between pages keeps them, and so do a monitor
+being plugged in or out and the USB Power selection on macOS (USB Power saves with the same **Save**). Closing
+the window (**Close** or **Cancel**, the red button, ⌘W, Alt+F4) with unsaved edits asks **Save**, **Discard** or
+**Keep Editing**.
+
+Save writes only the values you changed (each change is a set or a remove of one key), onto the file as it is then, in
+one write. A value you did not touch is never written back, so a change made to the file meanwhile stays, and so do
+keys the window does not show. If the file changed a value you changed too, removed the entry a monitor's levels live
+in, or added a more specific one that now takes the monitor over, or changed the USB Power selection while you had
+edited it, a banner lists every such value with **Use the File's** and **Save Mine**. Your values are written to the
+entry they were made for, never to another. The answer covers exactly the values shown; if the file changes again
+before the write, you are asked again. **Reload Config** with edits typed asks before it drops them, and so does the
+iCloud Drive switch (your edits stay, and Save checks them against the file in its new place).
+On macOS nothing is written until the USB Power page has checked its selection; then one write carries both.
+
+When config.json does not load cleanly (it is not valid JSON, or a value fails a check), a banner at the top says
+"config.json has a problem: …" with **Open File** and **Reload**, the pages show defaults, and Save is off until
+the file loads. Settings never writes those defaults over the file, and refuses to write over a file that exists
+but is empty. Numbers you did not touch (a level of 62.75, a latitude of 40.416775) stay as the file has them.
+
+On macOS a USB Power selection that cannot be saved (the hub is gone) can be dropped with **Discard USB Changes**, so it does not hold up the other pages.
+
+Two monitors of the same model that share one config entry show as one card ("Dell U2723QE ×2"). What you set
+there applies to both, because the file has one entry for them.
+
 ## When the screens brighten
 
 <p align="center">
