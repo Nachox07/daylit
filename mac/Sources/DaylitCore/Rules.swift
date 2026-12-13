@@ -714,6 +714,18 @@ public enum ColorRule {
     public static func shouldRestore(lastWritten: String?, current: String?) -> Bool {
         clean(lastWritten) != nil && clean(current) != nil && same(lastWritten, current)
     }
+    /// What to do with a recovery record when it is time to put the original back (Quit, a cleared choice, the next launch):
+    /// `restore` while the display still has the profile Daylit set; `drop` when it has another one (the user's own change
+    /// wins: Daylit does not fight it and forgets the record); `keep` when the display cannot be read right now (absent,
+    /// HDR without a picker, the OS did not answer): the record stays and it is tried again later.
+    public enum RestoreStep: Equatable { case restore, drop, keep }
+    public static func restoreStep(lastWritten: String?, current: String?, readable: Bool) -> RestoreStep {
+        guard readable else { return .keep }
+        return shouldRestore(lastWritten: lastWritten, current: current) ? .restore : .drop
+    }
+    /// A put-back counts only when reading the display again shows the original (none = none). A write the OS acknowledged
+    /// is not enough: the record is deleted only after this holds.
+    public static func restoredAs(wanted: String?, readBack: String?) -> Bool { same(wanted, readBack) }
     /// The whole profile choice is "Don't change": no profile, and, when it follows the appearance, no dark profile either.
     /// A dark profile in the file is ignored while the switch is off.
     public static func profileCleared(profile: String?, darkProfile: String?, byAppearance: Bool) -> Bool {
@@ -760,6 +772,39 @@ public enum ColorRule {
     public static func isDisplayProfile(header: [UInt8]) -> Bool {
         header.count >= 40 && Array(header[36..<40]) == Array("acsp".utf8) && Array(header[12..<16]) == Array("mntr".utf8)
             && Array(header[16..<20]) == Array("RGB ".utf8)
+    }
+}
+
+/// The OS side of putting a profile back, so the order of steps can be tested with a fake.
+public protocol ColorProfileAccess {
+    /// The display's profile now, comparable by name; `readable` is false when the OS did not answer.
+    func current() -> (readable: Bool, name: String?)
+    /// Makes `name` the display's profile (nil: the display's own); true when the OS took it.
+    func put(_ name: String?) -> Bool
+}
+
+/// Putting back the profile Daylit changed. `done` means the record may be deleted: nothing to put back (the user changed
+/// it themselves) or the original is in place and was read back. Anything else keeps the record.
+public enum ColorRestore {
+    public enum Result: Equatable { case done, retryLater, failed(String) }
+    /// `last` and `confirmed` are the profiles Daylit has confirmed on this display (light and dark mode alternate): each reads as
+    /// Daylit's. `pending` is a write not seen to show yet: while the display shows anything but that value (the original, or an
+    /// earlier confirmed one) nothing is decided, the record stays and a later read settles it. A user who later picks exactly the
+    /// value Daylit asked for is treated as Daylit's: the two cannot be told apart.
+    public static func profile(last: String?, confirmed: [String] = [], pending: String? = nil, before: String?, access: some ColorProfileAccess) -> Result {
+        let now = access.current()
+        if now.readable, let pending, !ColorRule.same(now.name, pending) { return .retryLater }
+        let ours = [last, pending].compactMap { $0 } + confirmed
+        let step: ColorRule.RestoreStep = !now.readable ? .keep : ours.contains(where: { ColorRule.shouldRestore(lastWritten: $0, current: now.name) }) ? .restore : .drop
+        switch step {
+        case .keep: return .retryLater
+        case .drop: return .done
+        case .restore:
+            guard access.put(before) else { return .failed("the system refused it") }
+            let back = access.current()
+            guard back.readable else { return .retryLater }
+            return ColorRule.restoredAs(wanted: before, readBack: back.name) ? .done : .failed("the display did not show the original profile afterwards")
+        }
     }
 }
 

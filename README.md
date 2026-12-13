@@ -165,7 +165,8 @@ and when night starts, and shows each step with the numbers right now
 - **Color profile and color preset**, optional, per monitor (Settings → Brightness → More, or `colorProfile` / `colorPreset` in the config):
   pick the ICC profile (ColorSync on macOS, Windows Color System on Windows) and, on Windows, the monitor's own
   DDC color preset, from the ones it lists. Each can follow light and dark mode. Daylit never overrides a change
-  you make by hand until the next switch ([details](docs/setup.md#color-profile-and-color-preset)).
+  you make by hand until the next switch. Quit puts back the profile (and preset) Daylit changed, once it has read the
+  original back ([details](docs/setup.md#color-profile-and-color-preset)).
 - **Input switching**, optional per monitor (`inputs` and `switchTo` in its config entry): when two computers share a
   monitor, the gear menu gets *Switch to HDMI 1*-style items (under the monitor's name with several monitors) and a hotkey sends the monitor to the input you set, over
   DDC/CI. Only inputs you list are offered; Windows also requires the monitor to report them in its capabilities, and

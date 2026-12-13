@@ -1163,13 +1163,25 @@ static class ScreenOff {
     /// took the attach; the entry is cleared later, once the monitor is seen active in settled enumerations.
     public static bool TurnOn(string key) { lock (op) return Attach(key, "asked", force: true); }
 
-    /// Every screen on the list is wanted back and attached now. Waits at most 10 s for a change under way (at exit
+    /// Every screen on the list is wanted back and attached now. Waits at most `waitSeconds` (10 by default) for a change under way (at exit
     /// this runs on the UI thread, which that change may be broadcasting to). Returns how many Windows did not take.
-    public static int RestoreAll(string why) {
+    /// Set by Quit: the one deadline the quit's restore and the process exit's restore share.
+    public static DateTime? QuitBy;
+
+    public static int RestoreAll(string why, int waitSeconds = 10) {
         List<string> keys; lock (gate) keys = list.Keys;
         if (keys.Count == 0) return 0;
-        if (!Monitor.TryEnter(op, TimeSpan.FromSeconds(10))) { Log.Write($"display off: another change is still under way; nothing brought back ({why})"); return keys.Count; }
-        try { return keys.Count(k => !Attach(k, why, force: true)); } finally { Monitor.Exit(op); }
+        if (QuitHelp.Expired(QuitBy, DateTime.UtcNow)) { Log.Write($"display off: no time left to bring screens back ({why}); they come back at the next start"); return keys.Count; }   // never starts a new attach after the quit deadline
+        if (!Monitor.TryEnter(op, TimeSpan.FromSeconds(QuitHelp.WaitSeconds(waitSeconds, QuitBy, DateTime.UtcNow)))) { Log.Write($"display off: another change is still under way; nothing brought back ({why})"); return keys.Count; }
+        try {
+            int notBack = 0;
+            foreach (var k in keys) {
+                // Re-checked before each attach: one slow reattach must not start the next one past the quit deadline.
+                if (QuitHelp.Expired(QuitBy, DateTime.UtcNow)) { Log.Write($"display off: no time left for the remaining screens ({why}); they come back at the next start"); notBack += keys.Count - keys.IndexOf(k); break; }
+                if (!Attach(k, why, force: true)) notBack++;
+            }
+            return notBack;
+        } finally { Monitor.Exit(op); }
     }
 
     /// Screens Daylit wants back that are not seen active are attached again, at most every 10 s each: a monitor that

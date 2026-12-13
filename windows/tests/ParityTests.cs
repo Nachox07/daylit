@@ -460,6 +460,23 @@ public class ParityTests {
         }
     }
 
+    sealed class FakeProfile(string? shown, bool readable, bool putOk, bool stuck, bool unreadableAfter) : IColorOs {
+        public List<string?> Puts = new();
+        public (bool Readable, string? Name) CurrentDefault() => (readable, shown);
+        public bool? PerUserOn() => true;
+        public bool SetDefault(string file) {
+            Puts.Add(file);
+            if (putOk && !stuck) shown = file;
+            if (unreadableAfter) readable = false;
+            return putOk;
+        }
+        public List<string>? Associated() => [];
+        public bool Disassociate(string file) => true;
+        public bool SetPerUser(bool on) => true;
+        public int? ReadPreset() => null;
+        public bool WritePreset(int value) => false;
+    }
+
     /// The config text a save produces, for the round-trip runner (the same helpers ConfigEdit uses).
     static string ConfigEditText(string fn, JsonObject i, string? original) {
         switch (fn) {
@@ -563,6 +580,16 @@ public class ParityTests {
                 }
                 return shown;
             case "shouldRestore": return ColorRule.ShouldRestore(OptStr(i["lastWritten"]), OptStr(i["current"]));
+            case "restoreStep": return ColorRule.RestoreStep(OptStr(i["lastWritten"]), OptStr(i["current"]), Bool(i["readable"])).ToString().ToLowerInvariant();
+            case "restoredAs": return ColorRule.RestoredAs(OptStr(i["wanted"]), OptStr(i["readBack"]));
+            case "colorRestore":
+                // The production path: ColorRestorer over a fake Windows that behaves as the case says.
+                var fake = new FakeProfile(OptStr(i["current"]), Bool(i["readable"]), Bool(i["putOk"]), Bool(i["stuck"]), Bool(i["unreadableAfter"]));
+                var rec = new ColorUndoRecord { DefaultWas = OptStr(i["before"]), Last = OptStr(i["last"]), Pending = OptStr(i["pending"]), PendingAt = DateTime.UtcNow };
+                if (i["confirmed"] is JsonArray known) foreach (var k in known) rec.ProfilesConfirmed.Add(k!.GetValue<string>());
+                var r = ColorRestorer.RunKind(rec, fake);
+                var put = new JsonArray(); foreach (var n in fake.Puts) put.Add(n);
+                return new JsonObject { ["result"] = r.Kind switch { RestoreKind.Done => "done", RestoreKind.RetryLater => "retryLater", _ => "failed" }, ["put"] = put };
             case "profileCleared": return ColorRule.ProfileCleared(OptStr(i["profile"]), OptStr(i["darkProfile"]), Bool(i["byAppearance"]));
             case "presets": return ColorRule.PresetsFromCapabilities(Str(i["caps"])) is { } list ? new JsonArray(list.Select(n => (JsonNode)n).ToArray()) : null;
             case "presetToSend":

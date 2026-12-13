@@ -638,6 +638,16 @@ static class ColorRule {
     /// Clearing a profile choice puts back what was there before Daylit's first write, but only while the display still has
     /// the profile Daylit set: a different one was picked by hand since, and stays.
     public static bool ShouldRestore(string? lastWritten, string? current) => Clean(lastWritten) != null && Clean(current) != null && Same(lastWritten, current);
+    /// What to do with a recovery record when it is time to put the original back (Quit, a cleared choice, the next launch):
+    /// `Restore` while the monitor still has the profile Daylit set; `Drop` when it has another one (the user's own change
+    /// wins: Daylit does not fight it and forgets the record); `Keep` when the monitor cannot be read right now (absent,
+    /// HDR without a picker, Windows did not answer): the record stays and it is tried again later.
+    public enum RestoreStepKind { Restore, Drop, Keep }
+    public static RestoreStepKind RestoreStep(string? lastWritten, string? current, bool readable) =>
+        !readable ? RestoreStepKind.Keep : ShouldRestore(lastWritten, current) ? RestoreStepKind.Restore : RestoreStepKind.Drop;
+    /// A put-back counts only when reading the monitor again shows the original (none = none). A write Windows acknowledged
+    /// is not enough: the record is deleted only after this holds.
+    public static bool RestoredAs(string? wanted, string? readBack) => Same(wanted, readBack);
     /// The whole profile choice is "Don't change": no profile, and, when it follows the appearance, no dark profile either.
     /// A dark profile in the file is ignored while the switch is off.
     public static bool ProfileCleared(string? profile, string? darkProfile, bool byAppearance) =>
