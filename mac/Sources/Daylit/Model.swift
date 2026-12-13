@@ -930,13 +930,16 @@ import DaylitCore
                 switch try loc.moveToLocal() {
                 case .copiedBack(let backedUp):
                     iCloudNote = "This Mac keeps a copy of the iCloud settings in ~/.config/daylit."
-                        + (backedUp ? " Its previous file is kept in config.before-icloud-off.json." : "")
+                        + (backedUp ? " Its previous file is kept as a config.before-icloud-off-<time>.json file next to it." : "")
                 case .nothingThere: iCloudNote = nil
                 }
             }
         } catch ConfigLocation.MoveError.notDownloaded {
             try? FileManager.default.startDownloadingUbiquitousItem(at: loc.iCloud)
             iCloudNote = "The iCloud copy is still downloading. Try again in a moment."
+            return
+        } catch ConfigLocation.MoveError.localUnreadable(let why) {
+            iCloudNote = "This Mac's own config.json cannot be read (\(why)), so iCloud was not turned off. Nothing was changed."
             return
         } catch ConfigLocation.MoveError.cloudCopyInvalid(let why) {
             iCloudNote = "The iCloud copy cannot be used (\(why)). This Mac keeps its own file and iCloud stays on."
@@ -962,7 +965,6 @@ import DaylitCore
             return
         case .openExisting: break
         case .writeStarter:
-            try? FileManager.default.createDirectory(at: p.deletingLastPathComponent(), withIntermediateDirectories: true)
             // Serialized, not interpolated: a monitor name with a quote or backslash stays valid JSON.
             let monitors: [[String: Any]] = mons.map { m in
                 ["match": m.name, "label": m.label, "control": m.control == .none ? "auto" : m.control.rawValue,
@@ -970,7 +972,12 @@ import DaylitCore
             }
             let root: [String: Any] = ["monitors": monitors]
             if let data = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) {
-                try? data.write(to: p, options: .atomic)
+                // Exclusive creation: a download that finished since the check above is opened, never replaced.
+                if (try? ConfigLocation.createStarter(data, at: p)) == .downloading {
+                    try? FileManager.default.startDownloadingUbiquitousItem(at: p)
+                    iCloudNote = "config.json is still downloading from iCloud Drive. Try Open Config File again in a moment."
+                    return
+                }
             }
         }
         let o = Process(); o.executableURL = URL(fileURLWithPath: "/usr/bin/open"); o.arguments = ["-t", p.path]

@@ -303,6 +303,26 @@ extension Config {
     }
 
     /// The source to use, plus a problem to show when the config asks for something it cannot do.
+    /// Everything `--check-config` reports as a problem (not a note), for a config parsed with `parseError`.
+    /// The app's own `--check-config` and the iCloud switch share this, so they cannot disagree.
+    public func problems(parseError: String?) -> [String] {
+        var out: [String] = []
+        if let parseError { out.append(parseError) }
+        let (src, srcErr) = resolvedSource()
+        if let srcErr { out.append(srcErr) }
+        out += TV.settings(tv).1   // each bad key falls back to its default, so this does not drop the source settings
+        for m in monitors ?? [] {
+            if m.homeAssistant != nil && src != .homeAssistant {
+                out.append("monitor \"\(m.match)\" has homeAssistant entities but the source is \(src)")
+            }
+            if let c = m.control, !["native", "ddc", "auto"].contains(c) {
+                out.append("monitor \"\(m.match)\": control must be native, ddc or auto")
+            }
+        }
+        if let u = usbSwitch, let why = UsbSwitch.validate(u) { out.append(why) }
+        return out
+    }
+
     public func resolvedSource() -> (Source, String?) {
         let hasHA = !(homeAssistant?.url ?? "").trimmingCharacters(in: .whitespaces).isEmpty
         let fallback: Source = location != nil ? .sun : .off

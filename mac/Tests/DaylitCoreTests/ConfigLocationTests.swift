@@ -21,6 +21,12 @@ final class ConfigLocationTests: XCTestCase {
         try d.write(to: u)
     }
     func read(_ u: URL) -> Data? { try? Data(contentsOf: u) }
+    /// The files turning iCloud off made from a different local file.
+    func backups() -> [URL] {
+        let names = (try? fm.contentsOfDirectory(atPath: loc().local.deletingLastPathComponent().path)) ?? []
+        return names.filter { $0.hasPrefix("config.before-icloud-off") }.sorted()
+            .map { loc().local.deletingLastPathComponent().appendingPathComponent($0) }
+    }
 
     func testThePathsAreUnderTheHomeFolder() {
         XCTAssertEqual(loc().local.path, home.path + "/.config/daylit/config.json")
@@ -118,7 +124,7 @@ final class ConfigLocationTests: XCTestCase {
             guard case ConfigLocation.MoveError.cloudCopyInvalid = $0 else { return XCTFail("\($0)") }
         }
         XCTAssertEqual(read(loc().local), off)
-        XCTAssertFalse(fm.fileExists(atPath: loc().turnOffBackup.path))
+        XCTAssertTrue(backups().isEmpty)
     }
 
     func testTurningOffRefusesACloudCopyThatFailsValidation() throws {
@@ -134,7 +140,8 @@ final class ConfigLocationTests: XCTestCase {
         try put(sun, loc().iCloud)
         try put(off, loc().local)
         XCTAssertEqual(try loc().moveToLocal(), .copiedBack(backedUp: true))
-        XCTAssertEqual(read(loc().turnOffBackup), off)
+        XCTAssertEqual(backups().count, 1)
+        XCTAssertEqual(read(backups()[0]), off)
         XCTAssertEqual(read(loc().local), sun)
     }
 
@@ -143,7 +150,7 @@ final class ConfigLocationTests: XCTestCase {
         try put(sun, loc().iCloud)
         try put(sun, loc().local)
         XCTAssertEqual(try loc().moveToLocal(), .copiedBack(backedUp: false))
-        XCTAssertFalse(fm.fileExists(atPath: loc().turnOffBackup.path))
+        XCTAssertTrue(backups().isEmpty)
     }
 
     func testTheStarterIsWrittenOnlyWhenThereIsNoFileAndNoPendingDownload() throws {
@@ -153,6 +160,65 @@ final class ConfigLocationTests: XCTestCase {
         XCTAssertEqual(ConfigLocation.openAction(for: u), .waitForDownload)
         try put(sun, u)
         XCTAssertEqual(ConfigLocation.openAction(for: u), .openExisting)
+    }
+
+    func testASecondTurnOffNeverOverwritesTheFirstBackup() throws {
+        try turnOnICloudDrive()
+        try put(sun, loc().iCloud)
+        try put(off, loc().local)
+        let t = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(try loc().moveToLocal(now: t), .copiedBack(backedUp: true))
+        // The local file is now `sun`; the user edits it, turns iCloud on and off again, in the same second even.
+        let mine = Data(#"{ "source": "off", "pauseOnBattery": false }"#.utf8)
+        try put(mine, loc().local)
+        XCTAssertEqual(try loc().moveToLocal(now: t), .copiedBack(backedUp: true))
+        let b = backups()
+        XCTAssertEqual(b.count, 2)
+        XCTAssertEqual(Set(b.compactMap { read($0) }), [off, mine])
+    }
+
+    func testTurningOffRefusesWhenTheLocalFileCannotBeRead() throws {
+        try turnOnICloudDrive()
+        try put(sun, loc().iCloud)
+        try put(off, loc().local)
+        try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: loc().local.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: loc().local.path) }
+        XCTAssertThrowsError(try loc().moveToLocal()) {
+            guard case ConfigLocation.MoveError.localUnreadable = $0 else { return XCTFail("\($0)") }
+        }
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: loc().local.path)
+        XCTAssertEqual(read(loc().local), off)
+        XCTAssertTrue(backups().isEmpty)
+    }
+
+    func testTurningOffRefusesACloudCopyWithAProblemCheckConfigWouldReport() throws {
+        try turnOnICloudDrive()
+        try put(Data(#"{ "source": "sun" }"#.utf8), loc().iCloud)   // sun mode, no location
+        try put(off, loc().local)
+        XCTAssertThrowsError(try loc().moveToLocal()) {
+            guard case ConfigLocation.MoveError.cloudCopyInvalid = $0 else { return XCTFail("\($0)") }
+        }
+        XCTAssertEqual(read(loc().local), off)
+    }
+
+    func testTheStarterNeverReplacesAFileThatAppearedMeanwhile() throws {
+        let u = loc().local
+        try put(sun, u)   // the download finished between the check and the write
+        XCTAssertEqual(try ConfigLocation.createStarter(off, at: u), .existed)
+        XCTAssertEqual(read(u), sun)
+    }
+
+    func testTheStarterIsWrittenWhenNothingIsThere() throws {
+        let u = loc().local
+        XCTAssertEqual(try ConfigLocation.createStarter(off, at: u), .written)
+        XCTAssertEqual(read(u), off)
+    }
+
+    func testTheStarterWaitsWhenADownloadIsPending() throws {
+        let u = loc().local
+        try put(Data(), ConfigLocation.placeholder(for: u))
+        XCTAssertEqual(try ConfigLocation.createStarter(off, at: u), .downloading)
+        XCTAssertNil(read(u))
     }
 
     func testTurningOffCreatesTheLocalFolder() throws {
@@ -315,5 +381,22 @@ final class SleepScreensSettingsTests: XCTestCase {
         let r = Config.reload(from: f, lastGood: good)
         XCTAssertTrue(r.kept)
         XCTAssertEqual(SleepScreensRule.settings(inUse: r.config).delay, 12)
+    }
+}
+
+final class ConfigProblemsTests: XCTestCase {
+    func problems(_ json: String) -> [String] {
+        let (c, err) = Config.parse(Data(json.utf8))
+        return (c ?? Config()).problems(parseError: err)
+    }
+    func testAGoodConfigHasNoProblems() { XCTAssertEqual(problems(#"{ "source": "off" }"#), []) }
+    func testSunWithoutALocationIsAProblem() { XCTAssertFalse(problems(#"{ "source": "sun" }"#).isEmpty) }
+    func testAParseErrorIsAProblem() { XCTAssertFalse(problems(#"{ "source": "off", "location": { "latitude": 100, "longitude": 0 } }"#).isEmpty) }
+    func testAMonitorWithHomeAssistantEntitiesNeedsThatSource() {
+        let j = #"{ "source": "off", "monitors": [ { "match": "X", "homeAssistant": { "day": "input_number.a", "blindDown": "input_number.b", "night": "input_number.c" } } ] }"#
+        XCTAssertFalse(problems(j).isEmpty)
+    }
+    func testAnUnknownControlIsAProblem() {
+        XCTAssertFalse(problems(#"{ "source": "off", "monitors": [ { "match": "X", "control": "magic" } ] }"#).isEmpty)
     }
 }

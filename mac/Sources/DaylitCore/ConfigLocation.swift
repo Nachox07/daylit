@@ -26,8 +26,18 @@ public struct ConfigLocation {
     public var local: URL { home.appendingPathComponent(".config/daylit/config.json") }
     /// The local file as it was when this Mac adopted the iCloud copy.
     public var backup: URL { local.deletingLastPathComponent().appendingPathComponent("config.local-backup.json") }
-    /// The local file as it was when iCloud was turned off over it.
-    public var turnOffBackup: URL { local.deletingLastPathComponent().appendingPathComponent("config.before-icloud-off.json") }
+    /// Where the local file goes when turning iCloud off replaces it: a new name every time (a timestamp, and a
+    /// number when that is taken too), so an earlier backup is never overwritten.
+    public func newTurnOffBackup(now: Date = Date()) -> URL {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyyMMdd-HHmmss"
+        let dir = local.deletingLastPathComponent(), stamp = f.string(from: now)
+        var url = dir.appendingPathComponent("config.before-icloud-off-\(stamp).json"), n = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = dir.appendingPathComponent("config.before-icloud-off-\(stamp)-\(n).json"); n += 1
+        }
+        return url
+    }
     public var iCloudDrive: URL { home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true) }
     public var iCloud: URL { iCloudDrive.appendingPathComponent("Daylit/config.json") }
 
@@ -134,6 +144,29 @@ public struct ConfigLocation {
         /// The iCloud copy is not a config Daylit can use (half written, bad JSON, a value that fails the checks).
         /// The local file is left as it is.
         case cloudCopyInvalid(String)
+        /// The local file exists but cannot be read, so it cannot be backed up before it is replaced.
+        case localUnreadable(String)
+    }
+
+    public enum StarterResult: Equatable { case written, existed, downloading }
+
+    /// Writes a starter config only when nothing is there, with exclusive creation: a file that arrived since the
+    /// caller looked (an iCloud download finishing) is never replaced.
+    public static func createStarter(_ data: Data, at url: URL) throws -> StarterResult {
+        switch state(of: url) {
+        case .present: return .existed
+        case .evicted: return .downloading
+        case .missing: break
+        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fd = Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
+        if fd < 0 {
+            if errno == EEXIST { return state(of: url) == .evicted ? .downloading : .existed }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        let h = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        try h.write(contentsOf: data)
+        return .written
     }
 
     public enum OpenAction: Equatable {
@@ -187,28 +220,35 @@ public struct ConfigLocation {
 
     public enum Disabled: Equatable {
         /// The iCloud copy is now the local file too. `backedUp`: the local file was different and is kept
-        /// as config.before-icloud-off.json.
+        /// as config.before-icloud-off-<time>.json.
         case copiedBack(backedUp: Bool)
         /// No iCloud copy: the local file is used as it is.
         case nothingThere
     }
 
     /// Turns the switch off: this Mac keeps the settings it has now. The iCloud copy is left alone for the other Macs.
-    public func moveToLocal() throws -> Disabled {
+    public func moveToLocal(now: Date = Date()) throws -> Disabled {
         if override != nil { throw MoveError.overridden }
         switch Self.state(of: iCloud) {
         case .missing: return .nothingThere
         case .evicted: throw MoveError.notDownloaded
         case .present:
             let d = try Data(contentsOf: iCloud)
-            // Parse before touching the working file: a half-written or invalid copy must not replace it.
+            // Check before touching the working file, with the same problems --check-config reports: a half-written
+            // or unusable copy must not replace it.
             let (c, err) = Config.parse(d)
-            if c == nil || err != nil { throw MoveError.cloudCopyInvalid(err ?? "config.json is not valid") }
+            if let c, let why = c.problems(parseError: err).first { throw MoveError.cloudCopyInvalid(why) }
+            if c == nil { throw MoveError.cloudCopyInvalid(err ?? "config.json is not valid") }
             let fm = FileManager.default
             try fm.createDirectory(at: local.deletingLastPathComponent(), withIntermediateDirectories: true)
+            // Only a file that is really not there may skip the backup; any other read error stops the switch.
+            var mine: Data?
+            do { mine = try Data(contentsOf: local) }
+            catch let e as CocoaError where e.code == .fileReadNoSuchFile || e.code == .fileNoSuchFile { mine = nil }
+            catch { throw MoveError.localUnreadable(error.localizedDescription) }
             var backedUp = false
-            if let mine = try? Data(contentsOf: local), mine != d {
-                try mine.write(to: turnOffBackup, options: .atomic)
+            if let mine, mine != d {
+                try mine.write(to: newTurnOffBackup(now: now), options: .atomic)
                 backedUp = true
             }
             try d.write(to: local, options: .atomic)
