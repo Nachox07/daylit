@@ -217,4 +217,17 @@ public class SettingsPatchTests {
             Assert.Equal(-3.7, (double)loc["longitude"]!);
         } finally { File.Delete(file); }
     }
+
+    [Fact]
+    public void EditingLatitudeKeepsTheFilesOwnLongitudeNumber() {
+        const string baseline = """{"source":"off","location":{"latitude":40.416775,"longitude":-3.703790}}""";
+        var loaded = new SettingsEdit("off", 40.42, -3.7, []); var e = new SettingsEdit("off", 51.48, -3.7, []);
+        var f1 = Path.GetTempFileName(); var f2 = Path.GetTempFileName();
+        try {
+            File.WriteAllText(f1, baseline);
+            File.WriteAllText(f2, """{"source":"off","location":{"latitude":40.416775,"longitude":-3.70001}}""");
+            Assert.Equal(-3.70379, (double)Save(f1, loaded, e, baseline).saved["location"]!["longitude"]!);
+            Assert.Equal(-3.70001, (double)Save(f2, loaded, e, baseline).saved["location"]!["longitude"]!);
+        } finally { File.Delete(f1); File.Delete(f2); }
+    }
 }

@@ -593,6 +593,8 @@ public struct ConfigChange {
     public var value: Any?        // nil removes the key
     public var matchText: String? // monitors: the entry's match as written, to create the entry when it is missing
     public var display: String?   // monitors: the connected display's name, to see which entry it uses
+    /// A value written only to keep an object whole (the coordinate the user did not touch): the file's own number stays when it has one.
+    public var fill = false
 }
 
 /// A change that cannot be written without deciding: the file changed what the user changed.
@@ -619,13 +621,17 @@ extension ConfigPatch {
         func op(_ path: [String], _ v: Any?, _ m: SettingsEdit.Monitor? = nil) {
             out.append(ConfigChange(path: path, value: v, matchText: m?.suggestedMatch, display: m?.name))
         }
+        let rawBase = (try? rootObject(of: baseline)) ?? [:]
         var locationOps: [ConfigChange] = []   // not filtered against the file: both coordinates are always written together
         if e.source != l.source { op(["source"], e.source) }
         if e.latitude == nil, e.longitude == nil, l.latitude != nil || l.longitude != nil {
             op(["location"], nil)   // both cleared: the whole object goes (a location without its coordinates would not load)
         } else if e.latitude.map(round2) != l.latitude.map(round2) || e.longitude.map(round2) != l.longitude.map(round2) {
             // Either coordinate edited: both are written, so the object is always complete (even when it has to be created again).
-            for (k, new) in [("latitude", e.latitude), ("longitude", e.longitude)] { locationOps.append(ConfigChange(path: ["location", k], value: new.map(round2))) }
+            for (k, new, old) in [("latitude", e.latitude, l.latitude), ("longitude", e.longitude, l.longitude)] {
+                if new.map(round2) != old.map(round2) { locationOps.append(ConfigChange(path: ["location", k], value: new.map(round2))) }
+                else if let raw = rawValue(rawBase, ["location", k]) { locationOps.append(ConfigChange(path: ["location", k], value: raw, fill: true)) }
+            }
         }
         let ha: [(String, String, String)] = [("url", e.haURL, l.haURL), ("autoSwitch", e.autoSwitch, l.autoSwitch), ("sun", e.sun, l.sun),
                                                ("cover", e.cover, l.cover), ("lights", e.lights, l.lights), ("light", e.light, l.light)]
@@ -775,6 +781,8 @@ extension ConfigPatch {
             if hit != nil, !keepMine { continue }
             out.append(c)
         }
+        // A coordinate kept whole for an edit that was not written has nothing to be whole for.
+        if !out.contains(where: { $0.path.first == "location" && !$0.fill }) { out.removeAll { $0.fill } }
         return out
     }
 
@@ -795,6 +803,8 @@ extension ConfigPatch {
                 }
                 list[i!][c.path[2]] = c.value
                 root["monitors"] = list
+            } else if c.fill, rawValue(root, c.path) != nil {
+                continue   // the file still has its own number
             } else {
                 set(&root, c.path[...], c.value)
             }

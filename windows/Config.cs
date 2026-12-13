@@ -331,7 +331,7 @@ static class MonitorMatch {
 /// One value the window changes in config.json, found by comparing the form with what it wrote when it loaded.
 /// `Path`: ["location", "latitude"], ["homeAssistant", "url"], or ["monitors", <entry's match, lowercased>, "day"]. A null `Value` removes the key.
 /// `MatchText`: the entry's match as written, to create the entry when it is missing. `Display`: the connected display's name, to see which entry it uses.
-sealed record ConfigChange(string[] Path, JsonNode? Value, string? MatchText = null, string? Display = null);
+sealed record ConfigChange(string[] Path, JsonNode? Value, string? MatchText = null, string? Display = null, bool Fill = false);
 
 /// A change that cannot be written without deciding: the file changed what the user changed. `Path` is the path joined with \u001f.
 /// `Group`: a monitors entry whose display now uses another entry (an entry was removed, or a more specific one added).
@@ -629,6 +629,7 @@ static class ConfigPatch {
     public static List<ConfigChange> Changes(SettingsEdit loaded, SettingsEdit edit, string? baseline) {
         var l = loaded; var e = edit;
         var result = new List<ConfigChange>();
+        var rawBase = TryRoot(baseline) ?? new JsonObject();
         var locationOps = new List<ConfigChange>();   // not filtered against the file: both coordinates are always written together
         void Op(string[] path, JsonNode? v, SettingsEdit.Monitor? m = null) => result.Add(new ConfigChange(path, v, m?.SuggestedMatch, m?.Name));
         if (e.Source != l.Source) Op(["source"], JsonValue.Create(e.Source));
@@ -636,8 +637,12 @@ static class ConfigPatch {
         if (e.Latitude == null && e.Longitude == null && (l.Latitude != null || l.Longitude != null)) Op(["location"], null);   // both cleared: the whole object goes (a location without its coordinates would not load)
         else if (R(e.Latitude) != R(l.Latitude) || R(e.Longitude) != R(l.Longitude)) {
             // Either coordinate edited: both are written, so the object is always complete (even when it has to be created again).
-            locationOps.Add(new ConfigChange(["location", "latitude"], R(e.Latitude) is decimal d1 ? JsonValue.Create(d1) : null));
-            locationOps.Add(new ConfigChange(["location", "longitude"], R(e.Longitude) is decimal d2 ? JsonValue.Create(d2) : null));
+            // The coordinate the user did not touch keeps the file's own number (written only when the file no longer has one).
+            void Coord(string k, double? now, double? was) {
+                if (R(now) != R(was)) locationOps.Add(new ConfigChange(["location", k], R(now) is decimal d ? JsonValue.Create(d) : null));
+                else if (RawValue(rawBase, ["location", k]) is { } raw) locationOps.Add(new ConfigChange(["location", k], raw.DeepClone(), Fill: true));
+            }
+            Coord("latitude", e.Latitude, l.Latitude); Coord("longitude", e.Longitude, l.Longitude);
         }
         foreach (var (k, now, was) in new[] { ("url", e.HaUrl, l.HaUrl), ("autoSwitch", e.AutoSwitch, l.AutoSwitch), ("sun", e.Sun, l.Sun), ("cover", e.Cover, l.Cover), ("lights", e.Lights, l.Lights), ("light", e.Light, l.Light) }) {
             var n = now.Trim(); var o = was.Trim();
@@ -747,7 +752,11 @@ static class ConfigPatch {
     /// The changes after the user's answer: `keepMine` writes them all (into the entry they were made for, creating it if it is gone);
     /// otherwise the changes the conflicts cover are left out and the file's values stay. A USB conflict is the caller's.
     public static List<ConfigChange> Resolve(IReadOnlyList<ConfigChange> changes, IReadOnlyList<ConfigConflict> conflicts, bool keepMine) =>
-        changes.Where(c => keepMine || !conflicts.Any(k => !k.Usb && (k.Group != null ? c.Path.Length == 3 && c.Path[0] == "monitors" && c.Path[1] == k.Group : k.Path == Join(c.Path)))).ToList();
+        DropLoneFills(changes.Where(c => keepMine || !conflicts.Any(k => !k.Usb && (k.Group != null ? c.Path.Length == 3 && c.Path[0] == "monitors" && c.Path[1] == k.Group : k.Path == Join(c.Path)))).ToList());
+
+    // A coordinate kept whole for an edit that was not written has nothing to be whole for.
+    static List<ConfigChange> DropLoneFills(List<ConfigChange> list) =>
+        list.Any(c => c.Path[0] == "location" && !c.Fill) ? list : list.Where(c => !c.Fill).ToList();
 
     /// The file with the changes written onto it, in order (the last for a path wins), and nothing else touched. Throws when the file is
     /// empty or not an object, or the result would not load.
@@ -767,7 +776,8 @@ static class ConfigPatch {
                 }
                 RemoveAll(entry, c.Path[2]);
                 if (c.Value != null) entry[c.Path[2]] = c.Value.DeepClone();
-            } else Set(root, c.Path, 0, c.Value);
+            } else if (c.Fill && RawValue(root, c.Path) != null) continue;   // the file still has its own number
+            else Set(root, c.Path, 0, c.Value);
         }
         if (Get(root, "monitors") is JsonArray l && l.Count == 0) RemoveAll(root, "monitors");
         return Serialize(root);

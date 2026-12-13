@@ -200,4 +200,15 @@ final class SettingsPatchTests: XCTestCase {
         loaded.replaceMonitor(monitor("Dell U2720Q", "Dell", day: 55))
         XCTAssertEqual(loaded.monitors.map(\.day), [55])
     }
+
+    func testEditingLatitudeKeepsTheFilesOwnLongitudeNumber() throws {
+        let baseline = #"{"source":"off","location":{"latitude":40.416775,"longitude":-3.703790}}"#
+        var loaded = edit([]); loaded.latitude = 40.42; loaded.longitude = -3.7
+        var e = loaded; e.latitude = 51.48
+        let same = try save(try tempFile(baseline), loaded: loaded, edit: e, baseline: Data(baseline.utf8))
+        XCTAssertEqual((same.saved["location"] as? [String: Any])?["longitude"] as? Double, -3.70379)
+        let moved = #"{"source":"off","location":{"latitude":40.416775,"longitude":-3.70001}}"#
+        let disk = try save(try tempFile(moved), loaded: loaded, edit: e, baseline: Data(baseline.utf8))
+        XCTAssertEqual((disk.saved["location"] as? [String: Any])?["longitude"] as? Double, -3.70001)   // the disk's value, not an older one
+    }
 }
