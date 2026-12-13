@@ -544,6 +544,12 @@ public static class HaErrorRule {
     /// Whether an HTTP status is a brief outage (502, 503, 504: Home Assistant restarting behind a proxy)
     /// rather than an answer that will not fix itself (403, 404, 500...).
     public static bool Transient(int status) => status is 502 or 503 or 504;
+    /// A redirect is never followed: the token must not leave for an address nobody approved, so a 3xx fails the call.
+    public static bool IsRedirect(int status) => status is >= 300 and < 400;
+    /// The cause for the log: a redirect says so, since "HTTP 302" alone reads like a Home Assistant fault.
+    public static string StatusCause(int status) => IsRedirect(status) ? $"HTTP {status} (redirect refused)" : $"HTTP {status}";
+    /// The client Home Assistant calls go through: it never follows a redirect.
+    public static System.Net.Http.HttpClient NoRedirectClient(TimeSpan timeout) => new(new System.Net.Http.SocketsHttpHandler { AllowAutoRedirect = false }, disposeHandler: true) { Timeout = timeout };
     public static readonly double[] RetryDelays = { 2, 5 };
     public const double ShowAfter = 60;
     public static bool ShouldShow(bool transient, double? downSince, double now) =>

@@ -30,7 +30,7 @@ final class ParityTests: XCTestCase {
         "write-commit.json": writeCommitCase, "inputs.json": inputs, "volume.json": volume, "display-off.json": displayOff, "color.json": color, "dim-below.json": dimBelow, "soft-dim.json": softDim, "warmth.json": warmth,
         "motion.json": motion, "push-status.json": pushStatus, "shortcuts.json": shortcuts, "sleep-screens.json": sleepScreens,
         "action-feedback.json": actionFeedback,
-        "config-keys.json": configKeys, "token-destination.json": tokenDestination, "config-roundtrip.json": configRoundTrip, "numeric-inputs.json": numericInputs,
+        "config-keys.json": configKeys, "token-destination.json": tokenDestination, "redirects.json": redirects, "config-roundtrip.json": configRoundTrip, "numeric-inputs.json": numericInputs,
     ]
 
     /// Catch fixtures that are missing or have no runner.
@@ -705,6 +705,14 @@ final class ParityTests: XCTestCase {
         case "showQuestion":
             return TokenDestinationRule.showQuestion(current: dest(i["current"])!, dismissed: dest(i["dismissed"]),
                                                      dismissedAt: optNum(i["dismissedAt"]), now: num(i["now"]))
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
+
+    static func redirects(_ fn: String, _ i: [String: Any]) throws -> Any {
+        switch fn {
+        case "isRedirect": return HAErrorRule.isRedirect(status: Int(num(i["status"])))
+        case "statusCause": return HAErrorRule.statusCause(Int(num(i["status"])))
         default: throw UnknownFunction(fn: fn)
         }
     }

@@ -1,4 +1,5 @@
 import XCTest
+import Network
 @testable import DaylitCore
 
 final class PushConfigTests: XCTestCase {
@@ -377,5 +378,44 @@ final class RefuseRedirectsTests: XCTestCase {
         RefuseRedirects().urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: URLRequest(url: other)) { followed = $0; answered = true }
         XCTAssertTrue(answered)
         XCTAssertNil(followed, "nil tells URLSession not to follow")
+    }
+}
+
+/// A loopback server that answers every request with `reply` (raw HTTP) and counts them.
+private final class LoopbackServer: @unchecked Sendable {
+    let listener: NWListener
+    private let lock = NSLock()
+    private var count = 0
+    var hits: Int { lock.lock(); defer { lock.unlock() }; return count }
+    private(set) var port: UInt16 = 0
+    init(reply: @escaping @Sendable (UInt16) -> String) throws {
+        listener = try NWListener(using: .tcp, on: .any)
+        listener.newConnectionHandler = { [weak self] c in
+            c.start(queue: .global())
+            c.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in
+                self?.lock.lock(); self?.count += 1; self?.lock.unlock()
+                c.send(content: Data(reply(self?.port ?? 0).utf8), completion: .contentProcessed { _ in c.cancel() })
+            }
+        }
+        let ready = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.signal() } }
+        listener.start(queue: .global())
+        _ = ready.wait(timeout: .now() + 5)
+        port = listener.port?.rawValue ?? 0
+    }
+    deinit { listener.cancel() }
+}
+
+final class RestRedirectTests: XCTestCase {
+    func testARestCallThroughTheRefusingSessionStopsAtTheRedirect() async throws {
+        let target = try LoopbackServer { _ in "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
+        let first = try LoopbackServer { _ in "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:\(target.port)/api/template\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
+        let session = URLSession(configuration: .ephemeral, delegate: RefuseRedirects(), delegateQueue: nil)
+        var req = URLRequest(url: URL(string: "http://127.0.0.1:\(first.port)/api/template")!, timeoutInterval: 5)
+        req.setValue("Bearer test-value", forHTTPHeaderField: "Authorization")
+        let (_, resp) = try await session.data(for: req)
+        XCTAssertEqual((resp as? HTTPURLResponse)?.statusCode, 307)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(target.hits, 0, "the redirect target was never asked")
     }
 }

@@ -361,7 +361,7 @@ The Settings window's *Home Assistant* pane has the field and shows what the sen
   another program made. Daylit reads only its own items (they carry its marker) and older ones whose account is
   `homeassistant`. It never deletes or changes an item without its marker: an older item is read once and its token
   copied into a marked item, and the original stays where it was (delete it in Keychain Access if you want it gone).
-- **Redirects.** The push socket refuses every redirect on both apps, so the token cannot follow one to another host.
+- **Redirects.** Both apps refuse every redirect, on the push socket and on the REST calls, so the token cannot follow one to another host. A redirect fails the call, and the log says `HTTP 3xx (redirect refused)`.
 - **The config file is trusted.** Whoever can edit `config.json` already runs code as you, so
   Daylit doesn't try to defend against a hostile config beyond rejecting malformed values (entity
   ids and the URL above).

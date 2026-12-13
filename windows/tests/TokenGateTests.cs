@@ -62,4 +62,22 @@ public class TokenGateTests {
         await Task.Delay(300);
         Assert.Equal(0, Volatile.Read(ref hitsB));
     }
+
+    [Fact]
+    public async Task ARestCallDoesNotFollowARedirectAndTheTokenStaysHome() {
+        int Free() { var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0); l.Start(); int p = ((System.Net.IPEndPoint)l.LocalEndpoint).Port; l.Stop(); return p; }
+        int a = Free(), b = Free(), hitsB = 0;
+        using var first = new System.Net.HttpListener(); first.Prefixes.Add($"http://127.0.0.1:{a}/");
+        using var second = new System.Net.HttpListener(); second.Prefixes.Add($"http://127.0.0.1:{b}/");
+        first.Start(); second.Start();
+        _ = Task.Run(async () => { try { var c = await first.GetContextAsync(); c.Response.StatusCode = 307; c.Response.RedirectLocation = $"http://127.0.0.1:{b}/api/template"; c.Response.Close(); } catch { } });
+        _ = Task.Run(async () => { try { var c = await second.GetContextAsync(); Interlocked.Increment(ref hitsB); c.Response.Close(); } catch { } });
+        using var client = HaErrorRule.NoRedirectClient(TimeSpan.FromSeconds(10));
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{a}/api/template") { Content = new StringContent("{}") };
+        req.Headers.Authorization = new("Bearer", "test-value");
+        using var r = await client.SendAsync(req);
+        await Task.Delay(300);
+        Assert.Equal(307, (int)r.StatusCode);
+        Assert.Equal(0, Volatile.Read(ref hitsB));
+    }
 }

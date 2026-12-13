@@ -46,6 +46,8 @@ enum TokenGate {
 }
 
 enum HAClient {
+    /// Every Home Assistant call goes through this session: it refuses redirects (RefuseRedirects), so the token cannot follow one to another host.
+    private static let session = URLSession(configuration: .ephemeral, delegate: RefuseRedirects(), delegateQueue: nil)
     /// Read from the main thread (REST) and from the push client's detached keychain read: always under the lock.
     private static let cacheLock = NSLock()
     nonisolated(unsafe) private static var tokenCache: [String: String] = [:]
@@ -102,7 +104,7 @@ enum HAClient {
             r.httpBody = try? JSONSerialization.data(withJSONObject: body)
         }
         let d: Data, resp: URLResponse
-        do { (d, resp) = try await URLSession.shared.data(for: r) }
+        do { (d, resp) = try await session.data(for: r) }
         catch {
             let e = error as NSError
             lastCause = "\(e.domain) \(e.code): \(e.localizedDescription)"
@@ -112,7 +114,7 @@ enum HAClient {
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         lastCode = nil
         if code == 401 { cache(name, nil); lastCause = "HTTP 401"; return .failure(.rejected) }
-        if code >= 300 { lastCause = "HTTP \(code)"; return .failure(.http(code)) }
+        if code >= 300 { lastCause = HAErrorRule.statusCause(code); return .failure(.http(code)) }
         lastCause = nil
         return .success(d)
     }
@@ -120,7 +122,7 @@ enum HAClient {
     /// Any HTTP answer shows a server is there; the token is never sent. Returns nil when something answered, else why not.
     static func probe(_ url: String) async -> String? {
         guard let n = TokenDestination.normalise(url), let u = URL(string: n + "/api/") else { return "That is not an http:// or https:// address." }
-        do { _ = try await URLSession.shared.data(for: URLRequest(url: u, timeoutInterval: 6)); return nil }
+        do { _ = try await session.data(for: URLRequest(url: u, timeoutInterval: 6)); return nil }
         catch { return "Cannot reach Home Assistant (\((error as NSError).localizedDescription))" }
     }
     static func state(_ ha: HAConfig, _ mons: [Mon]) async -> Result<HAState, Failure> {
@@ -160,7 +162,7 @@ enum HAClient {
         case .noToken: return "No Home Assistant token in the keychain (\"\(HAConfig.resolvedTokenName(ha))\", Settings → Home Assistant → Token…)"
         case .rejected: return "Home Assistant rejected the token"
         case .unreachable: return "Cannot reach Home Assistant"
-        case .http(let code): return "Home Assistant answered \(code)"
+        case .http(let code): return HAErrorRule.isRedirect(status: code) ? "Home Assistant redirected the request; Daylit does not follow redirects" : "Home Assistant answered \(code)"
         case .badAnswer: return "Unexpected answer from Home Assistant (check the entity ids)"
         case .notApproved: return "The Home Assistant address changed: choose Use in the panel to send the token there"
         }

@@ -57,7 +57,7 @@ static class TokenGate {
 
 /// Home Assistant REST: one template call per tick returns everything; sensors are posted back.
 static class HAClient {
-    static readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(6) };
+    static readonly HttpClient http = HaErrorRule.NoRedirectClient(TimeSpan.FromSeconds(6));   // no redirects: the token must not follow one
     public static volatile string? Token;   // written on the UI thread, read by REST ticks and the push client
     public static string? LastError;
     /// The underlying cause of the last failure (exception or HTTP status), for the log.
@@ -92,7 +92,10 @@ static class HAClient {
             Transient = false;
             if (!r.IsSuccessStatusCode && HaErrorRule.Transient((int)r.StatusCode)) Transient = true;
             if ((int)r.StatusCode == 401) { LastError = "Home Assistant rejected the token"; LastCause = "HTTP 401"; return null; }
-            if (!r.IsSuccessStatusCode) { LastError = $"Home Assistant answered {(int)r.StatusCode}"; LastCause = $"HTTP {(int)r.StatusCode}"; return null; }
+            if (!r.IsSuccessStatusCode) {
+                LastError = HaErrorRule.IsRedirect((int)r.StatusCode) ? "Home Assistant redirected the request; Daylit does not follow redirects" : $"Home Assistant answered {(int)r.StatusCode}";
+                LastCause = HaErrorRule.StatusCause((int)r.StatusCode); return null;
+            }
             LastError = null; LastCause = null;
             return await r.Content.ReadAsStringAsync();
         } catch (Exception e) {
@@ -126,7 +129,7 @@ static class HAClient {
         } catch { LastError = "Unexpected answer from Home Assistant"; Transient = false; return null; }
     }
 
-    static readonly HttpClient slow = new() { Timeout = TimeSpan.FromSeconds(60) };
+    static readonly HttpClient slow = HaErrorRule.NoRedirectClient(TimeSpan.FromSeconds(60));
 
     /// The last `days` of a sensor's history, as Home Assistant returns it, or the cause of the failure.
     /// Leaves LastError and Transient alone: it runs beside the tick, which reads them.
@@ -140,7 +143,7 @@ static class HAClient {
             using var req = new HttpRequestMessage(HttpMethod.Get, url.TrimEnd('/') + path);
             req.Headers.Authorization = new("Bearer", tok);
             using var r = await slow.SendAsync(req);
-            if (!r.IsSuccessStatusCode) return (null, $"HTTP {(int)r.StatusCode}");
+            if (!r.IsSuccessStatusCode) return (null, HaErrorRule.StatusCause((int)r.StatusCode));
             return (await r.Content.ReadAsStringAsync(), null);
         } catch (Exception e) {
             var inner = e.InnerException ?? e;

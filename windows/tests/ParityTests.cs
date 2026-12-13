@@ -31,6 +31,7 @@ public class ParityTests {
         ["action-feedback.json"] = ActionFeedbackCases,
         ["config-keys.json"] = ConfigKeys,
         ["token-destination.json"] = TokenDestinationCases,
+        ["redirects.json"] = RedirectCases,
         ["config-roundtrip.json"] = ConfigRoundTrip,
         ["numeric-inputs.json"] = NumericInputs,
     };
@@ -643,6 +644,12 @@ public class ParityTests {
         "question" => TokenDestinationRule.Question(Dest(i["current"])!, Dest(i["remembered"])),
         "heldLine" => TokenDestinationRule.HeldLine(Dest(i["current"])!, Dest(i["remembered"])),
         "showQuestion" => TokenDestinationRule.ShowQuestion(Dest(i["current"])!, Dest(i["dismissed"]), OptNum(i["dismissedAt"]), Num(i["now"])),
+        _ => throw new UnknownFunction(fn),
+    };
+
+    static JsonNode? RedirectCases(string fn, JsonObject i) => fn switch {
+        "isRedirect" => HaErrorRule.IsRedirect((int)Num(i["status"])),
+        "statusCause" => HaErrorRule.StatusCause((int)Num(i["status"])),
         _ => throw new UnknownFunction(fn),
     };
 
