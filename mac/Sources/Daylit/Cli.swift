@@ -95,23 +95,14 @@ import VirtualDisplay
     static func checkConfig() -> ([String: Any], Bool) {
         let exists = FileManager.default.fileExists(atPath: Config.path.path)
         let (cfg, err) = Config.load()
-        let (src, srcErr) = cfg.resolvedSource()
-        var problems: [String] = [], notes: [String] = []
-        if let err { problems.append(err) }
-        if let srcErr { problems.append(srcErr) }
-        let (tv, tvProblems) = TV.settings(cfg.tv)
-        problems += tvProblems   // each bad key falls back to its default, so this does not drop the source settings
+        let (src, _) = cfg.resolvedSource()
+        var problems = cfg.problems(parseError: err), notes: [String] = []
+        let (tv, _) = TV.settings(cfg.tv)
         if let note = DDC.configure(cfg.ddcTool) { notes.append(note) }
         let names = externalScreens().map(\.name)
         var monitors: [[String: Any]] = []
         for (mi, m) in (cfg.monitors ?? []).enumerated() {
             let hit = names.first { MonitorMatch.best(name: $0, matches: (cfg.monitors ?? []).map(\.match)) == mi }
-            if m.homeAssistant != nil && src != .homeAssistant {
-                problems.append("monitor \"\(m.match)\" has homeAssistant entities but the source is \(src)")
-            }
-            if let c = m.control, !["native", "ddc", "auto"].contains(c) {
-                problems.append("monitor \"\(m.match)\": control must be native, ddc or auto")
-            }
             if (m.nightLights != nil || m.homeAssistant?.nightLights != nil) && (src != .homeAssistant || (cfg.homeAssistant?.lights ?? "").isEmpty) {
                 notes.append("monitor \"\(m.match)\": nightLights needs homeAssistant.lights; without it the lights count as off")
             }
@@ -120,8 +111,7 @@ import VirtualDisplay
         }
         var usb: Any = NSNull()
         if let u = cfg.usbSwitch {
-            if let why = UsbSwitch.validate(u) { problems.append(why) }
-            else {
+            if UsbSwitch.validate(u) == nil {
                 let path = UsbSwitchRun.uhubctl
                 if path == nil { notes.append("usbSwitch: " + UsbSwitchRun.missing) }
                 usb = ["name": UsbSwitch.displayName(u), "devices": UsbSwitch.deviceIDs(u), "hub": (u.hub ?? NSNull()) as Any,

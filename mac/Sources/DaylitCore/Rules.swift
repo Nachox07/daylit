@@ -1121,6 +1121,13 @@ public enum Motion {
 /// and waking the screens when a keyboard or mouse that went away comes back. `windows/Rules.cs` (`SleepScreensRule`) is the
 /// twin; tests/parity/sleep-screens.json runs the same cases on both.
 public enum SleepScreensRule {
+    /// Sleep Screens runs on the config in use (the last one that loaded), never on a fresh read of the file: a half-synced
+    /// or broken file would otherwise turn the user's delay and wake setting into defaults. Nil: nothing loaded yet.
+    public static func settings(inUse: Config?) -> (delay: Int, wakeOnDevices: Bool) {
+        let c = inUse ?? Config()
+        return (c.sleepDelay, c.wakeOnDevices)
+    }
+
     public static let defaultDelay = 5
     public static let maxDelay = 60
     /// Screens that wake this soon after being put to sleep were woken by accident (a touch or nudge right after the click).

@@ -51,7 +51,7 @@ first start (Settings → Home Assistant → *Token…* to change it); on macOS 
 2. **Ask about saved data before changing or removing it.** Ask together about `config.json`,
    macOS `layouts.json`, and `corrections.json` on either platform. Keep each file unless the user
    agrees to delete it. On macOS, look for `~/.config/daylit/config.json` and
-   `~/.config/daylit/config.local-backup.json`. Apply the same rule to the file named by
+   `~/.config/daylit/config.local-backup-<time>.json`. Apply the same rule to the file named by
    `DAYLIT_CONFIG`, even inside a Daylit folder.
    Deleting `~/Library/Mobile Documents/com~apple~CloudDocs/Daylit/config.json`
    removes the settings from other Macs that sync it. The Mac layouts and corrections are in
