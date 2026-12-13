@@ -1171,6 +1171,7 @@ static class ScreenOff {
     public static int RestoreAll(string why, int waitSeconds = 10) {
         List<string> keys; lock (gate) keys = list.Keys;
         if (keys.Count == 0) return 0;
+        if (QuitBy is { } by && by <= DateTime.UtcNow) { Log.Write($"display off: no time left to bring screens back ({why}); they come back at the next start"); return keys.Count; }   // never starts a new attach after the quit deadline
         if (!Monitor.TryEnter(op, TimeSpan.FromSeconds(QuitHelp.WaitSeconds(waitSeconds, QuitBy, DateTime.UtcNow)))) { Log.Write($"display off: another change is still under way; nothing brought back ({why})"); return keys.Count; }
         try { return keys.Count(k => !Attach(k, why, force: true)); } finally { Monitor.Exit(op); }
     }

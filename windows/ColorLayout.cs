@@ -33,9 +33,11 @@ sealed class ColorUndoRecord {
     public string? DefaultWas { get; set; }    // the default profile (file name) before Daylit first set one
     public string? Last { get; set; }          // the profile Daylit installed (read back)
     public string? Pending { get; set; }       // the profile Daylit is writing, not confirmed yet
+    public List<string> ProfilesConfirmed { get; set; } = new();   // every profile Daylit has confirmed on this monitor (light and dark mode alternate): each reads as Daylit's
     public List<string> Added { get; set; } = new();   // associations Daylit made
     public int? PresetWas { get; set; }        // the DDC color preset (VCP 0x14) the monitor had before Daylit first sent one (always read, never guessed); kept until a confirmed restore or a confirmed change by the user
     public int? PresetLast { get; set; }       // the preset Daylit installed (read back)
+    public List<int> PresetsConfirmed { get; set; } = new();   // every preset Daylit has confirmed on this monitor, for the same reason
     public List<int> PresetPendings { get; set; } = new();   // presets Daylit sent that the monitor has not been seen to show yet (a slow monitor takes a while): each still reads as Daylit's
     public bool HasProfileWork => Last != null || Pending != null || Added.Count > 0 || PerUserTurnedOn;
     public bool HasPresetWork => PresetLast != null || PresetPendings.Count > 0;
@@ -59,7 +61,7 @@ sealed class ColorUndoRecord {
     /// pending from an earlier attempt, and never touches PresetWas.
     public void AfterPresetSend(bool wrote, int? shown, int sent, int original, bool alreadyPending) {
         if (!wrote) { if (!alreadyPending) PresetPendings.Remove(sent); return; }
-        if (shown == sent) { PresetLast = sent; PresetPendings.Clear(); return; }
+        if (shown == sent) { PresetLast = sent; if (!PresetsConfirmed.Contains(sent)) PresetsConfirmed.Add(sent); PresetPendings.Clear(); return; }
         if (shown == null || shown == original) return;   // unknown
         PresetPendings.Remove(sent);                      // it shows something else: that is not Daylit's
     }
@@ -77,13 +79,13 @@ sealed class ColorUndoRecord {
     /// the value stays pending until a later read shows it. Anything else is not Daylit's. Returns true when the record changed.
     public bool AfterProfileWrite(string file, bool ok, string? shown, string? old) {
         if (!ok) return false;
-        if (ColorRule.Same(shown, file)) { Last = file; Pending = null; return true; }
+        if (ColorRule.Same(shown, file)) { Last = file; if (!ProfilesConfirmed.Contains(file, StringComparer.OrdinalIgnoreCase)) ProfilesConfirmed.Add(file); Pending = null; return true; }
         if (ColorRule.Same(shown, old)) return false;
         Pending = null;
         return true;
     }
 
-    public ColorUndoRecord Clone() => new() { Name = Name, PerUserTurnedOn = PerUserTurnedOn, DefaultWas = DefaultWas, Last = Last, Pending = Pending, Added = [.. Added],
+    public ColorUndoRecord Clone() => new() { Name = Name, PerUserTurnedOn = PerUserTurnedOn, DefaultWas = DefaultWas, Last = Last, Pending = Pending, ProfilesConfirmed = [.. ProfilesConfirmed], PresetsConfirmed = [.. PresetsConfirmed], Added = [.. Added],
         PresetWas = PresetWas, PresetLast = PresetLast, PresetPendings = [.. PresetPendings], ProfileDone = ProfileDone, AfterOurs = AfterOurs, PendingAt = PendingAt };
 }
 
@@ -130,11 +132,11 @@ static class ColorRestorer {
         u.ExpirePending(now ?? DateTime.UtcNow);
         if (withProfile && u.HasProfileWork) {
             var r = Profile(u, os);
-            if (r.Kind == RestoreKind.Done) { u.Last = null; u.Pending = null; u.ProfileDone = false; u.AfterOurs = null; } else bad = r;   // done: a retry for the preset alone must not look at it again
+            if (r.Kind == RestoreKind.Done) { u.Last = null; u.Pending = null; u.ProfilesConfirmed.Clear(); u.ProfileDone = false; u.AfterOurs = null; } else bad = r;   // done: a retry for the preset alone must not look at it again
         }
         if (withPreset && u.HasPresetWork) {
             var r = Preset(u, os);
-            if (r.Kind == RestoreKind.Done) { u.PresetLast = null; u.PresetPendings.Clear(); } else bad ??= r;
+            if (r.Kind == RestoreKind.Done) { u.PresetLast = null; u.PresetsConfirmed.Clear(); u.PresetPendings.Clear(); } else bad ??= r;
         }
         return bad ?? new(RestoreKind.Done);
     }
@@ -142,12 +144,11 @@ static class ColorRestorer {
     static RestoreResult Profile(ColorUndoRecord u, IColorOs os) {
         var now = os.CurrentDefault();
         if (!now.Readable) return new(RestoreKind.RetryLater, "could not read the monitor's current profile (the record stays, to be tried again)");
-        bool mine = ColorRule.RestoreStep(u.Last, now.Name, true) == ColorRule.RestoreStepKind.Restore
-                 || ColorRule.RestoreStep(u.Pending, now.Name, true) == ColorRule.RestoreStepKind.Restore;
-        // A value was sent and the monitor still shows the original: a slow monitor may yet show it, so nothing is decided now. The
-        // record and the pending value stay and a later read settles it. (A user who later picks exactly the value Daylit asked for
-        // is treated as Daylit's: the two cannot be told apart.)
-        if (!mine && u.Pending != null && ColorRule.IsUnconfirmed(now.Name, u.DefaultWas)) return new(RestoreKind.RetryLater, "a profile Daylit sent is not showing yet; kept until a later read decides");
+        // A value was sent and not seen to show yet (a slow monitor may still show it): while the monitor shows anything but that value
+        // nothing is decided, even when it shows a value Daylit confirmed earlier. The record and the pending value stay and a later
+        // read settles it. (A user who later picks exactly the value Daylit asked for is treated as Daylit's: they cannot be told apart.)
+        if (u.Pending != null && !ColorRule.Same(now.Name, u.Pending)) return new(RestoreKind.RetryLater, "a profile Daylit sent is not showing yet; kept until a later read decides");
+        bool mine = new[] { u.Last, u.Pending }.Concat(u.ProfilesConfirmed).Any(v => ColorRule.RestoreStep(v, now.Name, true) == ColorRule.RestoreStepKind.Restore);
         RestoreResult? problem = null;
         // With per-user profiles off before, turning them off again (below) brings the original back; nothing is written into the user scope.
         if (mine && !u.PerUserTurnedOn && u.DefaultWas != null && !ColorRule.Same(now.Name, u.DefaultWas)) {
@@ -183,8 +184,10 @@ static class ColorRestorer {
 
     static RestoreResult Preset(ColorUndoRecord u, IColorOs os) {
         if (os.ReadPreset() is not int now) return new(RestoreKind.RetryLater, "the monitor did not answer for its color preset (the record stays, to be tried again)");
-        bool mine = now == u.PresetLast || u.PresetPendings.Contains(now);   // a user who picks exactly a pending value is treated as Daylit's: they cannot be told apart
-        if (!mine && u.PresetPendings.Count > 0 && now == u.PresetWas) return new(RestoreKind.RetryLater, "a preset Daylit sent is not showing yet; kept until a later read decides");
+        // Same rule as for profiles: while a sent value is unconfirmed and the monitor shows anything else (the original, or an earlier
+        // confirmed value of the other mode), nothing is decided. A user who picks exactly a pending value is treated as Daylit's.
+        if (u.PresetPendings.Count > 0 && !u.PresetPendings.Contains(now)) return new(RestoreKind.RetryLater, "a preset Daylit sent is not showing yet; kept until a later read decides");
+        bool mine = now == u.PresetLast || u.PresetsConfirmed.Contains(now) || u.PresetPendings.Contains(now);
         if (mine && u.PresetWas is int was && was != now) {   // still what Daylit installed: put the original back
             if (!os.WritePreset(was)) return new(RestoreKind.Failed, "the monitor would not take its original color preset back");
             if (os.ReadPreset() is not int back) return new(RestoreKind.RetryLater, "the monitor did not answer after taking its original color preset back");

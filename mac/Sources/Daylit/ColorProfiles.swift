@@ -158,9 +158,11 @@ enum ColorProfiles {
         guard readable else { return .refused("ColorSync did not say which profile the display has") }
         let previous = undo()
         var all = previous
-        all[uuid] = ["before": previous[uuid]?["before"] ?? before?.absoluteString ?? "", "lastURL": option.url.standardizedFileURL.path,
-                     "pending": "1", "pendingAt": String(Date().timeIntervalSince1970)]   // pending until a read shows it
-        saveUndo(all)   // remembered before the write
+        let prev = previous[uuid]
+        // lastURL / confirmed: what Daylit has confirmed on this display (light and dark alternate); pendingURL: the write under way.
+        all[uuid] = ["before": prev?["before"] ?? before?.absoluteString ?? "", "lastURL": prev?["lastURL"] ?? "", "confirmed": prev?["confirmed"] ?? "",
+                     "pendingURL": option.url.standardizedFileURL.path, "pendingAt": String(Date().timeIntervalSince1970)]   // remembered before the write
+        saveUndo(all)
         guard setCustom(option.url, uuid: uuid) else { saveUndo(previous); return .refused("ColorSync refused it") }
         // Daylit owns the profile only when ColorSync shows exactly the file it asked for (one short retry while it still shows the old
         // one). The old value, or no answer, is unknown (a slow display): the write stays pending and a later read decides. Anything else is
@@ -176,9 +178,13 @@ enum ColorProfiles {
             let path = shown.url?.standardizedFileURL.path
             if path != asked && path == old { return .done }   // unknown: stays pending
             var after = undo()
-            after[uuid]?["pending"] = nil
+            after[uuid]?["pendingURL"] = nil
             after[uuid]?["pendingAt"] = nil
-            after[uuid]?["lastURL"] = path == asked ? asked : (path != nil && path == previous[uuid]?["lastURL"] ? path : "")
+            if path == asked {
+                after[uuid]?["lastURL"] = asked
+                let known = (after[uuid]?["confirmed"] ?? "").split(separator: "\n").map(String.init)
+                if !known.contains(asked) { after[uuid]?["confirmed"] = (known + [asked]).joined(separator: "\n") }
+            }
             saveUndo(after)
         }
         return .done
@@ -207,8 +213,10 @@ enum ColorProfiles {
         let before = (rec["before"] ?? "").isEmpty ? nil : URL(string: rec["before"] ?? "")?.standardizedFileURL.path
         // A write not seen yet counts for 7 days; after that the display's own state decides.
         let age = Date().timeIntervalSince1970 - (Double(rec["pendingAt"] ?? "") ?? 0)
-        let pending = rec["pending"] == "1" && age < 7 * 24 * 3600
-        switch ColorRestore.profile(last: rec["lastURL"], before: before, pending: pending, access: Access(uuid: uuid)) {
+        let pending = (rec["pendingURL"] ?? "").isEmpty || age >= 7 * 24 * 3600 ? nil : rec["pendingURL"]
+        let last = (rec["lastURL"] ?? "").isEmpty ? nil : rec["lastURL"]
+        let confirmed = (rec["confirmed"] ?? "").split(separator: "\n").map(String.init)
+        switch ColorRestore.profile(last: last, confirmed: confirmed, pending: pending, before: before, access: Access(uuid: uuid)) {
         case .retryLater: return .retryLater
         case .failed(let why): return .failed(why)
         case .done:

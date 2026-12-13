@@ -259,7 +259,8 @@ sealed partial class Controller {
             // broadcasts reaches our own windows), for at most 4 s and never past the deadline.
             var attach = Task.Run(() => ScreenOff.RestoreAll("quit", waitSeconds: 4));
             if (!PumpUntil(attach, TimeSpan.FromMilliseconds(QuitHelp.WaitMs(4000, by, DateTime.UtcNow)))) Log.Write("display off: screens were still being brought back at quit; colors of those screens are kept for the next launch");
-            if (userQuit) {
+            if (userQuit && DateTime.UtcNow >= by) Log.Write("color: no time left at quit; colors are kept for the next launch");
+            else if (userQuit) {
                 var named = QuitHelp.LabelsByKey(Mons.Select(m => (m.D.Key, m.Label)));
                 var now = Native.ActiveDisplays().Select(d => (D: d, Label: named.TryGetValue(d.Key, out var l) ? l : d.Friendly != "" ? d.Friendly : d.Gdi.Replace(@"\\.\", ""))).ToList();
                 foreach (var m in Mons) if (!now.Any(x => x.D.Key == m.D.Key)) now.Add((m.D, m.Label));

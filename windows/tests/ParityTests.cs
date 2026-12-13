@@ -474,14 +474,12 @@ public class ParityTests {
                 return shown;
             case "shouldRestore": return ColorRule.ShouldRestore(OptStr(i["lastWritten"]), OptStr(i["current"]));
             case "restoreStep": return ColorRule.RestoreStep(OptStr(i["lastWritten"]), OptStr(i["current"]), Bool(i["readable"])).ToString().ToLowerInvariant();
-            case "isUnconfirmed": return ColorRule.IsUnconfirmed(OptStr(i["current"]), OptStr(i["original"]));
             case "restoredAs": return ColorRule.RestoredAs(OptStr(i["wanted"]), OptStr(i["readBack"]));
             case "colorRestore":
                 // The production path: ColorRestorer over a fake Windows that behaves as the case says.
                 var fake = new FakeProfile(OptStr(i["current"]), Bool(i["readable"]), Bool(i["putOk"]), Bool(i["stuck"]), Bool(i["unreadableAfter"]));
-                var rec = Bool(i["pending"])
-                    ? new ColorUndoRecord { DefaultWas = OptStr(i["before"]), Pending = OptStr(i["last"]), PendingAt = DateTime.UtcNow }
-                    : new ColorUndoRecord { DefaultWas = OptStr(i["before"]), Last = OptStr(i["last"]) };
+                var rec = new ColorUndoRecord { DefaultWas = OptStr(i["before"]), Last = OptStr(i["last"]), Pending = OptStr(i["pending"]), PendingAt = DateTime.UtcNow };
+                if (i["confirmed"] is JsonArray known) foreach (var k in known) rec.ProfilesConfirmed.Add(k!.GetValue<string>());
                 var r = ColorRestorer.RunKind(rec, fake);
                 var put = new JsonArray(); foreach (var n in fake.Puts) put.Add(n);
                 return new JsonObject { ["result"] = r.Kind switch { RestoreKind.Done => "done", RestoreKind.RetryLater => "retryLater", _ => "failed" }, ["put"] = put };

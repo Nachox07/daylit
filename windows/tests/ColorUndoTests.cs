@@ -93,16 +93,17 @@ public class ColorUndoTests {
         Assert.True(u.IsEmpty);
     }
 
-    [Fact] public void ARequestedProfileThatNeverShowedIsNotPutBackOver() {
-        // Daylit asked for mine.icm, but Windows shows the user's theirs.icm: the record never owned it (Last stays empty).
-        var u = new ColorUndoRecord { DefaultWas = "orig.icm", Pending = "mine.icm" }; var os = Os(); os.Default = "theirs.icm";
-        Assert.Null(ColorRestorer.Run(u, os, withPreset: false));
+    [Fact] public void ARequestedProfileNotShowingYetIsNeverPutBackOverAnotherProfile() {
+        // Daylit asked for mine.icm and a read has not shown it; theirs.icm is showing. Nothing is written, the record waits for a later read.
+        var u = new ColorUndoRecord { DefaultWas = "orig.icm", Pending = "mine.icm", PendingAt = DateTime.UtcNow }; var os = Os(); os.Default = "theirs.icm";
+        Assert.Equal(RestoreKind.RetryLater, ColorRestorer.RunKind(u, os, withPreset: false).Kind);
         Assert.Equal("theirs.icm", os.Default);
         Assert.DoesNotContain(os.Calls, c => c.StartsWith("default"));
+        Assert.Equal("mine.icm", u.Pending);
     }
 
     [Fact] public void AWriteStillPendingIsPutBackWhenItShowsTheRequestedProfile() {
-        var u = new ColorUndoRecord { DefaultWas = "orig.icm", Pending = "mine.icm" }; var os = Os();
+        var u = new ColorUndoRecord { DefaultWas = "orig.icm", Pending = "mine.icm", PendingAt = DateTime.UtcNow }; var os = Os();
         Assert.Null(ColorRestorer.Run(u, os, withPreset: false));
         Assert.Equal("orig.icm", os.Default);
         Assert.True(u.IsEmpty);
@@ -122,11 +123,36 @@ public class ColorUndoTests {
         Assert.True(u.IsEmpty);
     }
 
-    [Fact] public void ARefusedPresetSendThatLeftTheEarlierOneInPlaceStillRestoresIt() {
-        // 5 -> 8 worked; 11 was sent and refused, so the monitor still shows 8, and the record still has 8 as Daylit's.
-        var u = Rec(); u.PresetPendings.Add(11); var os = Os();
+    [Fact] public void AnUnconfirmedPresetKeepsTheRecordWhileTheMonitorShowsAnEarlierConfirmedValue() {
+        // 5 -> 8 -> 5 confirmed, then 8 sent again and not showing yet: Quit reads 5, which is also the last confirmed value.
+        var u = new ColorUndoRecord { PresetWas = 5, PresetLast = 5 };
+        u.PresetsConfirmed.AddRange([8, 5]);
+        u.AfterPresetSend(true, 5, 8, 5, u.BeforePresetSend(5, 8));
+        var os = Os(); os.Preset = 5;
+        Assert.Equal(RestoreKind.RetryLater, ColorRestorer.RunKind(u, os).Kind);
+        Assert.Equal([8], u.PresetPendings);
+        Assert.Equal(5, u.PresetWas);
+        Assert.False(u.IsEmpty);
+        os.Preset = 8;   // it lands later
         Assert.Null(ColorRestorer.Run(u, os));
         Assert.Equal(5, os.Preset);
+        Assert.True(u.IsEmpty);
+    }
+
+    [Fact] public void AnEarlierConfirmedPresetOfTheOtherModeReadsAsDaylitsWhenNothingIsPending() {
+        var u = new ColorUndoRecord { PresetWas = 5, PresetLast = 11 }; u.PresetsConfirmed.AddRange([8, 11]);
+        var os = Os(); os.Preset = 8;
+        Assert.Null(ColorRestorer.Run(u, os));
+        Assert.Equal(5, os.Preset);
+    }
+
+    [Fact] public void AProfileOfTheOtherModeIsKeptWhileTheNextOneIsPending() {
+        var u = new ColorUndoRecord { DefaultWas = "orig.icm", Last = "b.icm", Pending = "c.icm", PendingAt = DateTime.UtcNow };
+        u.ProfilesConfirmed.Add("b.icm");
+        var os = Os(); os.Default = "b.icm";
+        Assert.Equal(RestoreKind.RetryLater, ColorRestorer.RunKind(u, os, withPreset: false).Kind);
+        Assert.Equal("c.icm", u.Pending);
+        Assert.DoesNotContain(os.Calls, c => c.StartsWith("default"));
     }
 
     [Fact] public void RestoreKeepsThePresetWhenTheMonitorDoesNotAnswerOrDoesNotTakeIt() {
