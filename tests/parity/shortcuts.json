@@ -38,6 +38,20 @@
     {"name": "a screen turned off under the entry's label answers to the target", "fn": "targetIndex", "in": {"target": "AW3821DW", "label": "Desk left", "others": [], "names": ["Desk left"]}, "out": 0},
     {"name": "the picker stores the entry's match", "fn": "targetValue", "in": {"match": "AW3821DW", "name": "Dell AW3821DW"}, "out": "AW3821DW"},
     {"name": "the picker stores the name of a screen with no entry", "fn": "targetValue", "in": {"match": null, "name": "Dell U2720Q"}, "out": "Dell U2720Q"},
-    {"name": "a blank match is no entry", "fn": "targetValue", "in": {"match": "  ", "name": "Dell U2720Q"}, "out": "Dell U2720Q"}
+    {"name": "a blank match is no entry", "fn": "targetValue", "in": {"match": "  ", "name": "Dell U2720Q"}, "out": "Dell U2720Q"},
+    {"name": "Escape alone cancels the recording and keeps the old shortcut", "fn": "recordKey", "in": {"key": "escape", "ctrl": false, "alt": false, "shift": false, "meta": false, "altCounts": false}, "out": "cancel"},
+    {"name": "Tab alone leaves the field", "fn": "recordKey", "in": {"key": "tab", "ctrl": false, "alt": false, "shift": false, "meta": false, "altCounts": false}, "out": "moveFocus"},
+    {"name": "Shift+Tab leaves the field backwards", "fn": "recordKey", "in": {"key": "tab", "ctrl": false, "alt": false, "shift": true, "meta": false, "altCounts": false}, "out": "moveFocus"},
+    {"name": "Shift+Escape is not a cancel: Shift is refused like for any key", "fn": "recordKey", "in": {"key": "escape", "ctrl": false, "alt": false, "shift": true, "meta": false, "altCounts": false}, "out": "rejectShift"},
+    {"name": "Ctrl+Tab is a combination to record, not a way out", "fn": "recordKey", "in": {"key": "tab", "ctrl": true, "alt": false, "shift": false, "meta": false, "altCounts": false}, "out": "record"},
+    {"name": "Ctrl+Escape is a combination to record, not a cancel", "fn": "recordKey", "in": {"key": "escape", "ctrl": true, "alt": false, "shift": false, "meta": false, "altCounts": false}, "out": "record"},
+    {"name": "a modifier pressed on its own waits for the key", "fn": "recordKey", "in": {"key": "modifier", "ctrl": true, "alt": false, "shift": false, "meta": false, "altCounts": false}, "out": "ignore"},
+    {"name": "a letter with Ctrl is recorded", "fn": "recordKey", "in": {"key": "other", "ctrl": true, "alt": false, "shift": false, "meta": false, "altCounts": false}, "out": "record"},
+    {"name": "a letter with Ctrl and Alt is recorded", "fn": "recordKey", "in": {"key": "other", "ctrl": true, "alt": true, "shift": false, "meta": false, "altCounts": false}, "out": "record"},
+    {"name": "a letter with the platform key (Command or Windows) is recorded", "fn": "recordKey", "in": {"key": "other", "ctrl": false, "alt": false, "shift": false, "meta": true, "altCounts": false}, "out": "record"},
+    {"name": "a letter with Shift is refused, with or without another modifier", "fn": "recordKey", "in": {"key": "other", "ctrl": true, "alt": false, "shift": true, "meta": false, "altCounts": false}, "out": "rejectShift"},
+    {"name": "a bare letter needs a modifier", "fn": "recordKey", "in": {"key": "other", "ctrl": false, "alt": false, "shift": false, "meta": false, "altCounts": false}, "out": "rejectNoModifier"},
+    {"name": "Alt alone does not count where it types characters (macOS Option)", "fn": "recordKey", "in": {"key": "other", "ctrl": false, "alt": true, "shift": false, "meta": false, "altCounts": false}, "out": "rejectNoModifier"},
+    {"name": "Alt alone counts where it does not type (Windows)", "fn": "recordKey", "in": {"key": "other", "ctrl": false, "alt": true, "shift": false, "meta": false, "altCounts": true}, "out": "record"}
   ]
 }
