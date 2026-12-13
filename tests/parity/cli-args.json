@@ -76,6 +76,15 @@
     {"name": "--usb does not exist on Windows", "fn": "windows", "in": {"args": ["--usb", "status"]}, "out": "usage"},
     {"name": "--render-chart-frames does not exist on Windows", "fn": "windows", "in": {"args": ["--render-chart-frames", "out"]}, "out": "usage"},
     {"name": "-psn_ is not special on Windows", "fn": "windows", "in": {"args": ["-psn_0_1"]}, "out": "usage"},
-    {"name": "-NS pairs are not special on Windows", "fn": "windows", "in": {"args": ["-NSDocumentRevisionsDebugMode", "YES"]}, "out": "usage"}
+    {"name": "-NS pairs are not special on Windows", "fn": "windows", "in": {"args": ["-NSDocumentRevisionsDebugMode", "YES"]}, "out": "usage"},
+    {"name": "a hardware command followed by a -NS flag still reaches its own parser, which refuses it", "fn": "mac", "in": {"args": ["--display", "sleep", "-NSBogus"]}, "out": "command"},
+    {"name": "a hardware command followed by a -NS pair is handed to its own parser", "fn": "mac", "in": {"args": ["--usb", "off", "-NSFoo", "x"]}, "out": "command"},
+    {"name": "--tv followed by an -Apple flag is handed to its own parser, not stripped", "fn": "mac", "in": {"args": ["--tv", "on", "-AppleFoo"]}, "out": "command"},
+    {"name": "a command followed by a -NS pair is a usage error", "fn": "mac", "in": {"args": ["--version", "-NSFoo", "YES"]}, "out": "usage"},
+    {"name": "a -psn_ argument after a command is a usage error", "fn": "mac", "in": {"args": ["--check-config", "-psn_0_1"]}, "out": "usage"},
+    {"name": "--render-snapshots keeps a folder named like an -Apple flag", "fn": "mac", "in": {"args": ["--render-snapshots", "-AppleWatch"]}, "out": "command"},
+    {"name": "--render-snapshots after a launch pair keeps a folder named like an -NS flag", "fn": "mac", "in": {"args": ["-NSFoo", "YES", "--render-snapshots", "-NSOut"]}, "out": "command"},
+    {"name": "a launch flag with no value is a usage error", "fn": "mac", "in": {"args": ["-NSFoo"]}, "out": "usage"},
+    {"name": "a launch flag followed by a command flag does not swallow the command", "fn": "mac", "in": {"args": ["-NSFoo", "--version"]}, "out": "usage"}
   ]
 }

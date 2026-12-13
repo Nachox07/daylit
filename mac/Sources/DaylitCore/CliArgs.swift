@@ -14,16 +14,18 @@ public enum CliArgs {
     static let macFlags: Set<String> = ["--list-monitors", "--check-config", "--version", "--help", "-h", "--render-snapshots", "--compare-snapshots", "--render-chart-frames", "--tv", "--screen", "--display", "--usb"]
     static let windowsFlags: Set<String> = ["--list-monitors", "--check-config", "--version", "--help", "-h", "/?", "--render-snapshots", "--compare-snapshots", "--display"]
 
-    /// The arguments without the ones the system adds at launch (macOS): `-psn_…` alone, `-NS…` and `-Apple…` with their value.
+    /// The arguments without the ones the system adds at launch (macOS): `-psn_…` alone, `-NS…` and `-Apple…` with the
+    /// value that follows. Only the leading ones go: the system puts them before anything else, so everything from the
+    /// first other argument on reaches the command (and its own parser) untouched.
     public static func withoutLaunchArguments(_ args: [String]) -> [String] {
-        var out: [String] = [], i = 0
+        var i = 0
         while i < args.count {
             let a = args[i]
             if a.hasPrefix("-psn_") { i += 1 }
-            else if a.hasPrefix("-NS") || a.hasPrefix("-Apple") { i += 2 }
-            else { out.append(a); i += 1 }
+            else if (a.hasPrefix("-NS") || a.hasPrefix("-Apple")), i + 1 < args.count, !args[i + 1].hasPrefix("--") { i += 2 }
+            else { break }
         }
-        return out
+        return Array(args[i...])
     }
 
     /// `windows` picks the commands of that app; on macOS the launch arguments are dropped first.

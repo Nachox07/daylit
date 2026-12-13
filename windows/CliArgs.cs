@@ -34,13 +34,15 @@ static class CliArgs {
     }
 
     static string[] WithoutLaunchArguments(string[] args) {
-        var o = new List<string>();
-        for (int i = 0; i < args.Length;) {
+        // Only the leading ones: everything from the first other argument on reaches the command untouched.
+        int i = 0;
+        while (i < args.Length) {
             var a = args[i];
             if (a.StartsWith("-psn_", StringComparison.Ordinal)) i += 1;
-            else if (a.StartsWith("-NS", StringComparison.Ordinal) || a.StartsWith("-Apple", StringComparison.Ordinal)) i += 2;
-            else { o.Add(a); i += 1; }
+            else if ((a.StartsWith("-NS", StringComparison.Ordinal) || a.StartsWith("-Apple", StringComparison.Ordinal))
+                     && i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal)) i += 2;
+            else break;
         }
-        return o.ToArray();
+        return args[i..];
     }
 }
