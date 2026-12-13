@@ -2,7 +2,8 @@
 // Daylit is a GUI app, so pipe its output to wait for it:  Daylit.exe --list-monitors | Out-String
 //   --list-monitors   connected monitors as JSON, with the "match" text to use in config.json
 //   --check-config    validates %APPDATA%\Daylit\config.json against the connected monitors
-// Both print JSON on stdout and exit 0 when fine, 1 when something needs fixing.
+// Both print JSON on stdout and exit 0 when fine, 1 when something needs fixing. An unknown flag, a missing or an
+// extra argument prints the usage to stderr and exits 2 (CliArgs.cs decides).
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -17,14 +18,15 @@ static class Cli {
 
     /// Null when the arguments are not a CLI command (start the tray app as usual).
     public static int? Run(string[] args) {
-        var cmd = args.FirstOrDefault()?.ToLowerInvariant();
-        if (cmd is not ("--list-monitors" or "--check-config" or "--render-snapshots" or "--compare-snapshots" or "--version" or "--display" or "--help" or "-h" or "/?")) return null;
+        var decision = CliArgs.Classify(args);
+        if (decision == CliDecision.App) return null;
         AttachConsole(-1);   // so the output shows when run from a terminal without a pipe
-        if (cmd == "--render-snapshots") return args.Length >= 2 ? Snapshots.Render(args[1]) : Usage();
-        if (cmd == "--compare-snapshots") return args.Length >= 3 ? Snapshots.Compare(args[1], args[2]) : Usage();
+        if (decision == CliDecision.Usage) return Usage();   // unknown flag, missing or extra argument: stderr, exit 2
+        var cmd = args[0].ToLowerInvariant();
+        if (cmd == "--render-snapshots") return Snapshots.Render(args[1]);
+        if (cmd == "--compare-snapshots") return Snapshots.Compare(args[1], args[2]);
         if (cmd == "--display") {
             // Putting the displays to sleep changes nothing Daylit has to undo, so it needs no running app.
-            if (args.Length != 2 || !args[1].Equals("sleep", StringComparison.OrdinalIgnoreCase)) return Usage();
             if (Win.SleepDisplays() is { } why) { Console.Out.WriteLine(why); Console.Out.Flush(); return 1; }
             Console.Out.WriteLine("the screens were put to sleep; move the mouse to wake them"); Console.Out.Flush();
             return 0;
@@ -40,7 +42,7 @@ static class Cli {
         return code;
     }
 
-    static int Usage() { Console.Out.WriteLine(Help); Console.Out.Flush(); return 2; }
+    static int Usage() { Console.Error.WriteLine(Help); Console.Error.Flush(); return 2; }
 
     const string Help = """
         Daylit — monitor brightness from the sun or Home Assistant.
@@ -98,6 +100,7 @@ static class Cli {
         bool tokenStored = cfg.Effective == Source.HomeAssistant && Cred.Stored(cfg.TokenName);
         var notes = new List<string>();
         notes.AddRange(lightsNotes);
+        notes.AddRange(MonitorMatch.Notes(displays.Select(d => d.Friendly).ToList(), (cfg.Monitors ?? []).Select(m => (string?)m.Match).ToList()));
         if (!exists) notes.Add("no config.json: Daylit runs with sliders and hotkeys only");
         foreach (var m in monitors.Where(m => m.connected == null)) notes.Add($"monitor \"{m.match}\" is not connected right now (fine if it is used elsewhere)");
         if (cfg.Effective == Source.HomeAssistant && !tokenStored)

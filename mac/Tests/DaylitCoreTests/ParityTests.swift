@@ -29,7 +29,7 @@ final class ParityTests: XCTestCase {
         "config-load.json": config, "config-edit.json": configEdit, "suggest.json": suggest, "ha-cache.json": haCache, "read-state.json": readState,
         "write-commit.json": writeCommitCase, "inputs.json": inputs, "volume.json": volume, "display-off.json": displayOff, "color.json": color, "dim-below.json": dimBelow, "soft-dim.json": softDim, "warmth.json": warmth,
         "motion.json": motion, "push-status.json": pushStatus, "shortcuts.json": shortcuts, "sleep-screens.json": sleepScreens,
-        "action-feedback.json": actionFeedback,
+        "action-feedback.json": actionFeedback, "cli-args.json": cliArgs,
         "config-keys.json": configKeys, "config-roundtrip.json": configRoundTrip, "numeric-inputs.json": numericInputs,
     ]
 
@@ -392,6 +392,8 @@ final class ParityTests: XCTestCase {
         case "cardTitle": return MonitorMatch.cardTitle(strs(i["names"]))
         case "parseNumber": return SettingsRule.number(str(i["text"])).map { $0 as Any } ?? NSNull()
         case "newEntryMatches": return MonitorMatch.newEntryMatches(names: strs(i["names"]), existing: strs(i["existing"]))
+        case "bestMatch": return MonitorMatch.best(name: str(i["name"]), matches: strs(i["matches"])).map { $0 as Any } ?? NSNull()
+        case "matchNotes": return MonitorMatch.notes(names: strs(i["names"]), matches: strs(i["matches"]))
         case "entryKey": return MonitorMatch.entryKey(name: str(i["name"]), matches: strs(i["matches"]))
         default: throw UnknownFunction(fn: fn)
         }
@@ -568,6 +570,19 @@ final class ParityTests: XCTestCase {
             return TurnOffTarget.index(target: optStr(i["target"]), label: optStr(i["label"]), others: (i["others"] as? [Any] ?? []).map { str($0) },
                                        names: (i["names"] as? [Any] ?? []).map { str($0) }).map { $0 as Any } ?? NSNull()
         case "targetValue": return TurnOffTarget.value(match: optStr(i["match"]), name: str(i["name"]))
+        case "recordKey":
+            let kind: ShortcutKeyKind = ["escape": .escape, "tab": .tab, "modifier": .modifier][str(i["key"])] ?? .other
+            return ShortcutRecording.classify(kind, ctrl: bool(i["ctrl"]), alt: bool(i["alt"]), shift: bool(i["shift"]), meta: bool(i["meta"]),
+                                              altCounts: bool(i["altCounts"])).rawValue
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
+
+    static func cliArgs(_ fn: String, _ i: [String: Any]) throws -> Any {
+        let args = (i["args"] as? [Any] ?? []).map { str($0) }
+        switch fn {
+        case "mac": return CliArgs.classify(args, windows: false).rawValue
+        case "windows": return CliArgs.classify(args, windows: true).rawValue
         default: throw UnknownFunction(fn: fn)
         }
     }
