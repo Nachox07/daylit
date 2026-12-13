@@ -143,4 +143,43 @@ public class SettingsPatchTests {
         Assert.Equal(80, (int)Entry(mine.saved)["day"]!);
         Assert.False(Entry(mine.saved).ContainsKey("Day"));
     }
+
+    [Fact]
+    public void AMonitorConnectedAfterAnExternalChangeIsComparedWithTheFileAtThatMoment() {
+        const string opened = """{"monitors":[{"match":"Dell","day":70}]}""";
+        const string onDisk = """{"monitors":[{"match":"Dell","day":70,"contrast":60}]}""";
+        var loaded = Mon("Dell U2720Q", "Dell");
+        var cleared = loaded with { ContrastEditable = true, Contrast = null };
+        Assert.Empty(ConfigPatch.Changes(Edit(loaded), Edit(cleared), opened));
+        var baseline = ConfigPatch.AdoptEntry("dell", opened, onDisk);
+        var fresh = ConfigPatch.Changes(Edit(loaded), Edit(cleared), baseline);
+        Assert.Single(fresh);
+        Assert.Empty(ConfigPatch.Conflicts(fresh, baseline, onDisk, usbDirty: false));
+    }
+
+    [Fact]
+    public void WhenTheFileHasADayInTwoCasesTheOneTheLoaderReadsIsTheOneCompared() {
+        // The loader takes the last spelling: "Day":55 after "day":70 is the effective 55.
+        var baseline = """{"monitors":[{"match":"Dell","day":70}]}""";
+        var current = """{"monitors":[{"match":"Dell","day":70,"Day":55}]}""";
+        var r = Run(baseline, Edit(Mon("Dell U2720Q", "Dell")), Edit(Mon("Dell U2720Q", "Dell", 80)), current: current);
+        Assert.Single(r.conflicts);
+        Assert.Contains("55", r.conflicts[0]);
+    }
+
+    [Fact]
+    public void AChangeInsideDuplicateCaseVariantParentsKeepsTheOtherSpellingsKeys() {
+        var file = """{"homeAssistant":{"tokenName":"a"},"HomeAssistant":{"url":"http://x:1","push":false}}""";
+        var l = new SettingsEdit("off", null, null, [], HaUrl: "http://x:1"); var e = new SettingsEdit("off", null, null, []);
+        var saved = Run(file, l, e).saved;
+        Assert.Equal("a", (string)saved["homeAssistant"]!["tokenName"]!);
+        Assert.False((bool)saved["HomeAssistant"]!["push"]!);
+        Assert.False(saved["HomeAssistant"]!.AsObject().ContainsKey("url"));
+    }
+
+    [Theory]
+    [InlineData("NaN")]
+    [InlineData("Infinity")]
+    [InlineData("-Infinity")]
+    public void ANonFiniteNumberIsNotANumber(string text) => Assert.Null(SettingsRule.ParseNumber(text));
 }

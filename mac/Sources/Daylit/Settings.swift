@@ -244,6 +244,7 @@ struct SettingsView: View {
     @State private var moreOpen: Set<String> = []   // monitors whose "More" is open (open from the start when one of its values is set)
     @State private var loadedSignature = ""         // the draft as load left it: a different one is an unsaved edit
     @State private var loadedMonitors: [String: String] = [:]   // each card's signature as it was loaded, by entry (monitors come and go while the window is open)
+    @State private var baselineData: Data? = nil   // the file as the form last loaded it, card by card: what each edited value is compared with
     @State private var loadedEdit: SettingsEdit? = nil   // what the form wrote as it was loaded: what a three-way merge compares the form against
     @State private var loadProblem: String? = nil   // why the file did not load cleanly: Save is off until it does
     @State private var fileConflict: FileConflict? = nil   // the file changed (or a reload was asked) while there are unsaved edits
@@ -1024,6 +1025,8 @@ struct SettingsView: View {
 
     func load() {
         opened = ConfigLocation.open(at: path)
+        baselineData = opened.data
+        answered = nil
         let (c, loadError) = Config.load(from: path)
         loadProblem = opened.blockedReason ?? loadError   // a config that did not load cleanly shows defaults here: the banner says so and Save stays off
         fileConflict = nil
@@ -1128,6 +1131,7 @@ struct SettingsView: View {
                 let before = error
                 if var le = loadedEdit, let me = monitorEdit(f) { le.monitors.append(me); loadedEdit = le }
                 error = before
+                if let k = ConfigPatch.key(ofMatch: f.matchText) { baselineData = ConfigPatch.adoptEntry(k, into: baselineData, from: ConfigLocation.open(at: path).data) }   // its conflict baseline is the file at this moment too
                 if f.moreHasValue { moreOpen.insert(f.id) }
             }
         }
@@ -1176,13 +1180,13 @@ struct SettingsView: View {
         if settingsDirty {
             guard let e = edit() else { return nil }
             guard let l = loadedEdit else { error = "config.json did not load cleanly, so there is nothing to compare your edits with. Reload shows it."; return nil }
-            do { changes = try ConfigPatch.changes(loaded: l, edit: e, baseline: opened.data) }
+            do { changes = try ConfigPatch.changes(loaded: l, edit: e, baseline: baselineData) }
             catch ConfigEditError.invalid(let why) { error = why.replacingOccurrences(of: "config.json: ", with: ""); return nil }
             catch { self.error = "config.json could not be read or saved: \(error.localizedDescription)"; return nil }
         }
         let now = ConfigLocation.open(at: path)
         if let why = now.blockedReason { error = why + "; nothing was saved"; return nil }
-        let conflicts = now == opened ? [] : ConfigPatch.conflicts(changes, baseline: opened.data, current: now.data, usbDirty: usbDirty)
+        let conflicts = now == opened ? [] : ConfigPatch.conflicts(changes, baseline: baselineData, current: now.data, usbDirty: usbDirty)
         return SavePlan(changes: changes, conflicts: conflicts, newest: now)
     }
 
@@ -1268,12 +1272,10 @@ struct SettingsView: View {
             }
             Log.write("settings: saved config.json (\(changes.count) change\(changes.count == 1 ? "" : "s")\(usbStaged == nil ? "" : ", USB Power"))")
             if urlEdited { TokenGate.trustURLEdit(TokenDestination(url: haURL, tokenName: tokenNameLoaded)) }   // the URL typed here, not what the file holds by the time it reloads
-            let saved = usbStaged
-            opened = ConfigLocation.open(at: path)
-            if let saved { usb.saved(name: saved.name) }
-            usbConfig = Config.load(from: path).0.usbSwitch
-            error = nil; answered = nil; fileConflict = nil
             m.reload()
+            // One baseline rule: whatever was written, and whatever "Use the File's" dropped, the form and what edits are compared with are
+            // now exactly what is on disk, on every page (USB Power included).
+            load()
             if saveClosing { close() }
         } catch ConfigEditError.invalid(let why) {
             error = why.replacingOccurrences(of: "config.json: ", with: "")
@@ -1321,7 +1323,7 @@ struct SettingsView: View {
         for f in Tuning.allFields {
             let text = (tune[f.id] ?? "").trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
             if text.isEmpty { continue }
-            guard let v = Double(text) else { error = "\(f.label) \(f.unit): \"\(text)\" is not a number."; return nil }
+            guard let v = SettingsRule.number(text) else { error = "\(f.label) \(f.unit): \"\(text)\" is not a number."; return nil }
             values[f.id] = v
         }
         guard let tv = tvEdit() else { return nil }
@@ -1361,7 +1363,7 @@ struct SettingsView: View {
             me.warmthNightOnlyEditable = d.warmthNightOnly != d.warmthNightOnlyLoaded; me.warmthNightOnly = d.warmthNightOnly
         }
         if d.softwareApplies { me.softwareDimEditable = d.softwareDim != d.softwareDimLoaded; me.softwareDim = d.softwareDim }
-        if showsNightLights {
+        do {   // kept even while the box is hidden by another choice (an edit is not dropped because the source changed)
             // The same rule as contrast: 0 to 100, or empty for none.
             let (ok, v, keep) = ContrastRule.parseField(d.nightLights, unchangedFrom: d.nightLightsLoaded)
             if !ok { error = "Lights on for \(d.label) is 0 to 100, or empty to keep Night plus the room-lights boost."; return nil }

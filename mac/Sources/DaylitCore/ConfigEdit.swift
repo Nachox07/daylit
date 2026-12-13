@@ -278,6 +278,13 @@ extension ConfigPatch {
 public enum SettingsRule {
     public static let emptyFileProblem = "config.json is empty; nothing was written. Restore it, or delete the file to start again"
 
+    /// A typed number: spaces trimmed, a comma read as the decimal point; nil when it is not a number or not finite (nan and inf parse as
+    /// numbers but are never a setting).
+    public static func number(_ text: String) -> Double? {
+        guard let v = Double(text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")), v.isFinite else { return nil }
+        return v
+    }
+
     /// A file with no content: empty or only spaces and line breaks.
     public static func isBlank(_ d: Data) -> Bool { d.allSatisfy { [0x20, 0x09, 0x0A, 0x0D].contains($0) } }
 
@@ -607,8 +614,12 @@ extension ConfigPatch {
             out.append(ConfigChange(path: path, value: v, matchText: m?.suggestedMatch, display: m?.name))
         }
         if e.source != l.source { op(["source"], e.source) }
-        for (k, new, old) in [("latitude", e.latitude, l.latitude), ("longitude", e.longitude, l.longitude)] where new.map(round2) != old.map(round2) {
-            op(["location", k], new.map(round2))
+        if e.latitude == nil, e.longitude == nil, l.latitude != nil || l.longitude != nil {
+            op(["location"], nil)   // both cleared: the whole object goes (a location without its coordinates would not load)
+        } else {
+            for (k, new, old) in [("latitude", e.latitude, l.latitude), ("longitude", e.longitude, l.longitude)] where new.map(round2) != old.map(round2) {
+                op(["location", k], new.map(round2))
+            }
         }
         let ha: [(String, String, String)] = [("url", e.haURL, l.haURL), ("autoSwitch", e.autoSwitch, l.autoSwitch), ("sun", e.sun, l.sun),
                                                ("cover", e.cover, l.cover), ("lights", e.lights, l.lights), ("light", e.light, l.light)]
@@ -669,6 +680,21 @@ extension ConfigPatch {
         return out.filter { !same(rawValue(base, $0.path), $0.value) }
     }
 
+    /// The key a monitors entry is found by: its match, trimmed and lowercased; nil when empty.
+    public static func key(ofMatch match: String) -> String? { entryKey(match) }
+
+    /// The baseline with one monitors entry taken from the file as it is now (or removed, when the file has none): for a monitor connected
+    /// after the window opened, whose card starts as the file has it at that moment, so its edits are compared with that and not with
+    /// an older copy.
+    public static func adoptEntry(_ key: String, into baseline: Data?, from current: Data?) -> Data? {
+        var root = (try? rootObject(of: baseline)) ?? [:]
+        let cur = (try? rootObject(of: current)) ?? [:]
+        var list = ((root["monitors"] as? [Any]) ?? []).filter { entryKey(($0 as? [String: Any])?["match"]) != key }
+        if let e = entries(cur["monitors"])[key] { list.append(e) }
+        root["monitors"] = list.isEmpty ? nil : list
+        return Data(JSONWrite.text(root).utf8)
+    }
+
     /// An entry of "monitors" is named by its match, trimmed and lowercased.
     static func entryKey(_ match: Any?) -> String? {
         guard let t = (match as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !t.isEmpty else { return nil }
@@ -699,19 +725,17 @@ extension ConfigPatch {
     public static func conflicts(_ changes: [ConfigChange], baseline: Data?, current: Data?, usbDirty: Bool) -> [ConfigConflict] {
         let base = (try? rootObject(of: baseline)) ?? [:], cur = (try? rootObject(of: current)) ?? [:]
         var out: [ConfigConflict] = []
-        var moved = Set<String>()
         var seen = Set<String>()
         for c in changes where c.path.count == 3 && c.path[0] == "monitors" {
             let key = c.path[1]
             guard let display = c.display, seen.insert(key).inserted else { continue }
             let bk = MonitorMatch.entryKey(name: display, matches: matches(base)), ck = MonitorMatch.entryKey(name: display, matches: matches(cur))
             if bk == ck { continue }
-            moved.insert(key)
             // The entry the values were made for is gone, or the monitor now uses another one: asked about, never redirected.
             let now = MonitorMatch.best(name: display, matches: matches(cur)).map { matches(cur)[$0] }
             out.append(ConfigConflict(label: "\(display) config entry", theirs: now ?? "removed", mine: c.matchText, path: ["monitors", key], group: key))
         }
-        for c in changes where !(c.path.count == 3 && c.path[0] == "monitors" && moved.contains(c.path[1])) {
+        for c in changes {   // every edited value is compared too, whether or not the entry moved
             let r = rawValue(base, c.path), t = rawValue(cur, c.path)
             if same(r, t) || same(t, c.value) { continue }
             let label = c.path.count == 3 && c.path[0] == "monitors" ? "\(c.display ?? c.path[1]) \(c.path[2])" : c.path.joined(separator: " ")

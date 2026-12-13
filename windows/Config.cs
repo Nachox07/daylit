@@ -342,6 +342,11 @@ sealed record ConfigConflict(string Label, string? Theirs, string? Mine, string 
 
 /// What the settings window decides, apart from drawing it (the same rules, with the same cases, as mac/ SettingsRule in ConfigEdit.swift).
 static class SettingsRule {
+    /// A typed number: spaces trimmed, a comma read as the decimal point; null when it is not a number or not finite (NaN and Infinity parse
+    /// as numbers but are never a setting).
+    public static double? ParseNumber(string text) =>
+        double.TryParse(text.Trim().Replace(',', '.'), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) && double.IsFinite(v) ? v : null;
+
     public const string EmptyFileProblem = "config.json is empty; nothing was written. Restore it, or delete the file to start again";
 
     /// A level as a whole number from 0 to 100, rounded half away from zero. A number that is not finite is 0, and a huge one is 100.
@@ -585,7 +590,8 @@ static class ConfigPatch {
 
     static string Join(IEnumerable<string> path) => string.Join('\u001f', path);
     /// The loader reads property names without regard to case ("Day" is "day"), so every lookup here does too.
-    static string? FindKey(JsonObject d, string name) => d.Select(p => p.Key).FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase));
+    /// With the name twice in different cases the loader's last one wins, so that is the one found.
+    static string? FindKey(JsonObject d, string name) => d.Select(p => p.Key).LastOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase));
     static JsonNode? Get(JsonObject d, string name) => FindKey(d, name) is string k ? d[k] : null;
     static void RemoveAll(JsonObject d, string name) { foreach (var k in d.Select(p => p.Key).Where(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase)).ToList()) d.Remove(k); }
 
@@ -626,8 +632,11 @@ static class ConfigPatch {
         void Op(string[] path, JsonNode? v, SettingsEdit.Monitor? m = null) => result.Add(new ConfigChange(path, v, m?.SuggestedMatch, m?.Name));
         if (e.Source != l.Source) Op(["source"], JsonValue.Create(e.Source));
         static decimal? R(double? v) => v is double d ? Round2(d) : null;
-        if (R(e.Latitude) != R(l.Latitude)) Op(["location", "latitude"], R(e.Latitude) is decimal d1 ? JsonValue.Create(d1) : null);
-        if (R(e.Longitude) != R(l.Longitude)) Op(["location", "longitude"], R(e.Longitude) is decimal d2 ? JsonValue.Create(d2) : null);
+        if (e.Latitude == null && e.Longitude == null && (l.Latitude != null || l.Longitude != null)) Op(["location"], null);   // both cleared: the whole object goes (a location without its coordinates would not load)
+        else {
+            if (R(e.Latitude) != R(l.Latitude)) Op(["location", "latitude"], R(e.Latitude) is decimal d1 ? JsonValue.Create(d1) : null);
+            if (R(e.Longitude) != R(l.Longitude)) Op(["location", "longitude"], R(e.Longitude) is decimal d2 ? JsonValue.Create(d2) : null);
+        }
         foreach (var (k, now, was) in new[] { ("url", e.HaUrl, l.HaUrl), ("autoSwitch", e.AutoSwitch, l.AutoSwitch), ("sun", e.Sun, l.Sun), ("cover", e.Cover, l.Cover), ("lights", e.Lights, l.Lights), ("light", e.Light, l.Light) }) {
             var n = now.Trim(); var o = was.Trim();
             if (n != o) Op(["homeAssistant", k], n == "" ? null : JsonValue.Create(n));
@@ -674,6 +683,23 @@ static class ConfigPatch {
         return result.Where(c => !JsonNode.DeepEquals(RawValue(baseTree, c.Path), c.Value)).ToList();
     }
 
+    /// The key a monitors entry is found by: its match, trimmed and lowercased; null when empty.
+    public static string? KeyOfMatch(string match) => EntryKey(match);
+
+    /// The baseline with one monitors entry taken from the file as it is now (or removed, when the file has none): for a monitor connected
+    /// after the window opened, whose card starts as the file has it at that moment, so its edits are compared with that and not with
+    /// an older copy.
+    public static string AdoptEntry(string key, string? baseline, string? current) {
+        var root = TryRoot(baseline) ?? new JsonObject();
+        var cur = TryRoot(current) ?? new JsonObject();
+        var list = new JsonArray();
+        if (Get(root, "monitors") is JsonArray old) foreach (var e in old) if (!(e is JsonObject o && EntryKey(Get(o, "match")) == key)) list.Add(e?.DeepClone());
+        if (Entries(Get(cur, "monitors")).GetValueOrDefault(key) is { } now) list.Add(now.DeepClone());
+        RemoveAll(root, "monitors");
+        if (list.Count > 0) root["monitors"] = list;
+        return root.ToJsonString();
+    }
+
     static string? Text(JsonNode? v) => v?.ToJsonString(new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
 
     /// What the file now holds against what it held when the window loaded it, for every change: a difference is a conflict, unless the
@@ -681,19 +707,18 @@ static class ConfigPatch {
     /// monitor, not one per value. `usbDirty`: the USB Power selection has unsaved edits (macOS); usbSwitch changing in the file is a conflict too.
     public static List<ConfigConflict> Conflicts(IReadOnlyList<ConfigChange> changes, string? baseline, string? current, bool usbDirty) {
         var baseTree = TryRoot(baseline) ?? new JsonObject(); var cur = TryRoot(current) ?? new JsonObject();
-        var result = new List<ConfigConflict>(); var moved = new HashSet<string>(); var seen = new HashSet<string>();
+        var result = new List<ConfigConflict>(); var seen = new HashSet<string>();
         static bool IsMonitor(ConfigChange c) => c.Path.Length == 3 && c.Path[0] == "monitors";
         foreach (var c in changes.Where(IsMonitor)) {
             var key = c.Path[1];
             if (c.Display == null || !seen.Add(key)) continue;
             if (MonitorMatch.EntryKey(c.Display, MatchesOf(baseTree)) == MonitorMatch.EntryKey(c.Display, MatchesOf(cur))) continue;
-            moved.Add(key);
             // The entry the values were made for is gone, or the monitor now uses another one: asked about, never redirected.
             var matches = MatchesOf(cur);
             string? now = MonitorMatch.Best(c.Display, matches) is int i ? matches[i] : null;
             result.Add(new ConfigConflict($"{c.Display} config entry", now ?? "removed", c.MatchText, Join(["monitors", key]), key));
         }
-        foreach (var c in changes.Where(c => !(IsMonitor(c) && moved.Contains(c.Path[1])))) {
+        foreach (var c in changes) {   // every edited value is compared too, whether or not the entry moved
             var r = RawValue(baseTree, c.Path); var t = RawValue(cur, c.Path);
             if (JsonNode.DeepEquals(r, t) || JsonNode.DeepEquals(t, c.Value)) continue;
             var label = IsMonitor(c) ? $"{c.Display ?? c.Path[1]} {c.Path[2]}" : string.Join(" ", c.Path);
@@ -738,10 +763,13 @@ static class ConfigPatch {
     static void Set(JsonObject d, string[] path, int i, JsonNode? value) {
         var k = path[i];
         if (i == path.Length - 1) { RemoveAll(d, k); if (value != null) d[k] = value.DeepClone(); return; }
-        var child = Get(d, k) as JsonObject;
-        if (child == null) { if (value == null) return; RemoveAll(d, k); child = new JsonObject(); } else RemoveAll(d, k);
+        // Descend into the object the loader reads (the last spelling) and change it where it is: another spelling's object, and the keys
+        // in this one that are not ours, stay.
+        var actual = FindKey(d, k);
+        var child = actual == null ? null : d[actual] as JsonObject;
+        if (child == null) { if (value == null) return; if (actual != null) d.Remove(actual); child = new JsonObject(); d[k] = child; actual = k; }
         Set(child, path, i + 1, value);
-        if (child.Count > 0) d[k] = child;
+        if (child.Count == 0) d.Remove(actual!);
     }
 
     /// Two decimals, written exactly as shown in the window.

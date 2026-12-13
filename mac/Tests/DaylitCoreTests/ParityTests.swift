@@ -363,6 +363,7 @@ final class ParityTests: XCTestCase {
         case "canSave": return SettingsRule.canSave(problem: optStr(i["problem"]), fileConflict: bool(i["fileConflict"]))
         case "monitorGroups": return MonitorMatch.groups(names: strs(i["names"]), matches: strs(i["matches"]))
         case "cardTitle": return MonitorMatch.cardTitle(strs(i["names"]))
+        case "parseNumber": return SettingsRule.number(str(i["text"])).map { $0 as Any } ?? NSNull()
         case "newEntryMatches": return MonitorMatch.newEntryMatches(names: strs(i["names"]), existing: strs(i["existing"]))
         case "entryKey": return MonitorMatch.entryKey(name: str(i["name"]), matches: strs(i["matches"]))
         default: throw UnknownFunction(fn: fn)

@@ -450,6 +450,7 @@ public class ParityTests {
             case "monitorGroups":
                 return new JsonArray(MonitorMatch.Groups(Strs(i["names"]), Strs(i["matches"])).Select(g => (JsonNode)new JsonArray(g.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray())).ToArray());
             case "cardTitle": return MonitorMatch.CardTitle(Strs(i["names"]));
+            case "parseNumber": return SettingsRule.ParseNumber(Str(i["text"])) is double pn ? JsonValue.Create(pn) : null;
             case "newEntryMatches": return new JsonArray(MonitorMatch.NewEntryMatches(Strs(i["names"]), Strs(i["existing"])).Select(x => (JsonNode?)JsonValue.Create(x)).ToArray());
             case "entryKey": return MonitorMatch.EntryKey(Str(i["name"]), Strs(i["matches"]));
             default: throw new UnknownFunction(fn);

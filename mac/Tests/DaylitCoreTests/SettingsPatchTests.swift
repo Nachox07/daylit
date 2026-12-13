@@ -149,4 +149,18 @@ final class SettingsPatchTests: XCTestCase {
         XCTAssertEqual(r.conflicts.count, 2)
         XCTAssertEqual((r.saved["monitors"] as? [[String: Any]])?.compactMap { $0["day"] as? Int }.sorted(), [60, 81, 82])
     }
+
+    func testAMonitorConnectedAfterAnExternalChangeIsComparedWithTheFileAtThatMoment() throws {
+        // The window opened when the Dell had no contrast; the file got contrast 60; then the Dell was connected and its contrast cleared.
+        let opened = #"{"monitors":[{"match":"Dell","day":70}]}"#
+        let onDisk = #"{"monitors":[{"match":"Dell","day":70,"contrast":60}]}"#
+        var loaded = monitor("Dell U2720Q", "Dell"); loaded.contrastEditable = false
+        var cleared = loaded; cleared.contrastEditable = true; cleared.contrast = nil
+        let stale = try ConfigPatch.changes(loaded: edit([loaded]), edit: edit([cleared]), baseline: Data(opened.utf8))
+        XCTAssertTrue(stale.isEmpty, "against the old copy the removal looks like nothing")
+        let baseline = ConfigPatch.adoptEntry("dell", into: Data(opened.utf8), from: Data(onDisk.utf8))
+        let fresh = try ConfigPatch.changes(loaded: edit([loaded]), edit: edit([cleared]), baseline: baseline)
+        XCTAssertEqual(fresh.map(\.path), [["monitors", "dell", "contrast"]])
+        XCTAssertTrue(ConfigPatch.conflicts(fresh, baseline: baseline, current: Data(onDisk.utf8), usbDirty: false).isEmpty)
+    }
 }

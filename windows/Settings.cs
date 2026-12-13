@@ -333,7 +333,8 @@ sealed class SettingsWindow : Window {
     Button saveButton = null!, cancelButton = null!;
     const string ImmediateNote = "Changes apply right away.";
     string loadedBase = "";   // the pages' text as Load left it
-    readonly Dictionary<string, string> loadedRows = new();   // each monitor card as it was loaded (monitors come and go while the window is open)
+    readonly Dictionary<string, (string Core, string Colors)> loadedRows = new();   // each monitor card as it was loaded (monitors come and go while the window is open); the pickers separately: they fill in later
+    string? baselineText;   // the file as the window last loaded it, card by card: what each edited value is compared with
 
     // Narrator can change the checked state without raising Click.
     void OnToggle(CheckBox box, Action<bool> apply) {
@@ -354,25 +355,25 @@ sealed class SettingsWindow : Window {
         roomBox.IsChecked.ToString(), string.Join(",", tuneRows.OrderBy(r => r.Key).Select(r => r.Key + "=" + r.Value.box.Text)) });
 
     /// One monitor card's text: the levels and boxes, the warmth and the color pickers (Save writes them, so a change there is an unsaved edit).
-    string RowSignature(string key) {
+    (string Core, string Colors) RowSignature(string key) {
         var r = rows.FirstOrDefault(x => x.mon.Key == key);
-        if (r.mon == null) return "";
-        return string.Join("/", r.label.Text, r.day.Value, r.blind.Value, r.night.Value, r.contrast?.Text, r.nightLights.Text, r.dim?.Text, r.soft?.IsChecked,
-            warm.TryGetValue(key, out var w) ? w.slider.Value + "/" + w.night.IsChecked : "",
-            colors.TryGetValue(key, out var c) ? string.Join("/", Pick(c.Profile), Pick(c.ProfileDark), Pick(c.Preset), Pick(c.PresetDark), c.ByAppearance.IsChecked) : "");
+        if (r.mon == null) return ("", "");
+        return (string.Join("/", r.label.Text, r.day.Value, r.blind.Value, r.night.Value, r.contrast?.Text, r.nightLights.Text, r.dim?.Text, r.soft?.IsChecked,
+                    warm.TryGetValue(key, out var w) ? w.slider.Value + "/" + w.night.IsChecked : ""),
+                colors.TryGetValue(key, out var c) ? string.Join("/", Pick(c.Profile), Pick(c.ProfileDark), Pick(c.Preset), Pick(c.PresetDark), c.ByAppearance.IsChecked) : "");
     }
 
     void RebaseRows() { loadedRows.Clear(); foreach (var r in rows) loadedRows[r.mon.Key] = RowSignature(r.mon.Key); }
-    bool RowDirty(string key) => loadedRows.GetValueOrDefault(key) != RowSignature(key);
+    bool RowDirty(string key) => !loadedRows.TryGetValue(key, out var l) || l != RowSignature(key);
     bool Dirty => loadedBase != "" && (BaseSignature() != loadedBase || rows.Any(r => RowDirty(r.mon.Key)));
     bool CanSave => SettingsRule.CanSave(loadProblem, conflict != Conflict.None);
 
-    /// The color pickers fill in after the window opens (profiles and presets are read in the background): that is not an edit,
-    /// so when the card was clean before, it is clean after.
+    /// The color pickers fill in after the window opens (profiles and presets are read in the background): that is not an edit.
     void FillClean(string key, Action fill) {
-        bool clean = loadedBase == "" || !RowDirty(key);
         fill();
-        if (clean && loadedBase != "") loadedRows[key] = RowSignature(key);
+        // Only the picker part of the card's loaded signature follows what the pickers now show: whatever the user changed on the card
+        // before they arrived stays an edit, and a pick made afterwards is compared with what was loaded.
+        if (loadedBase != "" && loadedRows.TryGetValue(key, out var l)) loadedRows[key] = (l.Core, RowSignature(key).Colors);
         UpdateFooter();
     }
 
@@ -988,7 +989,7 @@ sealed class SettingsWindow : Window {
 
     /// The window as it is now is what the file says: a different window later is an unsaved edit.
     void TakeBaseline() {
-        loadedBase = BaseSignature(); RebaseRows();
+        loadedBase = BaseSignature(); RebaseRows(); baselineText = opened;
         loadedEdit = BuildEdit(report: false, strict: false);
     }
 
@@ -1019,11 +1020,14 @@ sealed class SettingsWindow : Window {
         if (keys.SetEquals(seenMons)) return;
         seenMons = keys;
         if (!Dirty) { Load(); return; }
-        var c = Config.Parse(opened).cfg;
+        // A card that appears later starts as the file has it now, and is compared with the file as it is now.
+        string? onDisk; try { onDisk = File.Exists(path) ? File.ReadAllText(path) : null; } catch { onDisk = null; }
+        var c = Config.Parse(onDisk).cfg;
         int before = rows.Count;
         AddCards(external, c);
         foreach (var r in rows.Skip(before)) {
             loadedRows[r.mon.Key] = RowSignature(r.mon.Key);
+            if (matchTexts.GetValueOrDefault(r.mon.Key) is string mt && ConfigPatch.KeyOfMatch(mt) is string k) baselineText = ConfigPatch.AdoptEntry(k, baselineText, onDisk);
             // A monitor connected later: its card starts as the file has it, so only what is changed on it makes an operation.
             if (loadedEdit != null && MonitorEdit(r.mon.Key, false) is { } me) loadedEdit = loadedEdit with { Monitors = [.. loadedEdit.Monitors, me] };
         }
@@ -1118,7 +1122,7 @@ sealed class SettingsWindow : Window {
         Refresh();
     }
 
-    static double? Num(string s) => double.TryParse(s.Trim().Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : null;
+    static double? Num(string s) => SettingsRule.ParseNumber(s);
 
     (double lat, double lon)? Coords =>
         Num(lat.Text) is double a && Num(lon.Text) is double b && a is >= -90 and <= 90 && b is >= -180 and <= 180 ? (a, b) : null;
@@ -1177,7 +1181,7 @@ sealed class SettingsWindow : Window {
             warmNightEditable = warmNight != wb.nightLoaded;
         }
         int? lit = null;
-        if (ShowsNightLights) {
+        {   // kept even while the box is hidden by another choice (an edit is not dropped because the source changed)
             // The same rule as contrast: 0 to 100, or empty for none.
             var (litOk, litValue, keepLit) = ContrastRule.ParseField(r.nightLights.Text, r.nightLightsLoaded);
             if (!litOk) { if (report) Say($"Lights on for {r.label.Text} is 0 to 100, or empty to keep Night plus the room-lights boost.", true); return null; }
@@ -1185,7 +1189,7 @@ sealed class SettingsWindow : Window {
         }
         return new SettingsEdit.Monitor(r.mon.D.Friendly, matchTexts.GetValueOrDefault(r.mon.Key) ?? ConfigPatch.SuggestMatch(r.mon.D.Friendly), r.label.Text,
                                           Whole(r.day.Value), Whole(r.blind.Value), Whole(r.night.Value), contrast, r.contrast != null && !contrastKeep,
-                                          lit, ShowsNightLights && !litKeep, dimBelow, r.dim != null && !dimKeep,
+                                          lit, !litKeep, dimBelow, r.dim != null && !dimKeep,
                                           r.soft?.IsChecked == true, r.soft != null && (r.soft.IsChecked == true) != r.softLoaded, warmth, warmEditable, warmNight, warmNightEditable) {
             ColorEditable = colors.TryGetValue(r.mon.Key, out var cs) && cs.Shown,
             ColorProfile = colors.TryGetValue(r.mon.Key, out var c1) ? ProfileOf(c1.Profile, c1.ProfileShown, c1.LoadedProfile) : null,
@@ -1235,13 +1239,13 @@ sealed class SettingsWindow : Window {
             var edit = BuildEdit(report: true);
             if (edit == null) return null;
             if (loadedEdit == null) { Say("config.json did not load cleanly, so there is nothing to compare your edits with. Reload shows it.", true); return null; }
-            try { changes = ConfigPatch.Changes(loadedEdit, edit, opened); }
+            try { changes = ConfigPatch.Changes(loadedEdit, edit, baselineText); }
             catch (InvalidDataException e) { Say(e.Message, true); return null; }
         }
         string? now;
         try { now = File.Exists(path) ? File.ReadAllText(path) : null; }
         catch (Exception e) { Say("config.json could not be read: " + e.Message + "; nothing was saved", true); return null; }
-        var conflicts = now == opened ? [] : ConfigPatch.Conflicts(changes, opened, now, usbDirty: false);
+        var conflicts = now == opened ? [] : ConfigPatch.Conflicts(changes, baselineText, now, usbDirty: false);
         return new SavePlan(changes, conflicts, now);
     }
 
