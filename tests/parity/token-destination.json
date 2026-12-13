@@ -1,0 +1,468 @@
+{
+  "about": "Where the Home Assistant token may be sent (TokenDestination / TokenDestinationRule on both apps): the address and token name this computer last approved, and what a change asks. The remembered value and the panel line live in each app.",
+  "cases": [
+    {
+      "name": "spelling differences are the same address",
+      "fn": "normalise",
+      "in": {
+        "url": " HTTPS://HA.example.local:443/ha// "
+      },
+      "out": "https://ha.example.local:443/ha"
+    },
+    {
+      "name": "the default port is written",
+      "fn": "normalise",
+      "in": {
+        "url": "http://ha.example.local"
+      },
+      "out": "http://ha.example.local:80"
+    },
+    {
+      "name": "query and fragment are dropped",
+      "fn": "normalise",
+      "in": {
+        "url": "https://ha.example.local/?x=1#y"
+      },
+      "out": "https://ha.example.local:443"
+    },
+    {
+      "name": "an IPv6 host keeps its brackets",
+      "fn": "normalise",
+      "in": {
+        "url": "http://[fd00::5]:8123"
+      },
+      "out": "http://[fd00::5]:8123"
+    },
+    {
+      "name": "an address that is not http with a host has none",
+      "fn": "normalise",
+      "in": {
+        "url": "ftp://ha.example.local"
+      },
+      "out": null
+    },
+    {
+      "name": "no scheme has none",
+      "fn": "normalise",
+      "in": {
+        "url": "ha.example.local:8123"
+      },
+      "out": null
+    },
+    {
+      "name": "shown drops only the default port",
+      "fn": "shown",
+      "in": {
+        "url": "https://HA.example.local/ha/",
+        "tokenName": null
+      },
+      "out": "https://ha.example.local/ha"
+    },
+    {
+      "name": "shown keeps a non-default port",
+      "fn": "shown",
+      "in": {
+        "url": "http://ha.example.local:8123",
+        "tokenName": null
+      },
+      "out": "http://ha.example.local:8123"
+    },
+    {
+      "name": "shown keeps port 80 on https",
+      "fn": "shown",
+      "in": {
+        "url": "https://ha.example.local:80",
+        "tokenName": null
+      },
+      "out": "https://ha.example.local:80"
+    },
+    {
+      "name": "a blank token name is the default one",
+      "fn": "tokenName",
+      "in": {
+        "url": "http://ha.example.local",
+        "tokenName": "  "
+      },
+      "out": "daylit-home-assistant"
+    },
+    {
+      "name": "the same destination is sent to",
+      "fn": "decide",
+      "in": {
+        "current": {
+          "url": "http://HA.example.local:8123/",
+          "tokenName": "daylit-home-assistant"
+        },
+        "remembered": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        },
+        "tokenStored": true
+      },
+      "out": "send"
+    },
+    {
+      "name": "a changed address asks",
+      "fn": "decide",
+      "in": {
+        "current": {
+          "url": "https://other.example.com",
+          "tokenName": "daylit-home-assistant"
+        },
+        "remembered": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        },
+        "tokenStored": true
+      },
+      "out": "ask"
+    },
+    {
+      "name": "a changed token name asks",
+      "fn": "decide",
+      "in": {
+        "current": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "other"
+        },
+        "remembered": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        },
+        "tokenStored": true
+      },
+      "out": "ask"
+    },
+    {
+      "name": "a stored token with no approved address asks",
+      "fn": "decide",
+      "in": {
+        "current": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        },
+        "remembered": null,
+        "tokenStored": true
+      },
+      "out": "ask"
+    },
+    {
+      "name": "no token and nothing approved is not asked",
+      "fn": "decide",
+      "in": {
+        "current": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        },
+        "remembered": null,
+        "tokenStored": false
+      },
+      "out": "noToken"
+    },
+    {
+      "name": "no valid address holds",
+      "fn": "decide",
+      "in": {
+        "current": null,
+        "remembered": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        },
+        "tokenStored": true
+      },
+      "out": "hold"
+    },
+    {
+      "name": "only a sent decision allows the token",
+      "fn": "allows",
+      "in": {
+        "decision": "send"
+      },
+      "out": true
+    },
+    {
+      "name": "noToken does not allow the token",
+      "fn": "allows",
+      "in": {
+        "decision": "noToken"
+      },
+      "out": false
+    },
+    {
+      "name": "ask does not allow the token",
+      "fn": "allows",
+      "in": {
+        "decision": "ask"
+      },
+      "out": false
+    },
+    {
+      "name": "a URL edited in Settings keeps the approved token name",
+      "fn": "afterURLEdit",
+      "in": {
+        "current": {
+          "url": "https://new.example.com",
+          "tokenName": "from-file"
+        },
+        "remembered": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        }
+      },
+      "out": {
+        "url": "https://new.example.com:443",
+        "tokenName": "daylit-home-assistant"
+      }
+    },
+    {
+      "name": "a URL edit with nothing approved keeps the file's token name",
+      "fn": "afterURLEdit",
+      "in": {
+        "current": {
+          "url": "https://new.example.com",
+          "tokenName": "from-file"
+        },
+        "remembered": null
+      },
+      "out": {
+        "url": "https://new.example.com:443",
+        "tokenName": "from-file"
+      }
+    },
+    {
+      "name": "the question for a first approval names the address",
+      "fn": "question",
+      "in": {
+        "current": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        },
+        "remembered": null
+      },
+      "out": "Send this computer’s Home Assistant token to http://ha.example.local:8123?"
+    },
+    {
+      "name": "the question for a changed address",
+      "fn": "question",
+      "in": {
+        "current": {
+          "url": "https://other.example.com",
+          "tokenName": "daylit-home-assistant"
+        },
+        "remembered": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        }
+      },
+      "out": "Home Assistant address changed to https://other.example.com. Send the token there?"
+    },
+    {
+      "name": "the question for a changed token name",
+      "fn": "question",
+      "in": {
+        "current": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "other"
+        },
+        "remembered": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        }
+      },
+      "out": "The Home Assistant token name changed to “other”. Send that token to http://ha.example.local:8123?"
+    },
+    {
+      "name": "the question names both when address and token name changed",
+      "fn": "question",
+      "in": {
+        "current": {
+          "url": "https://other.example.com",
+          "tokenName": "other"
+        },
+        "remembered": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        }
+      },
+      "out": "Home Assistant address changed to https://other.example.com and token name to “other”. Send that token there?"
+    },
+    {
+      "name": "the log line without an approved address",
+      "fn": "heldLine",
+      "in": {
+        "current": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        },
+        "remembered": null
+      },
+      "out": "home assistant: no address approved for the token on this computer yet (now ha.example.local, token \"daylit-home-assistant\"); not sending the token until Use is chosen in the panel"
+    },
+    {
+      "name": "the log line for a change",
+      "fn": "heldLine",
+      "in": {
+        "current": {
+          "url": "https://other.example.com",
+          "tokenName": "other"
+        },
+        "remembered": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        }
+      },
+      "out": "home assistant: address or token name changed (now other.example.com, token \"other\"); not sending the token until Use is chosen in the panel"
+    },
+    {
+      "name": "the question shows when nothing was dismissed",
+      "fn": "showQuestion",
+      "in": {
+        "current": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        },
+        "dismissed": null,
+        "dismissedAt": null,
+        "now": 1000
+      },
+      "out": true
+    },
+    {
+      "name": "Not now hides the question for an hour",
+      "fn": "showQuestion",
+      "in": {
+        "current": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        },
+        "dismissed": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        },
+        "dismissedAt": 1000,
+        "now": 2000
+      },
+      "out": false
+    },
+    {
+      "name": "the question comes back after an hour",
+      "fn": "showQuestion",
+      "in": {
+        "current": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        },
+        "dismissed": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        },
+        "dismissedAt": 1000,
+        "now": 4600
+      },
+      "out": true
+    },
+    {
+      "name": "Not now for another destination does not hide this one",
+      "fn": "showQuestion",
+      "in": {
+        "current": {
+          "url": "https://other.example.com",
+          "tokenName": "daylit-home-assistant"
+        },
+        "dismissed": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        },
+        "dismissedAt": 1000,
+        "now": 2000
+      },
+      "out": true
+    },
+    {
+      "name": "a clock that went back shows the question",
+      "fn": "showQuestion",
+      "in": {
+        "current": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        },
+        "dismissed": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        },
+        "dismissedAt": 5000,
+        "now": 2000
+      },
+      "out": true
+    },
+    {
+      "name": "Test sends the token to the approved address",
+      "fn": "testMayUseToken",
+      "in": {
+        "typed": {
+          "url": "http://HA.example.local:8123/",
+          "tokenName": "daylit-home-assistant"
+        },
+        "remembered": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        }
+      },
+      "out": true
+    },
+    {
+      "name": "Test sends no token to an address typed and not saved",
+      "fn": "testMayUseToken",
+      "in": {
+        "typed": {
+          "url": "https://typed.example.com",
+          "tokenName": "daylit-home-assistant"
+        },
+        "remembered": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        }
+      },
+      "out": false
+    },
+    {
+      "name": "Test sends no token under a token name the file changed",
+      "fn": "testMayUseToken",
+      "in": {
+        "typed": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "from-the-file"
+        },
+        "remembered": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        }
+      },
+      "out": false
+    },
+    {
+      "name": "Test sends no token when nothing is approved",
+      "fn": "testMayUseToken",
+      "in": {
+        "typed": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        },
+        "remembered": null
+      },
+      "out": false
+    },
+    {
+      "name": "Test sends no token when the text is not an address",
+      "fn": "testMayUseToken",
+      "in": {
+        "typed": null,
+        "remembered": {
+          "url": "http://ha.example.local:8123",
+          "tokenName": "daylit-home-assistant"
+        }
+      },
+      "out": false
+    }
+  ]
+}

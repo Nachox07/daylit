@@ -57,6 +57,11 @@ sealed partial class Controller {
     public bool AutoOn = true;
     public string Subtitle = "";
     public string? Error;
+    /// Set while the Home Assistant address (or token name) changed since the token was last approved here: the panel asks
+    /// Use / Not now, and nothing is sent to Home Assistant meanwhile (TokenGate).
+    public string? TokenQuestion { get; private set; }
+    TokenDestination? tokenHeld, tokenDismissed;
+    double? tokenDismissedAt;
     /// The daylight sensor's state, for the Settings window (null without a sensor).
     public string? LightStatus { get => lightStatus; private set { if (lightStatus == value) return; lightStatus = value; LightStatusChanged?.Invoke(); } }
     string? lightStatus;
@@ -139,7 +144,7 @@ sealed partial class Controller {
         SystemEvents.DisplaySettingsChanged += OnDisplays;
         SystemEvents.UserPreferenceChanged += OnPrefs;
 
-        push = new PushClient(ui, () => _ = Tick("push"), () => lastTick, () => HAClient.Token ?? Cred.Read(Cfg.TokenName),   // null: nothing stored (wait); "": stored but unreadable (push retries on backoff)
+        push = new PushClient(ui, () => _ = Tick("push"), () => lastTick, () => TokenGate.Allows(Cfg.HomeAssistant) ? HAClient.Token ?? Cred.Read(Cfg.TokenName) : null,   // null: nothing stored or the address not approved (wait); "": stored but unreadable (push retries on backoff)
                               () => Win.OnBattery, () => PushRule.DaylightLimit(Win.OnBattery, Cfg.Tuned));
         push.HealthChanged += StartTimers;
         StartTimers();
@@ -162,6 +167,7 @@ sealed partial class Controller {
         if (HaCacheRule.Stale(was?.Url, now?.Url, was?.Cover, now?.Cover)) lastHaPos = null;
         HAClient.Token = Source == Source.HomeAssistant ? Cred.ReadUsable(Cfg.TokenName) : null;
         HAClient.LastError = null;
+        TokenQuestion = null;   // the next tick asks again if the new config's address is still not approved
         AutoOn = Settings.Auto;
         lookDark = null; look.Reset();
         // A suggestion worked out under the old config must not be applied under the new one.
@@ -214,7 +220,9 @@ sealed partial class Controller {
     public void AskToken() {
         if (Source != Source.HomeAssistant) return;
         panel.Hide();
-        var t = TokenDialog.Ask(Cfg.TokenName);
+        // The address written in the window when it opened: a token pasted here is approved for that one only.
+        var opened = TokenGate.Destination(Cfg.HomeAssistant);
+        var t = TokenDialog.Ask(Cfg.TokenName, opened?.Shown);
         if (t == null) return;
         if (!Cred.Write(Cfg.TokenName, "homeassistant", t)) {
             Log.Write("token: Credential Manager refused to store it");
@@ -222,17 +230,52 @@ sealed partial class Controller {
                 "Daylit", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
             return;
         }
+        TokenGate.Trust(opened);
+        if (TokenGate.Destination(Cfg.HomeAssistant) == opened) TokenQuestion = null;
         HAClient.Token = t;
+        Log.Write("token: saved to Credential Manager");
+        forcePush = true;   // a fresh try, also after a socket that waited for approval
         push?.TokenChanged();
         _ = Tick("token");
     }
 
     /// A token was saved in the Settings window: use it now, and give push a fresh try (also after the old one
-    /// was rejected), as the tray's token dialog does.
+    /// was rejected), as the tray's token dialog does. The window approved the address it showed (TokenGate.Trust).
     public void TokenSaved(string token) {
         HAClient.Token = token;
+        TokenQuestion = null;
+        forcePush = true;
         push?.TokenChanged();
         _ = Tick("token");
+    }
+
+    /// "Use" on the token question: this address and token name are approved on this computer.
+    public void ApproveTokenDestination() {
+        if (tokenHeld is not { } cur) return;   // the destination the question named, not a newer one
+        TokenGate.Trust(cur);
+        Log.Write($"home assistant: token approved for {cur.Host} on this computer");
+        TokenQuestion = null; tokenHeld = null; tokenDismissed = null; tokenDismissedAt = null;
+        forcePush = true;
+        if (panel.IsVisible) panel.Sync();
+        _ = Tick("token approved");
+    }
+
+    /// "Not now": nothing is sent; the question comes back in an hour (TokenDestinationRule.SnoozeSeconds).
+    public void DismissTokenQuestion() {
+        tokenDismissed = tokenHeld; tokenDismissedAt = (DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds;
+        TokenQuestion = null;
+        if (panel.IsVisible) panel.Sync();
+    }
+
+    /// True while the token may not go to Home Assistant yet: the question for the panel is set (unless "Not now" hid it).
+    bool TokenHeld() {
+        var ha = Cfg.HomeAssistant;
+        if (TokenGate.Destination(ha) is not { } cur || TokenGate.Decide(ha) != TokenDestinationRule.Decision.Ask) { TokenQuestion = null; tokenHeld = null; return false; }
+        var remembered = TokenGate.Remembered;
+        if (tokenHeld != cur) { tokenHeld = cur; Log.Write(TokenDestinationRule.HeldLine(cur, remembered)); }
+        double now = (DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds;
+        TokenQuestion = TokenDestinationRule.ShowQuestion(cur, tokenDismissed, tokenDismissedAt, now) ? TokenDestinationRule.Question(cur, remembered) : null;
+        return true;
     }
 
     public void Quit() => Quit(true);
@@ -299,8 +342,8 @@ sealed partial class Controller {
         bool onBattery = SettingsWindow.FixedOnBattery ?? Win.OnBattery;   // snapshots fix it: not this PC's power
         bool paused = SettingsWindow.FixedOnBattery is bool b ? PauseOnBattery && b : Paused;
         return PushRule.StatusLine(Cfg.HomeAssistant?.Push, Source, AutoOn, paused, Mons.Count > 0,
-            SettingsWindow.FixedTokenStored ?? Cred.Stored(Cfg.TokenName), true, push?.Problem != null, push?.Healthy == true, onBattery,
-            Cfg.Tuned.PollSeconds, Cfg.Tuned.BatteryPollSeconds);   // Windows has no per-address approval, so the address is always approved
+            SettingsWindow.FixedTokenStored ?? Cred.Stored(Cfg.TokenName), SettingsWindow.FixedTokenStored != null || TokenGate.Decide(Cfg.HomeAssistant) != TokenDestinationRule.Decision.Ask,
+            push?.Problem != null, push?.Healthy == true, onBattery, Cfg.Tuned.PollSeconds, Cfg.Tuned.BatteryPollSeconds);
     }
 
     /// Opens or closes the push socket for the current config, source, pause, Automatic and monitors (PushRule.Wanted).
@@ -308,7 +351,8 @@ sealed partial class Controller {
     void SyncPush() {
         if (push == null) return;
         bool force = forcePush; forcePush = false;
-        if (!PushRule.Wanted(Cfg.HomeAssistant?.Push, Source, Paused, AutoOn, Mons.Count > 0) || PushRule.SocketUrl(Cfg.HomeAssistant?.Url) is not { } url) {
+        if (!PushRule.Wanted(Cfg.HomeAssistant?.Push, Source, Paused, AutoOn, Mons.Count > 0) || PushRule.SocketUrl(Cfg.HomeAssistant?.Url) is not { } url
+            || !TokenGate.Allows(Cfg.HomeAssistant)) {   // a changed address waits for Use in the panel; no token at all means nothing to authenticate with
             push.Update(null);
             WatchNetwork(false);
             return;
@@ -1287,7 +1331,12 @@ sealed partial class Controller {
 
         Inputs? s; bool haDown = false;
         double readStarted = Now;   // a toggle or delivery after this is newer than what this read shows
-        if (Source == Source.HomeAssistant) {
+        if (Source == Source.HomeAssistant && TokenHeld()) {
+            // The address or token name changed since the token was last approved here: no call at all until Use. The sun stands in, as in an outage.
+            haDown = true;
+            if (Cfg.Location == null) { Subtitle = "Home Assistant · waiting for your OK"; ClearLive(); return; }
+            s = SunInputs(mons);
+        } else if (Source == Source.HomeAssistant) {
             s = await HAClient.State(Cfg, mons);
             if (gen != generation) return;   // reloaded during the wait: this answer (or failure) belongs to the old config
             foreach (var delay in HaErrorRule.RetryDelays) {   // a first failure after start, wake or a network switch is usually brief

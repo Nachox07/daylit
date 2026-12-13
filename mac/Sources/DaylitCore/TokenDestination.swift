@@ -1,7 +1,8 @@
 // Where this Mac sends its Home Assistant token. With "Keep settings in iCloud Drive" another Mac can change
 // homeAssistant.url or tokenName in the shared file; each Mac remembers the address and token name it last
 // used with its token and asks before sending the token anywhere else. These are the pure decisions; the
-// remembered value (UserDefaults) and the panel line live in the app. macOS only: Windows has no synced config.
+// remembered value (UserDefaults on the Mac, the registry on Windows) and the panel line live in each app.
+// Windows has no iCloud sync, but a config file edited by hand or by a sync tool changes the address the same way.
 import Foundation
 
 /// A Home Assistant address (normalised: scheme, host, port and path) and the token name used with it.
@@ -90,11 +91,22 @@ public enum TokenDestinationRule {
         return d
     }
 
+    /// Settings → Test Connection: the token goes only to the address already approved on this computer. An address typed in
+    /// the window and not saved yet is tried without it; saving approves it, and then Test sends the token.
+    public static func testMayUseToken(typed: TokenDestination?, remembered: TokenDestination?) -> Bool {
+        guard let typed, let remembered else { return false }
+        return typed == remembered
+    }
+
     /// The question in the panel: the whole address (scheme, port and path), since Use approves all of it.
     public static func question(current: TokenDestination, remembered: TokenDestination?) -> String {
-        guard let r = remembered else { return "Send this Mac’s Home Assistant token to \(current.shown)?" }
+        guard let r = remembered else { return "Send this computer’s Home Assistant token to \(current.shown)?" }
         if r.url == current.url, r.tokenName != current.tokenName {
             return "The Home Assistant token name changed to “\(current.tokenName)”. Send that token to \(current.shown)?"
+        }
+        if r.url != current.url, r.tokenName != current.tokenName {
+            // Both changed: the question names both, so Use is never an approval of a name the user did not see.
+            return "Home Assistant address changed to \(current.shown) and token name to “\(current.tokenName)”. Send that token there?"
         }
         return "Home Assistant address changed to \(current.shown). Send the token there?"
     }
@@ -102,7 +114,7 @@ public enum TokenDestinationRule {
     /// The log line when a change is first held back (never the token).
     public static func heldLine(current: TokenDestination, remembered: TokenDestination?) -> String {
         if remembered == nil {
-            return "home assistant: no address approved for the token on this Mac yet (now \(current.host), token \"\(current.tokenName)\"); not sending the token until Use is chosen in the panel"
+            return "home assistant: no address approved for the token on this computer yet (now \(current.host), token \"\(current.tokenName)\"); not sending the token until Use is chosen in the panel"
         }
         return "home assistant: address or token name changed (now \(current.host), token \"\(current.tokenName)\"); not sending the token until Use is chosen in the panel"
     }

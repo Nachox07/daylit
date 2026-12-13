@@ -82,16 +82,13 @@ enum HAClient {
     /// The NSURLError code of the last failed call (nil for an HTTP status).
     nonisolated(unsafe) static var lastCode: Int?
 
-    /// A POST with `body`, or a GET without one. Only to an approved address (TokenGate) unless `approved`:
-    /// the Settings window's Test with a URL typed there.
-    static func call(_ ha: HAConfig, _ path: String, _ body: [String: Any]?, timeout: Double = 6, approved: Bool = false) async -> Result<Data, Failure> {
+    /// A POST with `body`, or a GET without one. Only to an approved address (TokenGate).
+    static func call(_ ha: HAConfig, _ path: String, _ body: [String: Any]?, timeout: Double = 6) async -> Result<Data, Failure> {
         let name = ha.tokenName ?? "daylit-home-assistant"
-        if !approved {
-            switch TokenGate.decide(ha) {
-            case .send: break
-            case .noToken: return .failure(.noToken)   // nothing stored when checked: never read one that appears now
-            case .ask, .hold: return .failure(.notApproved)
-            }
+        switch TokenGate.decide(ha) {
+        case .send: break
+        case .noToken: return .failure(.noToken)   // nothing stored when checked: never read one that appears now
+        case .ask, .hold: return .failure(.notApproved)
         }
         guard let token = token(name) else { return .failure(.noToken) }
         var base = ha.url ?? ""
@@ -118,6 +115,13 @@ enum HAClient {
         if code >= 300 { lastCause = "HTTP \(code)"; return .failure(.http(code)) }
         lastCause = nil
         return .success(d)
+    }
+    /// Settings → Test Connection for an address that is not approved: asks Home Assistant's front page with no token at all.
+    /// Any HTTP answer shows a server is there; the token is never sent. Returns nil when something answered, else why not.
+    static func probe(_ url: String) async -> String? {
+        guard let n = TokenDestination.normalise(url), let u = URL(string: n + "/api/") else { return "That is not an http:// or https:// address." }
+        do { _ = try await URLSession.shared.data(for: URLRequest(url: u, timeoutInterval: 6)); return nil }
+        catch { return "Cannot reach Home Assistant (\((error as NSError).localizedDescription))" }
     }
     static func state(_ ha: HAConfig, _ mons: [Mon]) async -> Result<HAState, Failure> {
         switch await call(ha, "/api/template", ["template": HATemplate.build(ha, mons.map { ($0.uuid, $0.ha) })]) {

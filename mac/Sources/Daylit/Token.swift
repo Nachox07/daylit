@@ -17,7 +17,7 @@ import DaylitCore
 /// one deleted after (DaylitCore.TokenItems.replace), so the token is always in the keychain. Daylit's own items
 /// carry a marker in the generic attribute, which can be read without the secret, so telling the two apart never asks.
 enum TokenStore {
-    static let account = "homeassistant"
+    static let account = TokenItems.account
     /// One read, save or migration at a time: the REST tick and the push client can ask at once.
     private static let lock = NSLock()
     /// Once per launch: the move away from /usr/bin/security, and a token that could not be moved (DaylitCore.TokenReads).
@@ -25,7 +25,7 @@ enum TokenStore {
     private static let keychain = SystemKeychain()
 
     /// Whether a token is stored, without reading it (attributes only: never asks, never touches the secret).
-    static func stored(_ service: String) -> Bool { !keychain.items(service: service).isEmpty }
+    static func stored(_ service: String) -> Bool { !TokenItems.daylits(keychain.items(service: service)).isEmpty }
 
     /// The token, or nil (none stored, or the read was refused). Moves an old item on the first read of a launch.
     static func read(_ service: String) -> String? {
@@ -37,7 +37,7 @@ enum TokenStore {
     static func save(_ token: String, service: String) -> String? {
         lock.lock(); defer { lock.unlock() }
         defer { reads.saved(service: service) }
-        guard let item = TokenItems.pick(keychain.items(service: service)) else {
+        guard let item = TokenItems.pick(TokenItems.daylits(keychain.items(service: service))) else {
             return keychain.addOwn(service: service, account: account, token: token) ? nil : "Could not save to the keychain"
         }
         if item.ours {

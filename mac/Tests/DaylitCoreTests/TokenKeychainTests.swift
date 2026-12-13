@@ -139,4 +139,32 @@ final class TokenKeychainTests: XCTestCase {
         var r = TokenReads()
         XCTAssertNil(r.read(service: s, in: FakeKeychain()) { _ in })
     }
+
+    // A tokenName in the config is the keychain service, so it can name a service another program uses.
+    let foreign = FakeKeychain.Item(account: "someone@example.com", ours: false, token: "NOT-OURS")
+
+    func testAnItemOfAnotherProgramIsNeverReadOrMoved() {
+        let k = FakeKeychain(); k.store = [foreign]
+        var r = TokenReads()
+        XCTAssertNil(r.read(service: s, in: k) { _ in })
+        XCTAssertEqual(k.steps, [], "not read, not deleted, not replaced")
+        XCTAssertEqual(k.store.count, 1)
+    }
+
+    func testCleaningUpAfterAnInterruptedMoveLeavesOtherItemsAlone() {
+        let k = FakeKeychain()
+        k.store = [.init(account: "homeassistant", ours: true, token: "T"),
+                   .init(account: "homeassistant", ours: false, token: "OLD"), foreign]
+        var r = TokenReads()
+        XCTAssertEqual(r.read(service: s, in: k) { _ in }, "T")
+        XCTAssertEqual(k.steps.filter { $0.hasPrefix("deleteLegacy") }, ["deleteLegacy homeassistant"])
+        XCTAssertTrue(k.store.contains { $0.token == "NOT-OURS" })
+    }
+
+    func testOnlyDaylitsItemsCount() {
+        let all = [TokenItem(account: "homeassistant", ours: false), TokenItem(account: "x", ours: true),
+                   TokenItem(account: "someone@example.com", ours: false)]
+        XCTAssertEqual(TokenItems.daylits(all).map(\.account), ["homeassistant", "x"])
+        XCTAssertTrue(TokenItems.daylits([TokenItem(account: "other", ours: false)]).isEmpty)
+    }
 }

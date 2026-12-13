@@ -338,17 +338,28 @@ The Settings window's *Home Assistant* pane has the field and shows what the sen
   question, a Terminal one asks once, naming `security`), then replaces it with an item only Daylit
   can read and logs `token: moved to an app-only keychain item`. A build you sign ad-hoc yourself
   gets a new signature each time, so the keychain asks after every rebuild.
-- **A changed Home Assistant address (macOS).** Each Mac remembers the address (scheme, host, port
-  and path) and the token name it last used with its token. If they change in the file underneath
-  it (another Mac through *Keep settings in iCloud Drive*, or a hand edit), Daylit sends the token
-  nowhere and the panel asks: "Home Assistant address changed to *address*. Send the token there?"
-  **Use** approves it on this Mac; **Not now** keeps waiting and asks again in an hour. Meanwhile
+- **A changed Home Assistant address.** Each computer remembers the address (scheme, host, port
+  and path) and the token name it last used with its token: on macOS in the app's preferences, on
+  Windows in the registry (`HKCU\Software\Daylit`), never in `config.json`. If they change in the
+  file underneath it (another Mac through *Keep settings in iCloud Drive*, a sync tool, or a hand edit),
+  Daylit sends the token nowhere and the panel asks: "Home Assistant address changed to *address*. Send
+  the token there?" When the token name changed too, the question names both: "Home Assistant address
+  changed to *address* and token name to *name*. Send that token there?"
+  **Use** approves it on this computer; **Not now** keeps waiting and asks again in an hour. Meanwhile
   the sun stands in, as when Home Assistant is down (with a `location`), and push updates stay off.
-  A URL typed in this Mac's Settings window is approved at once, and so is the address shown in
-  *Token…* in Settings → Home Assistant when you paste a token there. A token stored before any address was
-  approved on this Mac (added from Terminal, or kept from a version without this check) is asked
-  about once: "Send this Mac's Home Assistant token to *address*?" Windows has no synced config and
-  doesn't ask.
+  A URL typed in the Settings window and saved is approved at once (the token name stays the one
+  already approved, so a name changed in the file is still asked about), and so is the address shown in
+  *Token…* when you paste a token there. A token stored before any address was
+  approved on this computer (added from Terminal, or kept from a version without this check) is asked
+  about once: "Send this computer's Home Assistant token to *address*?" `--check-config` notes a pending
+  question and never approves anything.
+- **Test connection (Settings → Home Assistant).** Test sends the token only to the address already
+  approved on this computer. An address you typed and have not saved is tried without a token: it says
+  whether something answers there, and after you save it (which approves it) Test also checks the token
+  and your entities.
+- **Keychain cleanup (macOS).** The keychain service is the config's `tokenName`, so it can match an item
+  another program made. Daylit reads, moves and deletes only its own items: the ones carrying its marker
+  and the older ones whose account is `homeassistant`.
 - **The config file is trusted.** Whoever can edit `config.json` already runs code as you, so
   Daylit doesn't try to defend against a hostile config beyond rejecting malformed values (entity
   ids and the URL above).

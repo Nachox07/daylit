@@ -1391,23 +1391,26 @@ struct SettingsView: View {
         TokenDestination.normalise(haURL) != TokenDestination.normalise(haURLLoaded) && TokenDestination.normalise(haURL) != nil
     }
 
-    /// Checks the URL and the stored token, then that each entity typed here exists. A URL typed here may get the
-    /// token; one that changed underneath waits for Use in the panel, as everywhere else.
+    /// Checks the URL and the stored token, then that each entity typed here exists. The token goes only to the approved address;
+    /// an address typed here and not saved is tried without it.
     func test() {
         let ids = [cover, lights, autoSwitch, sun, daylightSensor].map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         if let bad = ids.first(where: { !Config.isEntityId($0) }) { error = "\"\(bad)\" is not an entity id like light.office."; return }
         var ha = m.config.homeAssistant ?? HAConfig()
         ha.url = haURL.trimmingCharacters(in: .whitespaces)
-        let approved = urlEdited
-        if approved, let typed = TokenDestination(url: ha.url, tokenName: tokenNameLoaded) {
-            // A URL typed here may get the token, but only the token name already approved on this Mac (as Save
-            // remembers it), not one the file changed to underneath.
-            ha.tokenName = TokenDestinationRule.afterURLEdit(current: typed, remembered: TokenGate.remembered).tokenName
-        }
+        // The token goes only to the address already approved on this Mac (TokenGate). An address typed here and not saved is
+        // tried without it; saving approves it, and then Test sends the token.
+        let withToken = TokenDestinationRule.testMayUseToken(typed: TokenDestination(url: ha.url, tokenName: ha.tokenName), remembered: TokenGate.remembered)
         let template = ids.isEmpty ? "ok" : ids.map { "{{ '\($0)' if states('\($0)') in ['unknown', 'unavailable'] else '' }}" }.joined(separator: " ")
         testing = true; error = nil; note = nil
         Task { @MainActor in
-            let r = await HAClient.call(ha, "/api/template", ["template": template], approved: approved)
+            if !withToken {
+                let why = await HAClient.probe(ha.url ?? "")
+                testing = false
+                if let why { error = why } else { note = "Home Assistant answers at this address. Save it so Daylit may send it the token, then test again." }
+                return
+            }
+            let r = await HAClient.call(ha, "/api/template", ["template": template])
             testing = false
             switch r {
             case .success(let d):

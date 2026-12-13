@@ -102,6 +102,14 @@ static class Cli {
         foreach (var m in monitors.Where(m => m.connected == null)) notes.Add($"monitor \"{m.match}\" is not connected right now (fine if it is used elsewhere)");
         if (cfg.Effective == Source.HomeAssistant && !tokenStored)
             notes.Add($"no Home Assistant token stored yet as \"{cfg.TokenName}\": the app asks for it on start (the user pastes it)");
+        // Read only: the check never approves or remembers an address.
+        if (cfg.Effective == Source.HomeAssistant) {
+            var remembered = TokenGate.Remembered;
+            if (TokenDestinationRule.Decide(TokenGate.Destination(cfg.HomeAssistant), remembered, () => tokenStored) == TokenDestinationRule.Decision.Ask)
+                notes.Add(remembered == null
+                    ? "no Home Assistant address is approved for this computer's token yet: nothing is sent until the user chooses Use in the panel"
+                    : "homeAssistant.url or tokenName changed since this computer last used its token: nothing is sent until the user chooses Use in the panel");
+        }
         if (cfg.Effective == Source.HomeAssistant && cfg.HomeAssistant?.Url is { } haUrl && Config.IsCleartextToNonLocal(haUrl))
             notes.Add("homeAssistant.url is http:// to a host outside the local network: the token travels unencrypted; use https://");
         if (cfg.Effective != Source.HomeAssistant && cfg.HomeAssistant?.Push == true)

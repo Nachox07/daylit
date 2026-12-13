@@ -53,6 +53,8 @@ sealed class Flyout : Window {
     readonly Grid autoRow;
     readonly Border suggestCard;      // a change of levels Daylit noticed (Suggest.cs), shown only while one is pending
     readonly TextBlock suggestText;
+    readonly Border tokenCard;         // "Home Assistant address changed… send the token there?" (TokenGate), shown only while that waits
+    readonly TextBlock tokenText;
     readonly StackPanel updateBox;     // "Daylit X.Y.Z is available" (Update.cs), shown only while a newer version waits
     readonly TextBlock updateText, updateNotes, updateNote;
     readonly Button whatsNew;
@@ -149,6 +151,18 @@ sealed class Flyout : Window {
         suggestCard.Margin = new Thickness(0, 12, 0, 0);
         suggestCard.Visibility = Visibility.Collapsed;
         extras.Children.Add(suggestCard);
+
+        // The token only goes to an address approved on this computer: a changed address or token name asks first. Nothing is sent meanwhile.
+        tokenText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        var use = new Button { Content = "Use", Padding = new Thickness(12, 4, 12, 4), Margin = new Thickness(0, 0, 8, 0), ToolTip = "Send the Home Assistant token to this address from now on" };
+        use.Click += (_, _) => app.ApproveTokenDestination();
+        var tokenLater = new Button { Content = "Not now", Padding = new Thickness(12, 4, 12, 4), ToolTip = "Send nothing; ask again in an hour" };
+        tokenLater.Click += (_, _) => app.DismissTokenQuestion();
+        System.Windows.Automation.AutomationProperties.SetName(use, "Use this Home Assistant address for the token");
+        tokenCard = Card(new StackPanel { Children = { tokenText, new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0), Children = { use, tokenLater } } } });
+        tokenCard.Margin = new Thickness(0, 12, 0, 0);
+        tokenCard.Visibility = Visibility.Collapsed;
+        extras.Children.Add(tokenCard);
 
         // A newer Daylit: one line, Download (the release page), What's new and Not now. Release notes are plain text.
         updateText = new TextBlock { FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
@@ -459,6 +473,8 @@ sealed class Flyout : Window {
             var sgMon = sg is { } pending ? app.Mons.FirstOrDefault(x => x.Key == pending.Monitor) : null;
             suggestCard.Visibility = sg != null && sgMon != null ? Visibility.Visible : Visibility.Collapsed;
             suggestText.Text = sg != null && sgMon != null ? sg.Sentence(sgMon.Label) : "";
+            tokenCard.Visibility = app.TokenQuestion != null ? Visibility.Visible : Visibility.Collapsed;
+            tokenText.Text = app.TokenQuestion ?? "";
             var up = app.UpdateShown ? app.Update : null;
             updateBox.Visibility = up != null ? Visibility.Visible : Visibility.Collapsed;
             updateText.Text = up != null ? $"Daylit {up.Version} is available" : "";
@@ -708,7 +724,8 @@ sealed class Osd : Window {
 }
 
 static class TokenDialog {
-    public static string? Ask(string target) {
+    /// `destination`: the address the token may go to once saved; saving approves exactly that one.
+    public static string? Ask(string target, string? destination = null) {
         var box = new PasswordBox { Margin = new Thickness(0, 12, 0, 16), MinWidth = 400 };
         var save = new Button { Content = "Save", IsDefault = true, MinWidth = 90, Margin = new Thickness(0, 0, 8, 0) };
         var cancel = new Button { Content = "Cancel", IsCancel = true, MinWidth = 90 };
@@ -720,6 +737,8 @@ static class TokenDialog {
                 Children = {
                     new TextBlock { Text = "Paste a Home Assistant long-lived access token (your profile → Security).", TextWrapping = TextWrapping.Wrap },
                     new TextBlock { Text = $"It is stored in Windows Credential Manager as \"{target}\", never in config.json.", TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.75, Margin = new Thickness(0, 6, 0, 0) },
+                    new TextBlock { Text = destination == null ? "" : $"Saving lets this computer send it to {destination}.", Visibility = destination == null ? Visibility.Collapsed : Visibility.Visible,
+                                    TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 6, 0, 0) },
                     box,
                     new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Children = { save, cancel } },
                 },

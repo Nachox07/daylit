@@ -31,6 +31,13 @@ public enum TokenItems {
     /// The account the new item gets until the old one is gone (the two cannot share service and account).
     public static let temporarySuffix = ".daylit"
 
+    /// The account an old Daylit, and the Terminal command in the README, give the item.
+    public static let account = "homeassistant"
+
+    /// The items that are Daylit's: its own (with the marker) and the old ones with its account. The service is the
+    /// config's `tokenName`, so it can match an item another program made; that one is never read, moved or deleted.
+    public static func daylits(_ items: [TokenItem]) -> [TokenItem] { items.filter { $0.ours || $0.account == account } }
+
     /// The item to use when more than one exists (a migration cut short): Daylit's own first.
     public static func pick(_ items: [TokenItem]) -> TokenItem? { items.first(where: \.ours) ?? items.first }
 
@@ -72,7 +79,7 @@ public struct TokenReads: Sendable {
 
     public mutating func read(service: String, in kc: TokenKeychain, log: (String) -> Void) -> String? {
         if let t = session[service] { return t }
-        let all = kc.items(service: service)
+        let all = TokenItems.daylits(kc.items(service: service))
         guard var item = TokenItems.pick(all) else { return nil }
         if item.ours {
             if let token = kc.readOwn(service: service, account: item.account) {

@@ -130,6 +130,19 @@ static class Settings {
             foreach (var n in new[] { "PendingAuto", "PendingAutoDelivered", "PendingAutoAt", "PendingAutoEntity" }) k.DeleteValue(n, false);
         }
     }
+    /// The Home Assistant address and token name this computer approved for its token (TokenGate), or null when none was.
+    /// Kept here, not in config.json: a config that changed underneath must not approve itself.
+    public static TokenDestination? ApprovedToken {
+        get {
+            using var k = Registry.CurrentUser.OpenSubKey(Key);
+            return TokenDestination.Create(k?.GetValue("TokenUrl") as string, k?.GetValue("TokenName") as string);
+        }
+        set {
+            if (value == null) return;
+            using var k = Registry.CurrentUser.CreateSubKey(Key);
+            k.SetValue("TokenUrl", value.Url, RegistryValueKind.String); k.SetValue("TokenName", value.TokenName, RegistryValueKind.String);
+        }
+    }
     /// Light/dark mode from daylight and room lights.
     public static bool AutoLook { get => Get("AutoLook", true); set => Set("AutoLook", value); }
     /// Pause on battery, once changed in the panel; null = use the config's pauseOnBattery (default on).
