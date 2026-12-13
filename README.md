@@ -231,8 +231,10 @@ iCloud bringing it over. macOS only: Windows keeps its own file.
 
 - **The first Mac** copies its settings there. **The next one** uses what is already there and keeps
   its own file as `~/.config/daylit/config.local-backup.json`, so nothing is lost.
-- **Turning it off** copies the iCloud file back to `~/.config/daylit/config.json`. The iCloud copy
-  stays for your other Macs.
+- **Turning it off** copies the iCloud file back to `~/.config/daylit/config.json`, but only when it
+  is a valid config; otherwise it refuses and keeps your local file. A different local file is kept as
+  `config.before-icloud-off.json`. The iCloud copy stays for your other Macs.
+- **Open Config File** never writes a starter over a file that iCloud is still downloading.
 - **A changed Home Assistant address** (or token name) from another Mac is not used until you
   choose **Use** in the panel: until then this Mac's token goes nowhere and the sun stands in
   ([docs/setup.md → Security notes](docs/setup.md#security-notes)).
