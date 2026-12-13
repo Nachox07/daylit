@@ -77,9 +77,16 @@ static class Gamma {
     /// Sets the ramp and reads it back: Ok only when what the display holds now is that ramp. Every way a ramp is put on a
     /// display (dimming, restoring, crash recovery) goes through here, and only for a display that is still the monitor the ramp
     /// is for: the listing is taken again right before the set, so a dock swap in the middle of a write is never acted on.
-    static Put Install(Display d, ushort[] ramp, string doing) {
-        if (!Behind(d, doing)) return Put.Error;
-        return InstallAt(d.Gdi, ramp);
+    ///
+    /// KNOWN LIMIT: the listing and SetDeviceGammaRamp are two separate calls, and Windows offers no way to set a ramp "on this monitor
+    /// if it still holds this name". A dock swap landing in those few milliseconds can still put a ramp on the wrong screen. That window
+    /// cannot be closed from here; the check right before each set only makes it as small as it can be, and the next display change
+    /// (Reapply) puts things right, since originals stay saved by monitor.
+    static Put Install(Display d, ushort[] ramp, string doing) => Install(d, ramp, doing, out _);
+    /// `moved`: the install did not happen because the monitor behind the name is no longer `d`.
+    static Put Install(Display d, ushort[] ramp, string doing, out bool moved) {
+        moved = !Behind(d, doing);
+        return moved ? Put.Error : InstallAt(d.Gdi, ramp);
     }
     /// The same by name alone: only for taking a ramp of ours off a name that another monitor holds (ResetStale).
     static Put InstallAt(string gdi, ushort[] ramp) {
@@ -149,13 +156,15 @@ static class Gamma {
         lock (gate) {
             string key = d.Key;
             if (!saved.TryGetValue(key, out var orig)) { applied.Remove(key); at.Remove(key); tintWanted.Remove(key); tintIn.Remove(key); return true; }
-            if (!Behind(d, "restore")) {
+            var put = Install(d, orig, "restore", out bool moved);
+            if (moved) {
                 // The original goes on waiting for its own monitor (in memory and in the file) and the dimming is dropped, so a later
-                // Reapply puts the original back there and never dims it again.
+                // Reapply puts the original back there and never dims it again. (The check and the set are one step: a swap between
+                // an earlier look and the set lands here too.)
                 saved.Remove(key); pending[key] = orig; applied.Remove(key); at.Remove(key); tintWanted.Remove(key); tintIn.Remove(key); Persist();
                 return false;
             }
-            if (Install(d, orig, "restore") != Put.Ok) return false;   // kept (and in the file) until it is verified back
+            if (put != Put.Ok) return false;   // kept (and in the file) until it is verified back
             saved.Remove(key); applied.Remove(key); at.Remove(key); tintWanted.Remove(key); tintIn.Remove(key); Persist();
             return true;
         }
@@ -177,8 +186,16 @@ static class Gamma {
     public static void RestoreAll() {
         List<Display> now;
         try { now = Io.Active(); } catch { now = new(); }
-        lock (gate) foreach (var key in saved.Keys.ToList()) Detach(key, now);
+        lock (gate) {
+            foreach (var key in saved.Keys.ToList()) Detach(key, now);
+            // Originals still waiting (an unplugged monitor's, a crashed run's, or one a failed restore left) go back too when their
+            // own monitor is here, each through the guarded install against its own identity.
+            foreach (var (key, orig) in pending.ToList())
+                if (now.FirstOrDefault(x => x.Key == key) is Display d && !d.Hdr && Install(d, orig, "pending restore on exit") == Put.Ok) { pending.Remove(key); Persist(); }
+        }
     }
+    /// Forgets everything (tests only).
+    internal static void Clear() { lock (gate) { saved.Clear(); applied.Clear(); tintWanted.Clear(); tintIn.Clear(); at.Clear(); pending.Clear(); stopped.Clear(); foreignAt.Clear(); lastRead.Clear(); backupOk = true; } }
 
     /// A ramp of ours on `gdi` that now belongs to another monitor (not dimmed by us) is taken off with the default ramp.
     static void ResetStale(string key, string gdi, IReadOnlyList<Display> current) {
@@ -193,8 +210,8 @@ static class Gamma {
         if (saved.TryGetValue(key, out var orig) && Close(wrote, orig, 4)) return;
         var linear = new ushort[Size];
         for (int c = 0; c < 3; c++) for (int i = 0; i < 256; i++) linear[c * 256 + i] = (ushort)(i * 257);
-        InstallAt(gdi, linear);
-        Log.Write($"gamma: {gdi} now belongs to another monitor; its ramp was reset");
+        // Through the guarded install, against the monitor that holds the name: if the name changes hands again, nothing is written.
+        if (Install(holder, linear, "reset") == Put.Ok) Log.Write($"gamma: {gdi} now belongs to another monitor; its ramp was reset");
     }
 
     /// After a display change or wake: `current` is the fresh enumeration. The dimming goes back on only for the same
@@ -233,7 +250,12 @@ static class Gamma {
             if (!Get(d.Gdi, now)) return false;
             if (Close(now, Scaled(orig, f, t))) return true;
             // A ramp that is not ours may be another monitor's, read through a name it took over: never adopted as this one's original.
+            // The identity is confirmed before AND after a second read, and the two reads must be the same ramp, so a dock that swaps
+            // and settles back around one read is not taken for a steady state. Only then is anything saved.
             if (!Behind(d, "verify")) return false;
+            var again = new ushort[Size];
+            if (!Get(d.Gdi, again) || !Behind(d, "verify") || !now.SequenceEqual(again)) return false;
+            if (Close(again, Scaled(orig, f, t))) return true;
             // Another program replaced the ramp. The first time it counts as the display's new original and the factors go
             // on top; if it changes again within 10 minutes Daylit stops changing this display rather than fight.
             if (!ours) {
