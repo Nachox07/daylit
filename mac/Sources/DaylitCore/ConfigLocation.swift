@@ -237,6 +237,8 @@ public struct ConfigLocation {
     }
 
     /// Turns the switch off: this Mac keeps the settings it has now. The iCloud copy is left alone for the other Macs.
+    /// Known limits, left alone on purpose (millisecond windows): a config from another Mac that arrives between the
+    /// existence check and the write, and an editor that saves between the read and the replace below.
     public func moveToLocal(now: Date = Date()) throws -> Disabled {
         if override != nil { throw MoveError.overridden }
         switch Self.state(of: iCloud) {
@@ -244,11 +246,12 @@ public struct ConfigLocation {
         case .evicted: throw MoveError.notDownloaded
         case .present:
             let d = try Data(contentsOf: iCloud)
-            // Check before touching the working file, with the same problems --check-config reports: a half-written
-            // or unusable copy must not replace it.
+            // Check before touching the working file, and refuse only what would stop the app working: a parse or
+            // validation error, or a source that does not resolve (sun with no location). Not the whole --check-config
+            // list: a working config can keep per-monitor Home Assistant entities after the source moved to the sun.
             let (c, err) = Config.parse(d)
-            if let c, let why = c.problems(parseError: err).first { throw MoveError.cloudCopyInvalid(why) }
-            if c == nil { throw MoveError.cloudCopyInvalid(err ?? "config.json is not valid") }
+            guard let c, err == nil else { throw MoveError.cloudCopyInvalid(err ?? "config.json is not valid") }
+            if let why = c.resolvedSource().1 { throw MoveError.cloudCopyInvalid(why) }
             let fm = FileManager.default
             try fm.createDirectory(at: local.deletingLastPathComponent(), withIntermediateDirectories: true)
             // Only a file that is really not there may skip the backup; any other read error stops the switch.

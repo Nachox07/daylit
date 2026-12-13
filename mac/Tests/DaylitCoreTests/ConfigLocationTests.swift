@@ -221,7 +221,7 @@ final class ConfigLocationTests: XCTestCase {
         XCTAssertTrue(backups().isEmpty)
     }
 
-    func testTurningOffRefusesACloudCopyWithAProblemCheckConfigWouldReport() throws {
+    func testTurningOffRefusesACloudCopyWhoseSourceCannotResolve() throws {
         try turnOnICloudDrive()
         try put(Data(#"{ "source": "sun" }"#.utf8), loc().iCloud)   // sun mode, no location
         try put(off, loc().local)
@@ -229,6 +229,19 @@ final class ConfigLocationTests: XCTestCase {
             guard case ConfigLocation.MoveError.cloudCopyInvalid = $0 else { return XCTFail("\($0)") }
         }
         XCTAssertEqual(read(loc().local), off)
+    }
+
+    func testTurningOffAcceptsAWorkingConfigThatKeepsPerMonitorHomeAssistantEntities() throws {
+        // Source switched to the sun, with a valid location; Settings keeps the monitor's HA entities in the file.
+        let working = Data(#"""
+        { "source": "sun", "location": { "latitude": 51.48, "longitude": 0.0 },
+          "monitors": [ { "match": "X", "homeAssistant": { "day": "input_number.a", "blindDown": "input_number.b", "night": "input_number.c" } } ] }
+        """#.utf8)
+        try turnOnICloudDrive()
+        try put(working, loc().iCloud)
+        try put(off, loc().local)
+        XCTAssertEqual(try loc().moveToLocal(), .copiedBack(backedUp: true))
+        XCTAssertEqual(read(loc().local), working)
     }
 
     func testTheStarterNeverReplacesAFileThatAppearedMeanwhile() throws {
