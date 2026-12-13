@@ -516,16 +516,26 @@ sealed class SettingsWindow : Window {
             // Pressing the current keys must record them, so every hotkey is released while a box has the focus.
             box.GotKeyboardFocus += (_, _) => { app.BeginShortcutEdit(); box.SelectAll(); };
             box.LostKeyboardFocus += (_, _) => app.EndShortcutEdit();
+            System.Windows.Automation.AutomationProperties.SetName(box, new[] { "Brighter shortcut", "Dimmer shortcut", "Light or dark mode shortcut" }[i]);   // the Text is its value
             box.PreviewKeyDown += (_, e) => {
                 var k = e.Key == WI.Key.System ? e.SystemKey : e.Key;
                 var km = WI.Keyboard.Modifiers;
-                if (k == WI.Key.Tab && km is WI.ModifierKeys.None or WI.ModifierKeys.Shift) return;
-                if (km == WI.ModifierKeys.None && k is WI.Key.Escape or WI.Key.Enter) return;
+                bool Has(WI.ModifierKeys m) => km.HasFlag(m);
+                var kind = k is WI.Key.LeftCtrl or WI.Key.RightCtrl or WI.Key.LeftAlt or WI.Key.RightAlt or WI.Key.LeftShift or WI.Key.RightShift or WI.Key.LWin or WI.Key.RWin ? ShortcutKeyKind.Modifier
+                    : k == WI.Key.Escape ? ShortcutKeyKind.Escape : k == WI.Key.Tab ? ShortcutKeyKind.Tab : ShortcutKeyKind.Other;
+                if (k == WI.Key.Enter && km == WI.ModifierKeys.None) return;   // Enter keeps its normal job (a default button)
+                switch (ShortcutRecording.Classify(kind, Has(WI.ModifierKeys.Control), Has(WI.ModifierKeys.Alt), Has(WI.ModifierKeys.Shift), Has(WI.ModifierKeys.Windows), altCounts: true)) {
+                    case ShortcutKeyAction.MoveFocus: return;   // WPF moves the focus (Shift+Tab goes back)
+                    case ShortcutKeyAction.Cancel:
+                        e.Handled = true; Fail(null); Show();   // the saved shortcut stays; leave the box so recording ends
+                        box.MoveFocus(new WI.TraversalRequest(WI.FocusNavigationDirection.Next));
+                        return;
+                    case ShortcutKeyAction.Ignore: e.Handled = true; return;
+                    case ShortcutKeyAction.RejectShift: e.Handled = true; Fail(shiftMsg); return;
+                    case ShortcutKeyAction.RejectNoModifier: e.Handled = true; Fail("Use Ctrl, Alt or Win with the key, so it does not clash with typing."); return;
+                }
                 e.Handled = true;
-                if (k is WI.Key.LeftCtrl or WI.Key.RightCtrl or WI.Key.LeftAlt or WI.Key.RightAlt or WI.Key.LeftShift or WI.Key.RightShift or WI.Key.LWin or WI.Key.RWin) return;
-                int mods = (km.HasFlag(WI.ModifierKeys.Control) ? Shortcut.Ctrl : 0) | (km.HasFlag(WI.ModifierKeys.Alt) ? Shortcut.Alt : 0) | (km.HasFlag(WI.ModifierKeys.Windows) ? Shortcut.Win : 0);
-                if (km.HasFlag(WI.ModifierKeys.Shift)) { Fail(shiftMsg); return; }
-                if (mods == 0) { Fail("Use Ctrl, Alt or Win with the key, so it does not clash with typing."); return; }
+                int mods = (Has(WI.ModifierKeys.Control) ? Shortcut.Ctrl : 0) | (Has(WI.ModifierKeys.Alt) ? Shortcut.Alt : 0) | (Has(WI.ModifierKeys.Windows) ? Shortcut.Win : 0);
                 var sc = new Shortcut(mods, WI.KeyInterop.VirtualKeyFromKey(k));
                 Try(i == 0 ? sc : up, i == 1 ? sc : down, i == 2 ? sc : theme);
             };

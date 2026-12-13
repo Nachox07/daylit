@@ -930,6 +930,28 @@ public enum ShortcutRule {
     }
 }
 
+/// Which key was pressed while a shortcut box records: the ones with a job of their own, a modifier alone, or anything else.
+public enum ShortcutKeyKind: Sendable { case escape, tab, modifier, other }
+
+/// What a key press does while a shortcut box records (windows/Rules.cs is the twin; tests/parity/shortcuts.json holds the shared cases).
+public enum ShortcutKeyAction: String, Sendable { case record, cancel, moveFocus, ignore, rejectShift, rejectNoModifier }
+
+public enum ShortcutRecording {
+    /// Escape alone cancels (the old shortcut stays, no error); Tab and Shift+Tab leave the field; a modifier alone waits for the key;
+    /// Shift is refused (it is added by the app for fine steps); a combination needs Ctrl or the platform key (Command / Windows), and Alt
+    /// too where it does not type characters (`altCounts`: Windows yes, macOS Option no). Escape or Tab with Ctrl, Alt or the platform key
+    /// is a combination like any other.
+    public static func classify(_ key: ShortcutKeyKind, ctrl: Bool, alt: Bool, shift: Bool, meta: Bool, altCounts: Bool) -> ShortcutKeyAction {
+        if key == .modifier { return .ignore }
+        let held = ctrl || alt || meta
+        if key == .tab && !held { return .moveFocus }
+        if key == .escape && !held && !shift { return .cancel }
+        if shift { return .rejectShift }
+        if !(ctrl || meta || (altCounts && alt)) { return .rejectNoModifier }
+        return .record
+    }
+}
+
 /// The shortcuts that cannot be changed, listed once for the Keyboard Shortcuts pane of Settings and the menus (windows/Rules.cs is the
 /// twin; tests/parity/shortcuts.json holds the shared cases). Both apps take the key's letter from here, so a window row and the
 /// key that really fires cannot drift. The modifiers are the platform's own (⌃⌥⌘ on macOS, Ctrl+Alt on Windows).

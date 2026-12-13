@@ -568,6 +568,10 @@ final class ParityTests: XCTestCase {
             return TurnOffTarget.index(target: optStr(i["target"]), label: optStr(i["label"]), others: (i["others"] as? [Any] ?? []).map { str($0) },
                                        names: (i["names"] as? [Any] ?? []).map { str($0) }).map { $0 as Any } ?? NSNull()
         case "targetValue": return TurnOffTarget.value(match: optStr(i["match"]), name: str(i["name"]))
+        case "recordKey":
+            let kind: ShortcutKeyKind = ["escape": .escape, "tab": .tab, "modifier": .modifier][str(i["key"])] ?? .other
+            return ShortcutRecording.classify(kind, ctrl: bool(i["ctrl"]), alt: bool(i["alt"]), shift: bool(i["shift"]), meta: bool(i["meta"]),
+                                              altCounts: bool(i["altCounts"])).rawValue
         default: throw UnknownFunction(fn: fn)
         }
     }
