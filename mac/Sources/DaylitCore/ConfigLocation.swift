@@ -24,19 +24,29 @@ public struct ConfigLocation {
     }
 
     public var local: URL { home.appendingPathComponent(".config/daylit/config.json") }
-    /// The local file as it was when this Mac adopted the iCloud copy.
-    public var backup: URL { local.deletingLastPathComponent().appendingPathComponent("config.local-backup.json") }
-    /// Where the local file goes when turning iCloud off replaces it: a new name every time (a timestamp, and a
-    /// number when that is taken too), so an earlier backup is never overwritten.
-    public func newTurnOffBackup(now: Date = Date()) -> URL {
+    /// Where a copy of the local file goes before iCloud replaces or shadows it: `<prefix>-YYYYMMDD-HHMMSS.json`, and a
+    /// number when that name is taken, so an earlier backup is never overwritten.
+    public func newBackup(prefix: String, now: Date = Date()) -> URL {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyyMMdd-HHmmss"
         let dir = local.deletingLastPathComponent(), stamp = f.string(from: now)
-        var url = dir.appendingPathComponent("config.before-icloud-off-\(stamp).json"), n = 2
+        var url = dir.appendingPathComponent("\(prefix)-\(stamp).json"), n = 2
         while FileManager.default.fileExists(atPath: url.path) {
-            url = dir.appendingPathComponent("config.before-icloud-off-\(stamp)-\(n).json"); n += 1
+            url = dir.appendingPathComponent("\(prefix)-\(stamp)-\(n).json"); n += 1
         }
         return url
+    }
+    /// The local file as it was when this Mac adopted the iCloud copy.
+    public func newAdoptBackup(now: Date = Date()) -> URL { newBackup(prefix: "config.local-backup", now: now) }
+    /// The local file as it was when iCloud was turned off over it.
+    public func newTurnOffBackup(now: Date = Date()) -> URL { newBackup(prefix: "config.before-icloud-off", now: now) }
+
+    /// The local file's bytes: nil only when there is no file; any other read error throws, so a caller never
+    /// replaces or skips backing up a file it could not read.
+    func localBytes() throws -> Data? {
+        do { return try Data(contentsOf: local) }
+        catch let e as CocoaError where e.code == .fileReadNoSuchFile || e.code == .fileNoSuchFile { return nil }
+        catch { throw MoveError.localUnreadable(error.localizedDescription) }
     }
     public var iCloudDrive: URL { home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true) }
     public var iCloud: URL { iCloudDrive.appendingPathComponent("Daylit/config.json") }
@@ -192,17 +202,17 @@ public struct ConfigLocation {
         /// Nothing to copy: the file is created in iCloud Drive on the first save.
         case empty
         /// Another Mac put its settings there first. `backedUp`: the local file was different and is
-        /// kept as config.local-backup.json. `downloading`: the copy is still on its way to this Mac.
+        /// kept as config.local-backup-<time>.json. `downloading`: the copy is still on its way to this Mac.
         case adopted(backedUp: Bool, downloading: Bool)
     }
 
     /// Turns the switch on. The caller saves the switch only when this does not throw.
-    public func moveToICloud() throws -> Enabled {
+    public func moveToICloud(now: Date = Date()) throws -> Enabled {
         if override != nil { throw MoveError.overridden }
         guard iCloudAvailable else { throw MoveError.noICloudDrive }
         let fm = FileManager.default
         let there = Self.state(of: iCloud)
-        let mine = try? Data(contentsOf: local)
+        let mine = try localBytes()
         if there == .missing {
             guard let mine else { return .empty }
             try fm.createDirectory(at: iCloud.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -212,7 +222,7 @@ public struct ConfigLocation {
         // An evicted copy cannot be compared without waiting for it: keep the local file to be safe.
         var backedUp = false
         if let mine, there == .evicted || (try? Data(contentsOf: iCloud)) != mine {
-            try mine.write(to: backup, options: .atomic)
+            try mine.write(to: newAdoptBackup(now: now), options: .atomic)
             backedUp = true
         }
         return .adopted(backedUp: backedUp, downloading: there == .evicted)
@@ -242,10 +252,7 @@ public struct ConfigLocation {
             let fm = FileManager.default
             try fm.createDirectory(at: local.deletingLastPathComponent(), withIntermediateDirectories: true)
             // Only a file that is really not there may skip the backup; any other read error stops the switch.
-            var mine: Data?
-            do { mine = try Data(contentsOf: local) }
-            catch let e as CocoaError where e.code == .fileReadNoSuchFile || e.code == .fileNoSuchFile { mine = nil }
-            catch { throw MoveError.localUnreadable(error.localizedDescription) }
+            let mine = try localBytes()
             var backedUp = false
             if let mine, mine != d {
                 try mine.write(to: newTurnOffBackup(now: now), options: .atomic)

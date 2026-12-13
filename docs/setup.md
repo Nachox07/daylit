@@ -42,7 +42,7 @@ This page covers everything else: automatic mode, Home Assistant, permissions an
    [Microsoft's Credential Manager guide](https://support.microsoft.com/en-us/windows/security/credential-manager-in-windows)
 6. Keep your config, saved layouts and brightness corrections unless you want to erase them.
    On macOS, the local config is `~/.config/daylit/config.json`. Keep any
-   `~/.config/daylit/config.local-backup.json` too. If you set `DAYLIT_CONFIG`, keep the file it
+   `~/.config/daylit/config.local-backup-<time>.json` too. If you set `DAYLIT_CONFIG`, keep the file it
    points to even if it is inside a Daylit folder. If you use iCloud, deleting
    `~/Library/Mobile Documents/com~apple~CloudDocs/Daylit/config.json` removes the settings for
    other Macs that sync it. Keep `layouts.json` and `corrections.json` in

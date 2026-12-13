@@ -924,7 +924,7 @@ import DaylitCore
                 case .adopted(let backedUp, let downloading):
                     iCloudNote = "Using the settings already in iCloud Drive"
                         + (downloading ? " (downloading)" : "")
-                        + (backedUp ? ". This Mac's own are kept in ~/.config/daylit/config.local-backup.json." : ".")
+                        + (backedUp ? ". This Mac's own are kept in ~/.config/daylit as config.local-backup-<time>.json." : ".")
                 }
             } else {
                 switch try loc.moveToLocal() {
