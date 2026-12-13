@@ -81,6 +81,10 @@ line in both runners (every file in the folder runs, and one with no runner fail
 two apps disagree, README → *How it works* and docs/setup.md decide which one is right; fix the other one in the
 same change. Keep the platform-specific tests for what only one app has.
 
+Regenerate numeric boundary cases with `python3 -I scripts/generate-numeric-cases.py`. Both suites
+also load the documented config keys with non-default values and exercise load, edit, and reload
+through the production settings writers.
+
 ### UI snapshots (visual regression)
 
 Each app can draw its panel and on-screen indicator offscreen from fixed, made-up state (two
@@ -130,12 +134,18 @@ plain background so they look the same on every macOS version.
 
 ## Checks: local and CI
 
-`scripts/check.sh` runs the local checks on a Mac: the parity guard and its tests, `swift test`,
+`scripts/check.sh` runs the local checks on a Mac: the parity guard and its tests, documentation
+contracts and generated case freshness, `swift test`,
 `dotnet test`, and both builds with 0 warnings (a clean Mac compile, so a warning in a cached file is not
 missed). It also fails when a file that `.gitignore` matches is committed (build output, Python bytecode),
 or when the checks themselves rewrite a committed file; the `parity` workflow repeats the first check on every
 pull request. `--quick` skips the builds. It finds `dotnet` on the `PATH` or in `~/.dotnet`. On Windows, run the
 two `dotnet` commands above.
+
+The Ubuntu parity job checks documentation and generated cases and runs pinned actionlint and
+ShellCheck. When documenting a config key, put its name in backticks and qualify it with its parent
+when the context is ambiguous. Add a non-default example to `tests/parity/config-keys.json` for any
+new key. Keep the CLI table below in sync with both apps' help.
 
 For each affected platform, pull request CI compares UI snapshots and checks the universal Mac build or the
 Windows build on Windows, with 0 warnings. Shared build inputs run both jobs. Documentation-only changes
@@ -187,8 +197,22 @@ repository chores), so it stays out.
 
 ## CLI and debug switches
 
-Both apps: `--list-monitors` (JSON: monitors, the `match` to use, control method, brightness) and
-`--check-config` (JSON: problems, notes, which config entry matched which monitor; exit 0 = ok).
+| Command | Platform | Result |
+|---|---|---|
+| `--help \| -h` | Both | Show command-line help. |
+| `/?` | Windows | Show command-line help. |
+| `--list-monitors` | Both | Report monitors, their config match, control method and brightness as JSON. |
+| `--check-config` | Both | Report problems, notes and monitor matches as JSON. Exit 0 when valid. |
+| `--version` | Both | Print the installed version. |
+| `--display sleep` | Both | Put all screens to sleep. |
+| `--display list \| off <screen> \| on <screen>` | macOS | List screens or switch a screen's picture off or on. |
+| `--tv on \| off \| status` | macOS | Switch TV mode or report its state. |
+| `--screen add <width>x<height> [--hidpi] [--refresh <Hz>] [--force] \| list \| remove <number>` | macOS | Manage virtual screens. |
+| `--usb status \| off \| on` | macOS | Report USB Power status or switch the configured devices. |
+| `--render-snapshots <dir>` | Both | Render offscreen UI snapshots. |
+| `--compare-snapshots <baseline> <dir>` | Both | Compare UI snapshots. Exit 1 on a change. |
+| `--render-chart-frames <dir> [dark]` | macOS | Render brightness chart animation frames. |
+
 On Windows pipe them (`Daylit.exe --list-monitors | Out-String`) so the shell waits for the GUI app.
 
 macOS environment variables:

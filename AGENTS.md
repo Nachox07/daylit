@@ -96,7 +96,7 @@ never reports its level; the panel handles that once the user moves its slider.
 
 Windows `%APPDATA%\Daylit\config.json`, macOS `~/.config/daylit/config.json` (or in iCloud Drive
 when the user turned on *Keep settings in iCloud Drive*: `--check-config` prints the `path` in use). Every key is
-optional; [`config.example.json`](config.example.json) shows them all.
+optional; [`config.example.json`](config.example.json) shows a sample configuration.
 
 | `source` | needs | use when |
 |---|---|---|

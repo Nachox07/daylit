@@ -148,16 +148,22 @@ final class UsbSetupTests: XCTestCase {
         let before = """
         {
           "source": "sun",   "location": { "latitude": 51.4800000000000001, "longitude": 0.0 },
-          "monitors": [ { "match": "X", "day": 70.123456789012345678 } ],
+          "monitors": [ { "match": "X", "day": 70.123456789012345678, "label": "X\\u0020Y" } ],
           "usbSwitch": { "future": 1.10, "devices": ["0fd9:0070"], "name": "Old" },
           "checkUpdates": false
         }
         """
         let out = try edit(before, devices: [Self.mic, Self.webcam], name: " Webcam & Mic ")
-        XCTAssertTrue(out.contains("51.4800000000000001"))
-        XCTAssertTrue(out.contains("70.123456789012345678"))
-        XCTAssertTrue(out.contains(#""future": 1.10"#))
-        XCTAssertTrue(out.contains("\"source\": \"sun\",   \"location\""), "layout of untouched lines stays")
+        let expected = before.replacingOccurrences(of: #"["0fd9:0070"], "name": "Old""#,
+                                                   with: #"["0fd9:0070", "046d:085c"], "name": "Webcam & Mic""#)
+        XCTAssertEqual(Array(out.utf8), Array(expected.utf8))
+        let (original, originalError) = Config.parse(Data(before.utf8))
+        let (loaded, savedError) = Config.parse(Data(out.utf8))
+        XCTAssertNil(originalError)
+        XCTAssertNil(savedError)
+        XCTAssertEqual(loaded?.location?.latitude, original?.location?.latitude)
+        XCTAssertEqual(loaded?.monitors?.first?.day, original?.monitors?.first?.day)
+        XCTAssertEqual(try edit(out, devices: [Self.mic, Self.webcam], name: "Webcam & Mic"), out)
         let u = obj(out)["usbSwitch"] as! [String: Any]
         XCTAssertEqual(u["devices"] as? [String], [Self.mic, Self.webcam])
         XCTAssertEqual(u["name"] as? String, "Webcam & Mic")

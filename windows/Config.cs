@@ -151,6 +151,7 @@ sealed class Config {
     }
 
     static string? Validate(Config c) {
+        if (c.SleepScreens?.Delay is double delay && !double.IsFinite(delay)) return "config.json: sleepScreens.delay must be finite";
         if (c.HomeAssistant is { } h && !string.IsNullOrWhiteSpace(h.Url) &&
             (!Uri.TryCreate(h.Url, UriKind.Absolute, out var u) || (u.Scheme != "http" && u.Scheme != "https") || string.IsNullOrEmpty(u.Host)))
             return "config.json: homeAssistant.url is not an http(s) URL";
@@ -174,6 +175,7 @@ sealed class Config {
         foreach (var m in c.Monitors ?? [])
             if (m?.NightLights is double nlv && !(double.IsFinite(nlv) && nlv >= 0 && nlv <= 100))
                 return $"config.json: monitor \"{m.Match}\" nightLights is 0 to 100";
+        if (c.Monitors?.Any(m => m?.Contrast is double contrast && !double.IsFinite(contrast)) == true) return "config.json: monitor contrast must be finite";
         foreach (var m in c.Monitors ?? [])
             foreach (var (key, pv) in new[] { ("colorPreset", m?.ColorPreset), ("colorPresetDark", m?.ColorPresetDark) })
                 if (pv is int pr && !ColorRule.ValidPreset(pr)) return $"config.json: monitor \"{m!.Match}\" {key} is a whole number 0 to 255";
