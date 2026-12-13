@@ -23,9 +23,16 @@ import VirtualDisplay
         Run it from the app bundle: ~/Applications/Daylit.app/Contents/MacOS/Daylit --list-monitors
         """
 
-    static func run(_ args: [String]) -> Int32? {
-        // Launch Services may pass -psn_… or -NSDocumentRevisionsDebugMode; only our flags count.
-        guard let cmd = args.first?.lowercased(), ["--list-monitors", "--check-config", "--render-snapshots", "--compare-snapshots", "--render-chart-frames", "--version", "--tv", "--screen", "--display", "--usb", "--help", "-h"].contains(cmd) else { return nil }
+    static func run(_ launchArgs: [String]) -> Int32? {
+        // Launch Services may pass -psn_… or -NS… / -Apple… pairs: CliArgs drops them. Any other unknown flag, a missing
+        // or an extra argument is a usage error (stderr, exit 2), never a silent start of the app.
+        switch CliArgs.classify(launchArgs) {
+        case .app: return nil
+        case .usage: FileHandle.standardError.write(Data((help + "\n").utf8)); return 2
+        case .command: break
+        }
+        let args = CliArgs.withoutLaunchArguments(launchArgs)
+        guard let cmd = args.first?.lowercased() else { return nil }
         if cmd == "--tv" { return TVClient.run(Array(args.dropFirst())) }   // talks to the running app; needs no app object
         if cmd == "--screen" { return ScreenClient.run(Array(args.dropFirst())) }   // like --tv: talks to the running app
         if cmd == "--display" { return DisplayOffClient.run(Array(args.dropFirst())) }   // like --tv: talks to the running app
@@ -36,13 +43,10 @@ import VirtualDisplay
         case "--list-monitors": return emit(listMonitors(), 0)
         case "--check-config": let (j, ok) = checkConfig(); return emit(j, ok ? 0 : 1)
         case "--render-snapshots":
-            guard args.count >= 2 else { print(help); return 2 }
             return Snapshots.render(to: URL(fileURLWithPath: args[1]))
         case "--render-chart-frames":
-            guard args.count >= 2 else { print(help); return 2 }
             return Snapshots.chartFrames(to: URL(fileURLWithPath: args[1]), dark: args.count > 2 && args[2] == "dark")
         case "--compare-snapshots":
-            guard args.count >= 3 else { print(help); return 2 }
             return Snapshots.compare(baseline: URL(fileURLWithPath: args[1]), current: URL(fileURLWithPath: args[2]))
         default: print(help); return 0
         }

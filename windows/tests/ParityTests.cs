@@ -32,6 +32,7 @@ public class ParityTests {
         ["config-keys.json"] = ConfigKeys,
         ["config-roundtrip.json"] = ConfigRoundTrip,
         ["numeric-inputs.json"] = NumericInputs,
+        ["cli-args.json"] = CliArgsCases,
     };
 
     /// Catch fixtures that are missing or have no runner.
@@ -292,8 +293,23 @@ public class ParityTests {
             case "targetIndex":
                 return TurnOffTarget.Index(OptStr(i["target"]), OptStr(i["label"]), i["others"]!.AsArray().Select(Str).ToList(), i["names"]!.AsArray().Select(Str).ToList());
             case "targetValue": return TurnOffTarget.Value(OptStr(i["match"]), Str(i["name"]));
+            case "recordKey": {
+                var kind = Str(i["key"]) switch { "escape" => ShortcutKeyKind.Escape, "tab" => ShortcutKeyKind.Tab, "modifier" => ShortcutKeyKind.Modifier, _ => ShortcutKeyKind.Other };
+                var act = ShortcutRecording.Classify(kind, Bool(i["ctrl"]), Bool(i["alt"]), Bool(i["shift"]), Bool(i["meta"]), Bool(i["altCounts"]));
+                return act switch {
+                    ShortcutKeyAction.Record => "record", ShortcutKeyAction.Cancel => "cancel", ShortcutKeyAction.MoveFocus => "moveFocus",
+                    ShortcutKeyAction.Ignore => "ignore", ShortcutKeyAction.RejectShift => "rejectShift", _ => "rejectNoModifier",
+                };
+            }
             default: throw new UnknownFunction(fn);
         }
+    }
+
+    static JsonNode? CliArgsCases(string fn, JsonObject i) {
+        var args = i["args"]!.AsArray().Select(Str).ToArray();
+        if (fn is not ("mac" or "windows")) throw new UnknownFunction(fn);
+        return CliArgs.Classify(args, windows: fn == "windows") switch {
+            CliDecision.App => "app", CliDecision.Command => "command", _ => "usage" };
     }
 
     static JsonNode? VolumeCases(string fn, JsonObject i) {

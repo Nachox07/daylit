@@ -28,3 +28,38 @@ public class ShortcutListTests {
         Assert.DoesNotContain(ShortcutList.Rows(true, true, null), r => r.Shortcut == FixedShortcut.Usb);
     }
 }
+
+public class ShortcutRecordingFocusTests {
+    // A box starts recording when it takes the focus: the state after a sequence of focus moves and keys.
+    static int? Recording(int clicked, params ShortcutKeyAction[] keys) {
+        int? recording = clicked;
+        foreach (var k in keys) {
+            if (recording is not { } box) break;
+            var to = ShortcutRecording.FocusAfter(k, box, 3);
+            recording = to;
+        }
+        return recording;
+    }
+
+    [Fact]
+    public void EscapeLeavesEveryBoxSoNothingIsRecording() {
+        Assert.Null(Recording(0, ShortcutKeyAction.Cancel));
+        Assert.Null(Recording(1, ShortcutKeyAction.Cancel));
+        Assert.Null(Recording(2, ShortcutKeyAction.Cancel));
+    }
+
+    [Fact]
+    public void KeysAfterEscapeRecordIntoNoBox() {
+        // click Brighter, Escape, then a combination: no box has the focus, so none records it
+        Assert.Null(Recording(0, ShortcutKeyAction.Cancel, ShortcutKeyAction.Record));
+    }
+
+    [Fact]
+    public void TabMovesToTheNextBoxAndOutOfTheLast() {
+        Assert.Equal(1, Recording(0, ShortcutKeyAction.MoveFocus));
+        Assert.Null(Recording(2, ShortcutKeyAction.MoveFocus));
+    }
+
+    [Fact]
+    public void RecordingKeepsTheFocusOnItsBox() => Assert.Equal(1, Recording(1, ShortcutKeyAction.Record, ShortcutKeyAction.RejectShift));
+}

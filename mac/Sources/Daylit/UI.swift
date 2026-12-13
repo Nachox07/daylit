@@ -499,6 +499,8 @@ struct ShortcutsPane: View {
     @State var recording: Int? = nil     // 0 up, 1 down, 2 light/dark
     @State var error: String? = nil
     @State var monitor: Any? = nil
+    /// Which box has the keyboard focus: recording ends when it moves away (Tab, a click elsewhere, the window closing).
+    @FocusState var focused: Int?
     /// The list of fixed shortcuts (ShortcutList.rows), made by the caller from the model's current state.
     let fixedRows: [ShortcutRow]
     /// True while the Accessibility permission for the keyboard's brightness keys is missing.
@@ -552,6 +554,7 @@ struct ShortcutsPane: View {
             }
         }
         .onDisappear { stop() }
+        .onChange(of: focused) { _, now in if let r = recording, now != r { stop() } }
     }
 
     /// "Turn Off shortcut acts on": the screen with the active window, or one chosen monitor (it is then toggled on its own).
@@ -571,10 +574,13 @@ struct ShortcutsPane: View {
     }
 
     func box(_ i: Int, _ c: HotKeys.Combo) -> some View {
-        Button { start(i) } label: {
+        Button { focused = i; start(i) } label: {
             Text(recording == i ? "Press keys…" : c.text).frame(minWidth: 140).monospaced()
         }
+        .focused($focused, equals: i)
         .accessibilityLabel(["Brighter shortcut", "Dimmer shortcut", "Light or dark mode shortcut"][i])
+        .accessibilityValue(c.text)   // the saved combination, also while recording
+        .accessibilityHint(recording == i ? "Recording: press the new combination, or Escape to cancel" : "Activate to record a new combination")
     }
 
     /// Tries the three combinations together: a clash with a fixed shortcut or one another app owns is reported and the saved ones stay.
@@ -601,18 +607,23 @@ struct ShortcutsPane: View {
         HotKeys.shared.editing = true; HotKeys.shared.unregister()   // so pressing the current keys records them instead of firing
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
             let f = e.modifierFlags
-            if f.contains(.shift) {
+            let kind: ShortcutKeyKind = Int(e.keyCode) == kVK_Escape ? .escape : Int(e.keyCode) == kVK_Tab ? .tab : .other
+            switch ShortcutRecording.classify(kind, ctrl: f.contains(.control), alt: f.contains(.option), shift: f.contains(.shift),
+                                              meta: f.contains(.command), altCounts: false) {
+            case .cancel: stop(); error = nil; return nil   // the saved shortcut stays
+            case .moveFocus: stop(); return e               // the system moves the focus (Shift+Tab goes back)
+            case .ignore: return nil
+            case .rejectShift:
                 error = recording == 2 ? "Leave ⇧ out: Brighter and Dimmer use it for steps of 1." : "Leave ⇧ out: it is added automatically for steps of 1."
                 return nil
+            case .rejectNoModifier: error = "Use ⌃ or ⌘ with the key, so it does not clash with typing."; return nil
+            case .record: break
             }
-            if !f.contains(.control) && !f.contains(.command) { error = "Use ⌃ or ⌘ with the key, so it does not clash with typing."; return nil }
             var mods: UInt32 = 0
             if f.contains(.control) { mods |= UInt32(controlKey) }
             if f.contains(.option) { mods |= UInt32(optionKey) }
             if f.contains(.command) { mods |= UInt32(cmdKey) }
-            let names: [Int: String] = [kVK_UpArrow: "↑", kVK_DownArrow: "↓", kVK_LeftArrow: "←", kVK_RightArrow: "→",
-                                        kVK_PageUp: "⇞", kVK_PageDown: "⇟", kVK_Home: "↖", kVK_End: "↘"]
-            let ch = names[Int(e.keyCode)] ?? (e.charactersIgnoringModifiers ?? "?").uppercased()
+            let ch = ShortcutRecording.keyName(code: Int(e.keyCode), characters: e.charactersIgnoringModifiers)
             let c = HotKeys.Combo(key: UInt32(e.keyCode), mods: mods, char: ch)
             let which = recording
             switch which { case 0: apply(c, down, theme); case 1: apply(up, c, theme); default: apply(up, down, c) }
