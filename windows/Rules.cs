@@ -1246,3 +1246,24 @@ public static class Warmth {
         return (Round4(d * f.r), Round4(d * f.g), Round4(d * f.b));
     }
 }
+
+/// Whose ramp is on a screen name right now. A saved original ramp belongs to a monitor (its device path), not to a
+/// DISPLAYn name: after a dock swap the name of one monitor can be another's, and a `Display` captured before the swap
+/// still carries the old name. Before an original is saved from, or put back on, that name, the monitor behind the name
+/// in a fresh listing must be the one the ramp is for. Anything else (another monitor, or no answer) means leave the
+/// display alone: never save over another monitor's original, never put one monitor's ramp on another.
+public static class RampOwner {
+    public enum Holder { Same, Other, Gone }
+    /// `now`: the active displays as (device path, screen name). Gone: `key` is not listed under `gdi` and no other
+    /// monitor holds the name either (or the listing is empty).
+    public static Holder Check(string key, string gdi, IEnumerable<(string Key, string Gdi)> now) {
+        bool other = false;
+        foreach (var (k, g) in now) {
+            if (g != gdi) continue;
+            if (k == key) return Holder.Same;
+            other = true;
+        }
+        return other ? Holder.Other : Holder.Gone;
+    }
+    public static bool MayTouch(Holder h) => h == Holder.Same;
+}

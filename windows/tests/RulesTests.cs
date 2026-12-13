@@ -1368,3 +1368,30 @@ public class SdrWhiteTests {
         Assert.False(SdrWhite.IsHdr(null, 0));
     }
 }
+
+public class RampOwnerTests {
+    static readonly (string Key, string Gdi)[] AfterSwap = { ("path-B", @"\\.\DISPLAY2"), ("path-A", @"\\.\DISPLAY3") };
+
+    [Fact] public void ARampIsOnlyTouchedWhenTheSameMonitorStillHoldsTheName() =>
+        Assert.Equal(RampOwner.Holder.Same, RampOwner.Check("path-A", @"\\.\DISPLAY3", AfterSwap));
+
+    [Fact] public void ANameThatNowBelongsToAnotherMonitorIsNotTheMonitorTheRampWasSavedFor() =>
+        Assert.Equal(RampOwner.Holder.Other, RampOwner.Check("path-A", @"\\.\DISPLAY2", AfterSwap));
+
+    [Fact] public void AMonitorThatIsNoLongerActiveHasNoHolder() =>
+        Assert.Equal(RampOwner.Holder.Gone, RampOwner.Check("path-A", @"\\.\DISPLAY3", new[] { ("path-B", @"\\.\DISPLAY2") }));
+
+    [Fact] public void AnEmptyListingIsNoAnswerSoNothingIsTouched() =>
+        Assert.Equal(RampOwner.Holder.Gone, RampOwner.Check("path-A", @"\\.\DISPLAY3", Array.Empty<(string, string)>()));
+
+    [Fact] public void TwoMonitorsSharingOneNameInDuplicateModeBothCountAsHoldingIt() {
+        var dup = new[] { ("path-A", @"\\.\DISPLAY1"), ("path-B", @"\\.\DISPLAY1") };
+        Assert.Equal(RampOwner.Holder.Same, RampOwner.Check("path-B", @"\\.\DISPLAY1", dup));
+    }
+
+    [Fact] public void OnlyTheSameMonitorMayHaveItsRampSavedOrRestored() {
+        Assert.True(RampOwner.MayTouch(RampOwner.Holder.Same));
+        Assert.False(RampOwner.MayTouch(RampOwner.Holder.Other));
+        Assert.False(RampOwner.MayTouch(RampOwner.Holder.Gone));
+    }
+}

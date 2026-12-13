@@ -423,6 +423,16 @@ static class Gamma {
     static readonly Dictionary<string, ushort[]> pending = new();   // originals still to put back: a crashed run's, or an unplugged monitor's
     static readonly string File_ = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Daylit", "gamma.json");
 
+    /// The monitor behind `d.Gdi` right now is `d` (a fresh listing, RampOwner). A `Display` captured before a dock swap still
+    /// carries the old name, which can be another monitor's by now: its ramp is then neither read as an original nor written to.
+    static bool Behind(Display d, string doing) {
+        Display[] now;
+        try { now = Native.ActiveDisplays().ToArray(); } catch { now = Array.Empty<Display>(); }
+        var who = RampOwner.Check(d.Key, d.Gdi, now.Select(x => (x.Key, x.Gdi)));
+        if (RampOwner.MayTouch(who)) return true;
+        Log.Write($"gamma: {d.Gdi} " + (who == RampOwner.Holder.Other ? "now belongs to another monitor" : "is not listed for this monitor any more") + $"; its ramp is left alone ({doing})");
+        return false;
+    }
     static bool Get(string gdi, ushort[] ramp) => With(gdi, dc => GetDeviceGammaRamp(dc, ramp));
     static bool With(string gdi, Func<IntPtr, bool> f) {
         IntPtr dc = CreateDCW("DISPLAY", gdi, null, IntPtr.Zero);
@@ -490,6 +500,7 @@ static class Gamma {
         if (factor >= 1 && IsNeutral(tint)) return Restore(d) ? Put.Ok : Put.Error;
         if (d.Hdr) return Put.Error;
         if (stopped.Contains(key)) return Put.Stopped;
+        if (!Behind(d, "write")) return Put.Error;   // before the original is read or any ramp is put on
         bool fresh = false;
         if (!saved.TryGetValue(key, out var orig)) {
             // A ramp left by a crashed run is the original: what the display holds now is already dimmed. It stays in `pending`
@@ -532,6 +543,7 @@ static class Gamma {
         lock (gate) {
             string key = d.Key;
             if (!saved.TryGetValue(key, out var orig)) { applied.Remove(key); at.Remove(key); tintWanted.Remove(key); tintIn.Remove(key); return true; }
+            if (!Behind(d, "restore")) return false;   // the original stays saved for its own monitor
             if (Install(d.Gdi, orig) != Put.Ok) return false;   // kept (and in the file) until it is verified back
             saved.Remove(key); applied.Remove(key); at.Remove(key); tintWanted.Remove(key); tintIn.Remove(key); Persist();
             return true;
@@ -609,6 +621,8 @@ static class Gamma {
             var now = new ushort[Size];
             if (!Get(d.Gdi, now)) return false;
             if (Close(now, Scaled(orig, f, t))) return true;
+            // A ramp that is not ours may be another monitor's, read through a name it took over: never adopted as this one's original.
+            if (!Behind(d, "verify")) return false;
             // Another program replaced the ramp. The first time it counts as the display's new original and the factors go
             // on top; if it changes again within 10 minutes Daylit stops changing this display rather than fight.
             if (!ours) {
