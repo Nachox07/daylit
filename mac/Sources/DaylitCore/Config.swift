@@ -117,7 +117,7 @@ public struct Config: Decodable {
     }
 
     /// The config in the file's text, or nil when it is not valid JSON for a config, plus the problem to show.
-    static func parse(_ d: Data) -> (Config?, String?) {
+    public static func parse(_ d: Data) -> (Config?, String?) {
         let c: Config
         do { c = try JSONDecoder().decode(Config.self, from: ConfigText.relaxed(d)) }
         catch { return (nil, "config.json is not valid: \(Self.describe(error))") }
@@ -236,6 +236,62 @@ public enum MonitorMatch {
             best = (i, t.utf16.count)
         }
         return best?.index
+    }
+
+    /// A short, stable part of a monitor's name: the model ("AW3821DW") rather than the brand.
+    public static func suggest(_ name: String) -> String {
+        name.split(separator: " ").last { t in t.contains(where: \.isNumber) && t.contains(where: \.isLetter) }.map(String.init) ?? name
+    }
+
+    /// Connected monitors that save into the same config entry (the one that matches them, or the one Save would create for
+    /// the same suggested match), as lists of positions in `names`, in the order each entry is first seen. Settings shows one
+    /// card for each, so no card is a copy whose edits are dropped.
+    public static func groups(names: [String], matches: [String]) -> [[Int]] {
+        var keys: [String] = [], members: [String: [Int]] = [:]
+        for (i, n) in names.enumerated() {
+            let key = entryKey(name: n, matches: matches)
+            if members[key] == nil { keys.append(key) }
+            members[key, default: []].append(i)
+        }
+        return keys.compactMap { members[$0] }
+    }
+
+    /// What a connected monitor saves into: its config entry (named by its match, not its position, so it does not move when the file
+    /// is edited), or the entry Save would create for it. Stable while a monitor is plugged in and out.
+    public static func entryKey(name: String, matches: [String]) -> String {
+        if let i = best(name: name, matches: matches) { return "entry " + matches[i].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        return "new " + suggest(name).lowercased()
+    }
+
+    /// The match each card's entry would be created with (one name per card; `existing` the file's matches). It is the model, unless that
+    /// would let one new entry take over another display: the entry that matches a display with the longest match wins, so an entry whose
+    /// match is also in another display's name, and not shorter than that display's own entry, gets the full name (and the other display's
+    /// new entry too, so its own stays the longest).
+    public static func newEntryMatches(names: [String], existing: [String]) -> [String] {
+        var m = names.map(suggest)
+        var full = [Bool](repeating: false, count: names.count)
+        let hasEntry = names.map { best(name: $0, matches: existing) != nil }
+        func ownLength(_ j: Int) -> Int { best(name: names[j], matches: existing).map { existing[$0].trimmingCharacters(in: .whitespacesAndNewlines).utf16.count } ?? m[j].utf16.count }
+        var changed = true, rounds = 0
+        while changed, rounds < names.count + 2 {
+            changed = false; rounds += 1
+            for i in names.indices where !hasEntry[i] {
+                for j in names.indices where j != i && names[j].lowercased() != names[i].lowercased() {
+                    guard names[j].range(of: m[i], options: .caseInsensitive) != nil, ownLength(j) <= m[i].utf16.count else { continue }
+                    if !hasEntry[j], !full[j] { m[j] = names[j]; full[j] = true; changed = true }
+                    else if !full[i] { m[i] = names[i]; full[i] = true; changed = true }
+                }
+            }
+        }
+        return m
+    }
+
+    /// The title of the card for monitors sharing an entry: "Model ×2" for the same model, the names joined otherwise.
+    public static func cardTitle(_ names: [String]) -> String {
+        var seen = Set<String>(), unique: [String] = []
+        for n in names where seen.insert(n.lowercased()).inserted { unique.append(n) }
+        if unique.count == 1 { return names.count > 1 ? "\(unique[0]) ×\(names.count)" : unique[0] }
+        return unique.joined(separator: " + ")
     }
 }
 

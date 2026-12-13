@@ -147,8 +147,12 @@ enum SettingsPane: String, CaseIterable, Identifiable {
 }
 
 struct MonitorDraft: Identifiable {
-    let id: String                 // display uuid
-    let name: String
+    var id: String                 // display uuid (of the first connected monitor that shares this card)
+    var matchText = ""            // the entry's match as the file writes it, or the match Save creates it with: what the draft's values are written under
+    var entry = ""                 // the config entry the card saves into (MonitorMatch.entryKey): what the draft belongs to, whichever monitors are connected
+    var name: String
+    var cardTitle = ""            // the card's title: the name, or "Model ×2" for identical monitors sharing one config entry
+    var count = 1                  // connected monitors this card stands for
     var label: String
     var day, blindDown, night: Double
     let haLevels: Bool             // Home Assistant helpers set these levels
@@ -170,8 +174,7 @@ struct MonitorDraft: Identifiable {
     var colorNames: [String] = []  // display profiles to pick from; empty: no pickers, and the file's color keys are kept
     var colorProfile: String? = nil, colorProfileDark: String? = nil   // nil = leave the profile alone
     var colorByAppearance = false  // one profile for light mode and one for dark
-    var colorShared = false        // another monitor shown here uses the same config entry: its color choices are saved for the first only
-    var warmthOff = false          // a shared entry, or a name that overlaps another monitor's: no warmth box (set it in config.json)
+    var warmthOff = false          // a name that overlaps another monitor's: no warmth box (set it in config.json)
     var colorPreset: Int? = nil, colorPresetDark: Int? = nil   // kept as loaded: color presets are set on Windows only
 
     /// The Evening warmth slider's position: the text as a number (empty or not a number is 0 = Off), kept to 0–100.
@@ -181,13 +184,27 @@ struct MonitorDraft: Identifiable {
     }
     /// What the user can type here, as text (not the installed profile names, which arrive after the window opens).
     var signature: String {
-        [id, label, "\(day)", "\(blindDown)", "\(night)", contrast, nightLights, dimBelow, "\(softwareDim)", warmth, "\(warmthNightOnly)",
+        [entry, label, "\(day)", "\(blindDown)", "\(night)", contrast, nightLights, dimBelow, "\(softwareDim)", warmth, "\(warmthNightOnly)",
          colorProfile ?? "-", colorProfileDark ?? "-", "\(colorByAppearance)"].joined(separator: "/")
     }
     /// A value the "More" group holds is set: the group starts open, so a set value is never hidden.
     var moreHasValue: Bool {
         !contrast.isEmpty || !dimBelow.isEmpty || !warmth.isEmpty || colorProfile != nil || colorProfileDark != nil || colorPreset != nil || colorPresetDark != nil || colorByAppearance
     }
+}
+
+/// Why Settings is asking whether to keep the typed edits.
+enum FileConflict: Equatable {
+    case reloadAsked
+    /// Save found values the file changed that the user changed too (or a monitor whose entry changed): every one of them, asked once.
+    case fields([ConfigConflict])
+}
+
+/// What the window's close guard asks the open Settings view (the window delegate cannot see the view's state).
+@MainActor final class SettingsSession {
+    static let shared = SettingsSession()
+    var dirty = false
+    var saveAndClose: (() -> Void)?
 }
 
 struct SettingsView: View {
@@ -211,16 +228,26 @@ struct SettingsView: View {
     @State private var tvLoaded: [String: String] = [:]   // the file's text, so an untouched box keeps the file's value
     @State private var tvHiDPI = true
     @State private var tvHiDPILoaded: Bool? = nil
-    @State private var usbConfig: UsbSwitchConfig? = nil   // the file's usbSwitch block; Settings → USB Power saves it by itself
+    @State private var usbConfig: UsbSwitchConfig? = nil   // the file's usbSwitch block
+    @State private var usb = UsbDraft()   // the USB Power selection being edited: part of the draft, kept when another page is shown
     @State private var usbFooter: UsbFooter? = nil   // what the USB Power pane wants its footer button to say
     @State private var usbSaveTick = 0   // bumped when that button is pressed
-    @State private var usbThenSave = false   // the one Save was pressed with other pages edited too: USB first, then the rest
+    @State private var usbWanted = false   // a Save is waiting for the USB page to check its selection
+    @State private var usbStaged: (devices: [String], name: String)? = nil   // the selection the USB page approved: written with the rest, in one write
+    @State private var saveClosing = false   // the window closes when the save is done
+    @State private var answered: (conflicts: [ConfigConflict], keepMine: Bool)? = nil   // the user's answer to the conflicts shown
+    @State private var usbAutoSave = false   // Save was pressed on another page: the USB page starts the save as soon as it can
     @State private var checkUpdatesOn = true   // what the file said; General applies a change at once (Daylit.setCheckUpdates)
     @State private var sleepDelay = SleepScreensRule.defaultDelay   // Sleep Screens, what the file said; General applies a change at once
     @State private var sleepWake = true
     @State private var turnOffTarget: String? = nil   // what the file said; Keyboard Shortcuts applies a change at once (setTurnOffTarget)
     @State private var moreOpen: Set<String> = []   // monitors whose "More" is open (open from the start when one of its values is set)
     @State private var loadedSignature = ""         // the draft as load left it: a different one is an unsaved edit
+    @State private var loadedMonitors: [String: String] = [:]   // each card's signature as it was loaded, by entry (monitors come and go while the window is open)
+    @State private var baselineData: Data? = nil   // the file as the form last loaded it, card by card: what each edited value is compared with
+    @State private var loadedEdit: SettingsEdit? = nil   // what the form wrote as it was loaded: what a three-way merge compares the form against
+    @State private var loadProblem: String? = nil   // why the file did not load cleanly: Save is off until it does
+    @State private var fileConflict: FileConflict? = nil   // the file changed (or a reload was asked) while there are unsaved edits
     @StateObject private var virtualDraft = VirtualScreenDraft()
     @State private var opened: ConfigLocation.Opened = .file(nil)
     @State private var error: String? = nil
@@ -229,6 +256,7 @@ struct SettingsView: View {
     @State private var tokenStored = false
     @State private var locating = false
     let close: () -> Void
+    var requestClose: (() -> Void)? = nil    // the window's own close (asks about unsaved edits); snapshots have none
     var file: URL? = nil                     // snapshots pass a made-up file
     var screens: ScreenModes? = nil          // snapshots pass made-up displays
     var layoutScreens: ScreenLayouts? = nil  // and made-up layouts
@@ -272,6 +300,7 @@ struct SettingsView: View {
             Divider()
             VStack(spacing: 0) {
                 Text(current.title).font(.headline).frame(maxWidth: .infinity).frame(height: 28)
+                banner
                 detail.formStyle(.grouped)
                     .scrollIndicators(Self.fixedNow != nil ? .never : .automatic)   // snapshots: no overlay scrollbar that comes and goes
                 footer
@@ -280,7 +309,13 @@ struct SettingsView: View {
         }
         .ignoresSafeArea(edges: .top)
         .frame(width: 760, height: height)
-        .onAppear(perform: load)
+        .onAppear {
+            load()
+            SettingsSession.shared.saveAndClose = { saveAll(closing: true) }
+        }
+        .onDisappear { SettingsSession.shared.saveAndClose = nil; SettingsSession.shared.dirty = false }
+        .onChange(of: dirty, initial: true) { _, d in SettingsSession.shared.dirty = d }
+        .onChange(of: m.mons.map(\.uuid)) { _, _ in refreshMonitors() }   // a monitor plugged in (or out) while the window is open
         .onReceive(NotificationCenter.default.publisher(for: .daylitTokenSaved)) { _ in
             tokenStored = Self.fixedTokenStored ?? HAClient.tokenStored(m.config.homeAssistant?.tokenName ?? "daylit-home-assistant")
         }
@@ -301,7 +336,7 @@ struct SettingsView: View {
     var draftSignature: String {
         let numbers = { (d: [String: String]) in d.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",") }
         return [source, lat, lon, haURL, autoSwitch, sun, cover, lights, daylightSensor, String(themeRoom),
-                numbers(tune), numbers(tvText), String(tvHiDPI), monitors.map(\.signature).joined(separator: ";")].joined(separator: "|")
+                numbers(tune), numbers(tvText), String(tvHiDPI)].joined(separator: "|")
     }
     /// The live-updates line for what is running now (PushRule.statusLine).
     var pushStatus: String {
@@ -309,7 +344,14 @@ struct SettingsView: View {
                             tokenStored: tokenStored, addressApproved: Self.fixedAddressApproved ?? TokenGate.allows(m.config.homeAssistant), rejected: m.push.problem != nil, connected: m.push.healthy, onBattery: m.onBattery,
                             pollSeconds: m.config.tuned.pollSeconds, batteryPollSeconds: m.config.tuned.batteryPollSeconds)
     }
-    var dirty: Bool { !loadedSignature.isEmpty && draftSignature != loadedSignature }
+    /// A monitor card differs from how it was loaded (a card that came with a monitor plugged in later starts clean).
+    var monitorsDirty: Bool { monitors.contains { loadedMonitors[$0.entry] != $0.signature } }
+    /// Something typed in the pages that save with Save.
+    var settingsDirty: Bool { !loadedSignature.isEmpty && (draftSignature != loadedSignature || monitorsDirty) }
+    var usbDirty: Bool { usb.changed }
+    /// Anything the window would lose on Close: the typed pages and the USB Power selection.
+    var dirty: Bool { settingsDirty || usbDirty }
+    var canSave: Bool { SettingsRule.canSave(problem: loadProblem, fileConflict: fileConflict != nil) }
 
     @ViewBuilder var detail: some View {
         switch current {
@@ -321,7 +363,7 @@ struct SettingsView: View {
         case .resolution: ResolutionPane(c: screens ?? .shared)
         case .layouts: LayoutsPane(c: layoutScreens ?? .shared)
         case .virtual: virtualPane
-        case .usb: UsbSwitchPane(config: usbConfig, monitors: m.mons.map(\.name), save: saveUsb, footer: $usbFooter, saveTick: usbSaveTick, done: usbSaveDone, fixedInventory: usbFixed?.inventory, fixedInstalled: usbFixed?.installed, fixedVerdict: usbFixed?.verdict)
+        case .usb: UsbSwitchPane(config: usbConfig, draft: $usb, monitors: m.mons.map(\.name), save: stageUsb, footer: $usbFooter, saveTick: usbSaveTick, autoSave: $usbAutoSave, done: usbSaveDone, fixedInventory: usbFixed?.inventory, fixedInstalled: usbFixed?.installed, fixedVerdict: usbFixed?.verdict)
         case .shortcuts:
             ShortcutsPane(up: HotKeys.shared.up, down: HotKeys.shared.down, theme: HotKeys.shared.theme,
                           fixedRows: ShortcutList.rows(inputSwitching: m.inputSwitchingSetUp, volume: m.mons.contains { $0.volume != nil },
@@ -340,24 +382,70 @@ struct SettingsView: View {
             else if let note { Text(note).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
             Spacer()
             if current.appliesAtOnce {
-                // Nothing on this page waits for Save. Edits typed on another page still do, so Close never drops them silently.
-                Text(current == .usb ? (dirty ? "Changes here wait for Save. Other pages have unsaved changes." : "Changes here wait for Save.") : dirty ? "This page applies right away. Other pages have unsaved changes." : "Changes apply right away.").font(.callout).foregroundStyle(.secondary)
-                Button("Close", action: close).keyboardShortcut(.cancelAction)
-                if current == .usb, let u = usbFooter, dirty, u.pending {
-                    // One Save only: it writes the USB selection first, then the other pages' edits, so neither is dropped.
-                    Button("Save") { usbThenSave = true; usbSaveTick += 1 }.disabled(!u.enabled)
-                } else {
-                    if current == .usb, let u = usbFooter { Button(u.title) { usbSaveTick += 1 }.disabled(!u.enabled) }
-                    if dirty { Button("Save", action: save) }
-                }   // no default action: Return answers a Keep / Go Back question on the screen pages
+                // Nothing on this page waits for Save (USB Power does). Edits on another page still do, so Close never drops them silently.
+                Text(current == .usb ? (settingsDirty ? "Changes here wait for Save. Other pages have unsaved changes." : "Changes here wait for Save.") : dirty ? "This page applies right away. Other pages have unsaved changes." : "Changes apply right away.").font(.callout).foregroundStyle(.secondary)
+                Button("Close", action: askClose).keyboardShortcut(.cancelAction)
+                if dirty { Button(saveTitle) { saveAll(closing: settingsDirty) }.disabled(!saveEnabled) }   // no default action: Return answers a Keep / Go Back question on the screen pages
             } else {
-                Button("Cancel", action: close).keyboardShortcut(.cancelAction)
-                Button("Save", action: save).keyboardShortcut(.defaultAction)
+                Button("Cancel", action: askClose).keyboardShortcut(.cancelAction)
+                Button("Save") { saveAll(closing: true) }.keyboardShortcut(.defaultAction).disabled(!saveEnabled)
             }
         }
         .padding(.horizontal, 20).padding(.vertical, 12)
         .background(.bar)
         .overlay(alignment: .top) { Divider() }
+    }
+
+    /// One Save for every page: on USB Power with only that page edited it says what it will do ("Remove USB Power").
+    var saveTitle: String { current == .usb && !settingsDirty ? (usbFooter?.title ?? "Save") : "Save" }
+    /// Save needs a config that loaded cleanly and no open question about a changed file; on USB Power also a selection that can be saved.
+    var saveEnabled: Bool { canSave && !(current == .usb && usbDirty && usbFooter?.enabled != true) }
+
+    func askClose() { (requestClose ?? close)() }
+
+    /// The banner above the page: the file changed under unsaved edits (keep them or reload), or the file did not load cleanly.
+    @ViewBuilder var banner: some View {
+        if let c = fileConflict {
+            switch c {
+            case .fields(let list):
+                conflictBanner(list)
+            default:
+                bannerRow("Reloading config.json discards your unsaved edits.", first: ("Reload", discardAndReload), second: ("Keep Editing", { fileConflict = nil }))
+            }
+        } else if let text = SettingsRule.problemBanner(loadProblem) {
+            bannerRow(text + ". Saving is off until it loads cleanly.", first: ("Open File", { m.openConfig() }), second: ("Reload", reloadConfig))
+        }
+    }
+
+    /// Every conflict, in a scrolling list (there may be many), with the two answers. The answer covers only these.
+    func conflictBanner(_ list: [ConfigConflict]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("config.json changed on disk where you made changes too:", systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.orange)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) { ForEach(Array(list.enumerated()), id: \.offset) { _, c in Text(c.text).font(.callout).foregroundStyle(.secondary) } }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: 90)
+            HStack {
+                Spacer()
+                Button("Use the File's") { answer(list, keepMine: false) }
+                Button("Save Mine") { answer(list, keepMine: true) }
+            }
+        }
+        .padding(.horizontal, 20).padding(.vertical, 10)
+        .background(Color.orange.opacity(0.12))
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    func bannerRow(_ text: String, first: (String, () -> Void), second: (String, () -> Void)) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Label(text, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.orange).lineLimit(3)
+            Spacer(minLength: 8)
+            Button(first.0, action: first.1)
+            Button(second.0, action: second.1)
+        }
+        .padding(.horizontal, 20).padding(.vertical, 10)
+        .background(Color.orange.opacity(0.12))
+        .overlay(alignment: .bottom) { Divider() }
     }
 
     /// The profile pickers of a display: one, or a light and a dark one when it follows the appearance.
@@ -435,14 +523,14 @@ struct SettingsView: View {
                                 Text("0 to 90: how far the picture may go darker than the monitor's own lowest level; empty is off").font(.caption).foregroundStyle(.secondary)
                             }
                             if d.warmthOff {
-                                Text("Evening warmth is set in config.json for this monitor: it shares an entry with, or has a name that overlaps, another monitor's.").font(.caption).foregroundStyle(.secondary)
+                                Text("Evening warmth is set in config.json for this monitor: its name overlaps another monitor's.").font(.caption).foregroundStyle(.secondary)
                             } else {
                             HStack {
                                 Row("Evening warmth", "moon.stars").frame(width: 140, alignment: .leading)
                                 Slider(value: Binding(get: { d.warmthPercent },
-                                                      set: { let n = Int($0.rounded()); $d.warmth.wrappedValue = n == 0 ? "" : String(n) }), in: 0...100, step: 1)
+                                                      set: { let n = SettingsRule.percent($0); $d.warmth.wrappedValue = n == 0 ? "" : String(n) }), in: 0...100, step: 1)
                                     .accessibilityLabel("Evening warmth").help(Self.warmthHelp)
-                                Text(d.warmthPercent == 0 ? "Off" : "\(Int(d.warmthPercent.rounded()))%")
+                                Text(d.warmthPercent == 0 ? "Off" : "\(SettingsRule.percent(d.warmthPercent))%")
                                     .monospacedDigit().frame(width: 40, alignment: .trailing).foregroundStyle(.secondary)
                             }
                             Text(Self.warmthHelp).font(.caption).foregroundStyle(.secondary)
@@ -458,7 +546,7 @@ struct SettingsView: View {
                         }
                     }
                 } header: {
-                    Label(d.name, systemImage: "display")
+                    Label(d.cardTitle.isEmpty ? d.name : d.cardTitle, systemImage: "display")
                 } footer: {
                     Text(caption(d)).font(.caption).foregroundStyle(.secondary)
                 }
@@ -590,17 +678,17 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
-                Toggle(isOn: Binding(get: { m.iCloudOn }, set: { m.setICloud($0); load() })) {
+                Toggle(isOn: Binding(get: { m.iCloudOn }, set: { m.setICloud($0); fileMoved() })) {
                     Row("Keep settings in iCloud Drive", "icloud")
                 }.disabled(iCloudBlocked != nil && !(m.iCloudOn && ConfigLocation.system.override == nil))   // on but signed out: it can still be turned off
                 LabeledContent("config.json") {
                     HStack {
                         Button("Open Config File") { m.openConfig() }
-                        Button("Reload Config") { m.reload(); load(); note = "Reloaded config.json." }
+                        Button("Reload Config", action: reloadConfig)
                     }
                 }
             } header: { Text("Config") } footer: {
-                Text(iCloudFooter + " " + Config.displayPath + ". Everything in Settings is saved there; other keys are kept. How often Daylit checks, when it counts as idle and how long hand-set levels survive a restart are under \"tuning\" → \"timing\" in the file. Reload Config reads the file again and replaces what is typed in this window.")
+                Text(iCloudFooter + " " + Config.displayPath + ". Everything in Settings is saved there; other keys are kept. How often Daylit checks, when it counts as idle and how long hand-set levels survive a restart are under \"tuning\" → \"timing\" in the file. Reload Config reads the file again; with unsaved edits in this window it asks first.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -640,52 +728,6 @@ struct SettingsView: View {
             error = "config.json is not a JSON object; fix it with Open Config File."
         } catch {
             self.error = "config.json could not be read or saved: \(error.localizedDescription)"
-        }
-    }
-
-    /// Settings → USB Power's Save: writes only `usbSwitch.devices` and `name` (the block is removed when nothing is ticked), as
-    /// setCheckUpdates does for its key, but off the main thread (the file may be in iCloud Drive). Never switches a port. The file is read
-    /// again right before the write and the save is refused when it changed since the window read it, so an edit from another Mac is not
-    /// overwritten. True when the file was written.
-    /// The USB pane's save attempt ended: when the one Save started it, the other pages' edits follow once the USB selection is written.
-    func usbSaveDone(_ ok: Bool) {
-        guard usbThenSave else { return }
-        usbThenSave = false
-        if ok { save() }
-    }
-
-    func saveUsb(_ devices: [String], _ name: String) async -> Bool {
-        let p = path, loaded = opened
-        enum Result { case saved(ConfigLocation.Opened, UsbSwitchConfig?), failed(String) }
-        let r: Result = await Task.detached(priority: .userInitiated) { () -> Result in
-            let now = ConfigLocation.open(at: p)
-            if let why = now.blockedReason { return .failed(why + "; nothing was changed") }
-            if now != loaded { return .failed("config.json changed while this window was open. Reload Config shows the new file.") }
-            if now.data.map(ConfigText.hasComments) == true {
-                return .failed("config.json has comments, which this change would remove. Edit \"usbSwitch\" with Open Config File instead, or remove the comments.")
-            }
-            do {
-                let out = try ConfigPatch.setUsbSwitch(devices: devices, name: name, in: now.data)
-                try FileManager.default.createDirectory(at: p.deletingLastPathComponent(), withIntermediateDirectories: true)
-                // Compare again right before the replace: whatever arrived while the edit was made wins and is refused.
-                if ConfigLocation.open(at: p) != now { return .failed("config.json changed while it was being saved. Nothing was written; Reload Config shows the new file.") }
-                try out.write(to: p, options: .atomic)
-                return .saved(ConfigLocation.open(at: p), Config.load(from: p).0.usbSwitch)
-            } catch ConfigEditError.invalid(let why) {
-                return .failed(why.replacingOccurrences(of: "config.json: ", with: ""))
-            } catch ConfigEditError.notAnObject {
-                return .failed("config.json is not a JSON object; fix it with Open Config File.")
-            } catch {
-                return .failed("config.json could not be read or saved: \(error.localizedDescription)")
-            }
-        }.value
-        switch r {
-        case .failed(let why): error = why; return false
-        case .saved(let o, let c):
-            Log.write("settings: usbSwitch \(devices.isEmpty ? "removed" : "saved \(devices.count) device\(devices.count == 1 ? "" : "s")")")
-            opened = o; usbConfig = c; error = nil
-            m.reload()
-            return true
         }
     }
 
@@ -925,7 +967,7 @@ struct SettingsView: View {
         HStack {
             Row(title, icon).frame(width: 140, alignment: .leading)
             Slider(value: v, in: 0...100).accessibilityLabel(title)
-            Text("\(Int(v.wrappedValue.rounded()))%").monospacedDigit().frame(width: 40, alignment: .trailing).foregroundStyle(.secondary)
+            Text("\(SettingsRule.percent(v.wrappedValue))%").monospacedDigit().frame(width: 40, alignment: .trailing).foregroundStyle(.secondary)
         }
     }
 
@@ -977,64 +1019,271 @@ struct SettingsView: View {
             : previewLive == nil ? "Right now is a preview with the blind open; nothing changes until you save."
             : "Right now is a preview with the blind and lights as they are now; nothing changes until you save."
         if d.haLevels { s += " Home Assistant helpers set these levels; these apply only when it cannot be reached." }
-        if d.colorShared { s += " Another monitor with the same name uses the same entry in config.json, so color choices are saved for the first one only." }
+        if d.count > 1 { s += " These \(d.count) monitors share one entry in config.json, so everything here applies to all of them." }
         return s
     }
 
     func load() {
         opened = ConfigLocation.open(at: path)
-        let (c, _) = Config.load(from: path)
+        baselineData = opened.data
+        answered = nil
+        let (c, loadError) = Config.load(from: path)
+        loadProblem = opened.blockedReason ?? loadError   // a config that did not load cleanly shows defaults here: the banner says so and Save stays off
+        fileConflict = nil
+        usbConfig = c.usbSwitch
+        usb = UsbDraft(config: c.usbSwitch)
+        populate(c)
+        error = nil
+        note = opened.data.map(ConfigText.hasComments) == true ? "Saving removes the comments in config.json." : nil
+        takeBaseline()
+    }
+
+    /// The form as it is now is what the file says: a different form later is an unsaved edit.
+    func takeBaseline() {
+        loadedSignature = draftSignature
+        loadedMonitors = Dictionary(monitors.map { ($0.entry, $0.signature) }, uniquingKeysWith: { a, _ in a })
+        loadedEdit = edit(report: false, strict: false)
+    }
+
+    /// Puts a config's values in the form.
+    func populate(_ c: Config) {
         tokenStored = Self.fixedTokenStored ?? HAClient.tokenStored(c.homeAssistant?.tokenName ?? "daylit-home-assistant")
         let (src, _) = c.resolvedSource()
-        source = c.source ?? (src == .homeAssistant ? "homeAssistant" : src == .sun ? "sun" : "off")
+        source = SettingsRule.sourceTag(c.source, resolved: src == .homeAssistant ? "homeAssistant" : src == .sun ? "sun" : "off")
         if let l = c.location { lat = String(format: "%.2f", l.latitude); lon = String(format: "%.2f", l.longitude) } else { lat = ""; lon = "" }
         let h = c.homeAssistant
-        haURL = h?.url ?? ""; haURLLoaded = haURL; tokenNameLoaded = h?.tokenName; autoSwitch = h?.autoSwitch ?? ""; sun = h?.sun ?? ""; cover = h?.cover ?? ""; lights = h?.lights ?? ""; daylightSensor = h?.light ?? ""
+        haURL = h?.url ?? ""; autoSwitch = h?.autoSwitch ?? ""; sun = h?.sun ?? ""; cover = h?.cover ?? ""; lights = h?.lights ?? ""; daylightSensor = h?.light ?? ""
+        haURLLoaded = haURL; tokenNameLoaded = h?.tokenName
         checkUpdatesOn = c.checkUpdates ?? true
-        usbConfig = c.usbSwitch
         sleepDelay = c.sleepDelay; sleepWake = c.wakeOnDevices
         turnOffTarget = c.turnOffTarget.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
         tune = (c.tuning?.setValues ?? [:]).mapValues(Self.fmt)
         themeRoom = c.tuning?.theme?.room ?? true
         let tvNumbers: [String: Double?] = ["width": c.tv?.width, "height": c.tv?.height, "refresh": c.tv?.refresh, "dim": c.tv?.dim, "grace": c.tv?.grace]
-        tvLoaded = tvNumbers.compactMapValues { $0 }.mapValues { abs($0) < 1e9 ? Self.fmt($0) : String($0) }   // fmt traps on a huge value
-        tvText = tvLoaded
-        tvHiDPILoaded = c.tv?.hiDPI; tvHiDPI = c.tv?.hiDPI ?? true
-        var entryKeys = Set<String>()   // the config entry each monitor saves into (ConfigPatch gives it to the first one only)
+        let tvShown = tvNumbers.compactMapValues { $0 }.mapValues { abs($0) < 1e9 ? Self.fmt($0) : String($0) }   // fmt traps on a huge value
+        tvText = tvShown; tvHiDPI = c.tv?.hiDPI ?? true
+        tvLoaded = tvShown; tvHiDPILoaded = c.tv?.hiDPI
+        monitors = monitorDrafts(c)
+        moreOpen = Set(monitors.filter(\.moreHasValue).map(\.id))
+        if ColorProfiles.fixedNames == nil { loadColorNames() }
+    }
+
+    /// A level from the file as the sliders take it: finite and within 0 to 100, so a bad file never breaks the page.
+    static func sliderLevel(_ v: Double?, _ fallback: Double) -> Double { v.map { $0.isFinite ? min(100, max(0, $0)) : fallback } ?? fallback }
+
+    /// One card for each config entry the connected monitors save into: identical monitors share a card ("Model ×2") that edits the
+    /// shared entry, so there is never a second card whose edits would be dropped.
+    func monitorDrafts(_ c: Config) -> [MonitorDraft] {
         let matches = c.monitors?.map(\.match) ?? []
-        monitors = m.mons.map { mon in
+        let connected = m.mons
+        let groups = MonitorMatch.groups(names: connected.map(\.name), matches: matches)
+        let created = MonitorMatch.newEntryMatches(names: groups.map { connected[$0[0]].name }, existing: matches)
+        return groups.enumerated().map { gi, group in
+            let members = group.map { connected[$0] }
+            let mon = members[0]
             let cfg = c.monitor(for: mon.name)
-            let entry = MonitorMatch.best(name: mon.name, matches: matches).map { "entry \($0)" } ?? "new " + CLI.suggestMatch(mon.name).lowercased()
-            let shared = !entryKeys.insert(entry).inserted
             // Another connected monitor with no entry yet whose name contains this one's match (or the other way round) could take
             // the same entry when Save creates them: the warmth box would then change the wrong monitor or nothing, so it is not
             // offered (set `warmth` in config.json for such monitors).
-            let overlaps = MonitorMatch.best(name: mon.name, matches: matches) == nil && m.mons.contains { o in
+            let overlaps = MonitorMatch.best(name: mon.name, matches: matches) == nil && connected.contains { o in
                 o.uuid != mon.uuid && o.name.lowercased() != mon.name.lowercased() && MonitorMatch.best(name: o.name, matches: matches) == nil
                     && (mon.name.range(of: CLI.suggestMatch(o.name), options: .caseInsensitive) != nil || o.name.range(of: CLI.suggestMatch(mon.name), options: .caseInsensitive) != nil)
             }
             let ha = cfg?.homeAssistant
-            return MonitorDraft(id: mon.uuid, name: mon.name, label: cfg?.label ?? mon.name,
-                                day: cfg?.day ?? 70, blindDown: cfg?.blindDown ?? 40, night: cfg?.night ?? 20,
-                                haLevels: ha?.day != nil || ha?.blindDown != nil || ha?.night != nil || ha?.nightLights != nil,
-                                contrastApplies: mon.control == .ddc, contrast: cfg?.contrast.map { Self.fmt($0) } ?? "",
-                                contrastLoaded: cfg?.contrast.map { Self.fmt($0) } ?? "",
-                                nightLights: cfg?.nightLights.map { Self.fmt($0) } ?? "",
-                                nightLightsLoaded: cfg?.nightLights.map { Self.fmt($0) } ?? "",
-                                dimApplies: mon.control == .native || mon.control == .ddc, dimBelow: cfg?.dimBelow.map { Self.fmt($0) } ?? "",
-                                dimBelowLoaded: cfg?.dimBelow.map { Self.fmt($0) } ?? "",
-                                softwareApplies: mon.softwareCapable || mon.control == .software,
-                                softwareDim: cfg?.softwareDim == true, softwareDimLoaded: cfg?.softwareDim == true,
-                                warmth: cfg?.warmth.map { Self.fmt($0) } ?? "", warmthLoaded: cfg?.warmth.map { Self.fmt($0) } ?? "",
-                                warmthNightOnly: cfg?.warmthNightOnly == true, warmthNightOnlyLoaded: cfg?.warmthNightOnly == true,
-                                colorNames: shared ? [] : ColorProfiles.fixedNames ?? [], colorProfile: cfg?.colorProfile, colorProfileDark: cfg?.colorProfileDark,
-                                colorByAppearance: cfg?.colorByAppearance ?? false, colorShared: shared, warmthOff: shared || overlaps, colorPreset: cfg?.colorPreset, colorPresetDark: cfg?.colorPresetDark)
+            var d = MonitorDraft(id: mon.uuid, name: mon.name, label: cfg?.label ?? mon.name,
+                                 day: Self.sliderLevel(cfg?.day, 70), blindDown: Self.sliderLevel(cfg?.blindDown, 40), night: Self.sliderLevel(cfg?.night, 20),
+                                 haLevels: ha?.day != nil || ha?.blindDown != nil || ha?.night != nil || ha?.nightLights != nil,
+                                 contrastApplies: members.contains { $0.control == .ddc }, contrast: cfg?.contrast.map { Self.fmt($0) } ?? "",
+                                 contrastLoaded: cfg?.contrast.map { Self.fmt($0) } ?? "",
+                                 nightLights: cfg?.nightLights.map { Self.fmt($0) } ?? "",
+                                 nightLightsLoaded: cfg?.nightLights.map { Self.fmt($0) } ?? "",
+                                 dimApplies: members.contains { $0.control == .native || $0.control == .ddc }, dimBelow: cfg?.dimBelow.map { Self.fmt($0) } ?? "",
+                                 dimBelowLoaded: cfg?.dimBelow.map { Self.fmt($0) } ?? "",
+                                 softwareApplies: members.contains { $0.softwareCapable || $0.control == .software },
+                                 softwareDim: cfg?.softwareDim == true, softwareDimLoaded: cfg?.softwareDim == true,
+                                 warmth: cfg?.warmth.map { Self.fmt($0) } ?? "", warmthLoaded: cfg?.warmth.map { Self.fmt($0) } ?? "",
+                                 warmthNightOnly: cfg?.warmthNightOnly == true, warmthNightOnlyLoaded: cfg?.warmthNightOnly == true,
+                                 colorNames: ColorProfiles.fixedNames ?? [], colorProfile: cfg?.colorProfile, colorProfileDark: cfg?.colorProfileDark,
+                                 colorByAppearance: cfg?.colorByAppearance ?? false, warmthOff: overlaps, colorPreset: cfg?.colorPreset, colorPresetDark: cfg?.colorPresetDark)
+            d.cardTitle = MonitorMatch.cardTitle(members.map(\.name)); d.count = members.count
+            d.entry = MonitorMatch.entryKey(name: mon.name, matches: matches)
+            d.matchText = MonitorMatch.best(name: mon.name, matches: matches).map { matches[$0].trimmingCharacters(in: .whitespacesAndNewlines) } ?? created[gi]
+            return d
         }
-        moreOpen = Set(monitors.filter(\.moreHasValue).map(\.id))
+    }
+
+    /// A monitor was plugged in or out while the window is open: new monitors get their cards, and the cards already edited keep their
+    /// edits (a monitor unplugged with unsaved edits keeps its card too).
+    func refreshMonitors() {
+        guard !loadedSignature.isEmpty else { return }
+        let (c, _) = Config.load(from: path)
+        let fresh = monitorDrafts(c)
+        var merged: [MonitorDraft] = []
+        for f in fresh {
+            // A draft belongs to its config entry: it stays when the monitor that opened the card is unplugged and another one shares it.
+            if var e = monitors.first(where: { $0.entry == f.entry }) {
+                e.id = f.id; e.name = f.name; e.cardTitle = f.cardTitle; e.count = f.count
+                merged.append(e)
+            } else {
+                merged.append(f)
+                loadedMonitors[f.entry] = f.signature
+                // A monitor connected later: its card starts as the file has it, so only what is changed on it makes an operation.
+                let before = error
+                if var le = loadedEdit, let me = monitorEdit(f) { le.replaceMonitor(me); loadedEdit = le }
+                error = before
+                if let k = ConfigPatch.key(ofMatch: f.matchText) { baselineData = ConfigPatch.adoptEntry(k, into: baselineData, from: ConfigLocation.open(at: path).data) }   // its conflict baseline is the file at this moment too
+                if f.moreHasValue { moreOpen.insert(f.id) }
+            }
+        }
+        merged += monitors.filter { e in !fresh.contains { $0.entry == e.entry } && loadedMonitors[e.entry] != e.signature }
+        monitors = merged
+        loadedMonitors = loadedMonitors.filter { k, _ in merged.contains { $0.entry == k } }
         if ColorProfiles.fixedNames == nil { loadColorNames() }
-        error = opened.blockedReason   // an evicted or unreadable file shows defaults here; save() refuses until it reads
-        note = opened.data.map(ConfigText.hasComments) == true ? "Saving removes the comments in config.json." : nil
-        loadedSignature = draftSignature
+    }
+
+    // MARK: the draft against the file
+
+    /// Reload Config (General, or the banner): shows the file again. With unsaved edits it asks first.
+    func reloadConfig() {
+        switch SettingsRule.diskAction(fileChanged: ConfigLocation.open(at: path) != opened, dirty: dirty, replacesDraft: true) {
+        case .ask: fileConflict = .reloadAsked
+        default: discardAndReload()
+        }
+    }
+
+    /// Shows the file and drops what was typed.
+    func discardAndReload() {
+        m.reload(); load()
+        note = "Reloaded config.json."
+    }
+
+    /// The iCloud switch moved the file under the window. With unsaved edits they stay; Save compares each edited value with the copy
+    /// the window loaded and asks about any the file now has differently.
+    func fileMoved() {
+        if dirty { note = "Your edits are kept. Save checks them against the file in its new place."; return }
+        load()
+    }
+
+    // MARK: saving
+
+    /// What a Save would write, worked out from the form and the file as they are now.
+    struct SavePlan {
+        var changes: [ConfigChange]
+        var conflicts: [ConfigConflict]
+        var newest: ConfigLocation.Opened
+    }
+
+    /// The values the user changed (the form against the form as it loaded), and what the file has done to them since. Nil, with the reason
+    /// in the footer, when a typed value is not valid or the file cannot be read.
+    func plan() -> SavePlan? {
+        var changes: [ConfigChange] = []
+        if settingsDirty {
+            guard let e = edit() else { return nil }
+            guard let l = loadedEdit else { error = "config.json did not load cleanly, so there is nothing to compare your edits with. Reload shows it."; return nil }
+            do { changes = try ConfigPatch.changes(loaded: l, edit: e, baseline: baselineData) }
+            catch ConfigEditError.invalid(let why) { error = why.replacingOccurrences(of: "config.json: ", with: ""); return nil }
+            catch { self.error = "config.json could not be read or saved: \(error.localizedDescription)"; return nil }
+        }
+        let now = ConfigLocation.open(at: path)
+        if let why = now.blockedReason { error = why + "; nothing was saved"; return nil }
+        let conflicts = now == opened ? [] : ConfigPatch.conflicts(changes, baseline: baselineData, current: now.data, usbDirty: usbDirty)
+        return SavePlan(changes: changes, conflicts: conflicts, newest: now)
+    }
+
+    /// The one Save for every page. Nothing is written until everything is known to save: the values are compared with the file, the
+    /// USB page checks its selection, then one write puts the changes (and the USB selection) onto the file as it is then.
+    /// `closing`: close when done.
+    func saveAll(closing: Bool) {
+        guard canSave else { return }
+        saveClosing = closing
+        guard var p = plan() else { return }
+        guard let r = settle(&p) else { return }
+        if r.dropUsb { usb = UsbDraft(config: usbConfig) }
+        if usbDirty {
+            usbWanted = true; usbStaged = nil
+            if current == .usb { usbSaveTick += 1 } else { usbAutoSave = true; pane = .usb }
+            return
+        }
+        write(p, r.changes)
+    }
+
+    /// The conflicts of a plan: none, or all answered already (the user's answer covers exactly the conflicts it was given), or the banner
+    /// asks. Returns the changes to write, or nil when the banner is up.
+    func settle(_ p: inout SavePlan) -> (changes: [ConfigChange], dropUsb: Bool)? {
+        if p.conflicts.isEmpty { fileConflict = nil; return (p.changes, false) }
+        guard let a = answered, p.conflicts.allSatisfy({ c in a.conflicts.contains(c) }) else {
+            answered = nil; fileConflict = .fields(p.conflicts); error = nil
+            return nil
+        }
+        return (ConfigPatch.resolve(p.changes, p.conflicts, keepMine: a.keepMine), !a.keepMine && p.conflicts.contains { $0.usb })
+    }
+
+    /// The USB page compares its selection with the block in the file as it is now; the selection stays as edited.
+    func rebaseUsb() {
+        let c = Config.load(from: path).0
+        let kept = usb
+        usbConfig = c.usbSwitch
+        usb = UsbDraft(config: c.usbSwitch)
+        if kept.changed { usb.ticked = kept.ticked; usb.name = kept.name; usb.nameEdited = kept.nameEdited }
+    }
+
+    /// The user's answer to the conflicts shown: it covers those, and the Save goes on (asking again if the file has changed meanwhile).
+    func answer(_ list: [ConfigConflict], keepMine: Bool) {
+        answered = (list, keepMine); fileConflict = nil
+        // Save Mine over a USB selection that changed in the file: the old-port check and the removal prompt look at what the file has now.
+        if keepMine, list.contains(where: \.usb) { rebaseUsb() }
+        saveAll(closing: saveClosing)
+    }
+
+    /// The USB page's checks passed: the selection is staged for the one write. Nothing is written here.
+    func stageUsb(_ devices: [String], _ name: String) async -> Bool {
+        usbStaged = (devices, name)
+        return true
+    }
+
+    /// The USB page's save attempt ended: when the one Save started it, the write follows if the selection was approved.
+    func usbSaveDone(_ ok: Bool) {
+        usbAutoSave = false
+        guard usbWanted else { return }
+        usbWanted = false
+        guard ok, usbStaged != nil else { usbStaged = nil; return }
+        // The checks took time (they may have asked questions): look at the file and the conflicts again before writing.
+        guard var p = plan() else { usbStaged = nil; return }
+        guard let r = settle(&p) else { usbStaged = nil; return }
+        write(p, r.changes)
+    }
+
+    /// The one write: the changes onto the file as it is now, the staged USB selection with them, the result checked to load, then an
+    /// atomic replace. Refuses when the file changed since the plan was made.
+    func write(_ p: SavePlan, _ changes: [ConfigChange]) {
+        let path = self.path
+        defer { usbStaged = nil }
+        if let why = p.newest.blockedReason { error = why + "; nothing was saved"; return }
+        if let d = p.newest.data, SettingsRule.isBlank(d) { error = SettingsRule.emptyFileProblem; return }
+        do {
+            var out: Data? = nil
+            if !changes.isEmpty { out = try ConfigPatch.applyChanges(changes, to: p.newest.data) }
+            if let u = usbStaged { out = try ConfigPatch.setUsbSwitch(devices: u.devices, name: u.name, in: out ?? p.newest.data) }
+            if let out {
+                try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+                // Compared again right before the replace: whatever arrived while the save was prepared wins and is asked about.
+                if ConfigLocation.open(at: path) != p.newest { answered = nil; error = "config.json changed while it was being saved. Nothing was written; Save again to check it."; return }
+                try out.write(to: path, options: .atomic)
+            }
+            Log.write("settings: saved config.json (\(changes.count) change\(changes.count == 1 ? "" : "s")\(usbStaged == nil ? "" : ", USB Power"))")
+            if urlEdited { TokenGate.trustURLEdit(TokenDestination(url: haURL, tokenName: tokenNameLoaded)) }   // the URL typed here, not what the file holds by the time it reloads
+            m.reload()
+            // One baseline rule: whatever was written, and whatever "Use the File's" dropped, the form and what edits are compared with are
+            // now exactly what is on disk, on every page (USB Power included).
+            load()
+            if saveClosing { close() }
+        } catch ConfigEditError.invalid(let why) {
+            error = why.replacingOccurrences(of: "config.json: ", with: "")
+        } catch ConfigEditError.notAnObject {
+            error = "config.json is not a JSON object; fix it with Open Config File."
+        } catch {
+            self.error = "config.json could not be read or saved: \(error.localizedDescription)"
+        }
     }
 
     /// Fills the profile pickers once the installed profiles are read: one scan for every monitor, off the main thread
@@ -1047,55 +1296,40 @@ struct SettingsView: View {
                 installed = await Task.detached(priority: .userInitiated) { ColorProfiles.installed() }.value
             }
             guard monitors.map(\.id) == ids else { return }   // the window was reloaded meanwhile
-            for i in monitors.indices where !monitors[i].colorShared {
+            for i in monitors.indices {
                 monitors[i].colorNames = ColorProfiles.names(for: monitors[i].id, installed: installed)
             }
         }
     }
 
-    func edit() -> SettingsEdit? {
+    /// The form as an edit, or nil when something typed is not valid (`report`: say what in the footer).
+    func edit(report: Bool = true, strict: Bool = true) -> SettingsEdit? {
+        let before = error
+        let e = buildEdit(strict: strict)
+        if !report { error = before }
+        return e
+    }
+
+    /// `strict`: say what is not valid and give up. Not strict (the form as it loaded, to compare against): the three checks that a file
+    /// still being completed fails (a source with no location or address yet) are left out.
+    func buildEdit(strict: Bool = true) -> SettingsEdit? {
         let blank = lat.trimmingCharacters(in: .whitespaces).isEmpty && lon.trimmingCharacters(in: .whitespaces).isEmpty
-        if !blank && coords == nil { error = "Latitude is −90 to 90 and longitude −180 to 180, like 51.48 and 0.00."; return nil }
-        if source == "sun" && coords == nil { error = "The sun needs a location: type it or use Locate Me."; return nil }
-        if source == "homeAssistant" && haURL.trimmingCharacters(in: .whitespaces).isEmpty { error = "Home Assistant needs its URL."; return nil }
+        if strict {
+            if !blank && coords == nil { error = "Latitude is −90 to 90 and longitude −180 to 180, like 51.48 and 0.00."; return nil }
+            if source == "sun" && coords == nil { error = "The sun needs a location: type it or use Locate Me."; return nil }
+            if source == "homeAssistant" && haURL.trimmingCharacters(in: .whitespaces).isEmpty { error = "Home Assistant needs its URL."; return nil }
+        }
         var values: [String: Double] = [:]
         for f in Tuning.allFields {
             let text = (tune[f.id] ?? "").trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
             if text.isEmpty { continue }
-            guard let v = Double(text) else { error = "\(f.label) \(f.unit): \"\(text)\" is not a number."; return nil }
+            guard let v = SettingsRule.number(text) else { error = "\(f.label) \(f.unit): \"\(text)\" is not a number."; return nil }
             values[f.id] = v
         }
         guard let tv = tvEdit() else { return nil }
         var mons: [SettingsEdit.Monitor] = []
         for d in monitors {
-            var me = SettingsEdit.Monitor(name: d.name, suggestedMatch: CLI.suggestMatch(d.name), label: d.label,
-                                         day: Int(d.day.rounded()), blindDown: Int(d.blindDown.rounded()), night: Int(d.night.rounded()))
-            if d.contrastApplies {
-                let (ok, v, keep) = ContrastRule.parseField(d.contrast, unchangedFrom: d.contrastLoaded)
-                if !ok { error = "Contrast for \(d.label) is 0 to 100, or empty to leave it unset."; return nil }
-                me.contrastEditable = !keep; me.contrast = v
-            }
-            if d.dimApplies {
-                let (ok, v, keep) = DimBelow.parseField(d.dimBelow, unchangedFrom: d.dimBelowLoaded)
-                if !ok { error = "Dim below minimum for \(d.label) is 0 to \(Int(DimBelow.maxDim)), or empty for off."; return nil }
-                me.dimBelowEditable = !keep; me.dimBelow = v
-            }
-            if !d.warmthOff {   // no warmth controls shown, so no edit to save
-                let (ok, v, keep) = ContrastRule.parseField(d.warmth, unchangedFrom: d.warmthLoaded)
-                if !ok { error = "Evening warmth for \(d.label) is 0 to 100, or empty for off."; return nil }
-                me.warmthEditable = !keep; me.warmth = v   // an untouched box keeps the file's number, a decimal included
-                me.warmthNightOnlyEditable = d.warmthNightOnly != d.warmthNightOnlyLoaded; me.warmthNightOnly = d.warmthNightOnly
-            }
-            if d.softwareApplies { me.softwareDimEditable = d.softwareDim != d.softwareDimLoaded; me.softwareDim = d.softwareDim }
-            if showsNightLights {
-                // The same rule as contrast: 0 to 100, or empty for none.
-                let (ok, v, keep) = ContrastRule.parseField(d.nightLights, unchangedFrom: d.nightLightsLoaded)
-                if !ok { error = "Lights on for \(d.label) is 0 to 100, or empty to keep Night plus the room-lights boost."; return nil }
-                me.nightLightsEditable = !keep; me.nightLights = v
-            }
-            me.colorEditable = !d.colorNames.isEmpty
-            me.colorProfile = d.colorProfile; me.colorProfileDark = d.colorProfileDark; me.colorByAppearance = d.colorByAppearance
-            me.colorPreset = d.colorPreset; me.colorPresetDark = d.colorPresetDark
+            guard let me = monitorEdit(d) else { return nil }
             mons.append(me)
         }
         var e = SettingsEdit(source: source, latitude: coords?.0, longitude: coords?.1,
@@ -1108,38 +1342,37 @@ struct SettingsView: View {
         return e
     }
 
-    func save() {
-        guard let e = edit() else { return }
-        let p = path
-        let now = ConfigLocation.open(at: p)
-        if let why = now.blockedReason {
-            opened = now   // when the file arrives, the next Save reloads the window first
-            error = why + "; nothing was saved"
-            return
+    /// One monitor card as an edit: its values, and which of its boxes were changed (an untouched box keeps the file's number).
+    func monitorEdit(_ d: MonitorDraft) -> SettingsEdit.Monitor? {
+        var me = SettingsEdit.Monitor(name: d.name, suggestedMatch: d.matchText, label: d.label,
+                                     day: SettingsRule.percent(d.day), blindDown: SettingsRule.percent(d.blindDown), night: SettingsRule.percent(d.night))
+        if d.contrastApplies {
+            let (ok, v, keep) = ContrastRule.parseField(d.contrast, unchangedFrom: d.contrastLoaded)
+            if !ok { error = "Contrast for \(d.label) is 0 to 100, or empty to leave it unset."; return nil }
+            me.contrastEditable = !keep; me.contrast = v
         }
-        if now != opened {
-            load()
-            error = "config.json changed while this window was open. It now shows the new file; check it and save again."
-            return
+        if d.dimApplies {
+            let (ok, v, keep) = DimBelow.parseField(d.dimBelow, unchangedFrom: d.dimBelowLoaded)
+            if !ok { error = "Dim below minimum for \(d.label) is 0 to \(Int(DimBelow.maxDim)), or empty for off."; return nil }
+            me.dimBelowEditable = !keep; me.dimBelow = v
         }
-        do {
-            let out = try ConfigPatch.apply(e, to: now.data)
-            try FileManager.default.createDirectory(at: p.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try out.write(to: p, options: .atomic)
-            Log.write("settings: saved config.json (source=\(e.source))")
-            if urlEdited {
-                // The URL typed here, not what the file holds by the time it reloads (the token name stays as approved before).
-                TokenGate.trustURLEdit(TokenDestination(url: haURL, tokenName: tokenNameLoaded))
-            }
-            m.reload()
-            close()
-        } catch ConfigEditError.invalid(let why) {
-            error = why.replacingOccurrences(of: "config.json: ", with: "")
-        } catch ConfigEditError.notAnObject {
-            error = "config.json is not a JSON object; fix it with Open Config File."
-        } catch {
-            self.error = "config.json could not be read or saved: \(error.localizedDescription)"
+        if !d.warmthOff {   // no warmth controls shown, so no edit to save
+            let (ok, v, keep) = ContrastRule.parseField(d.warmth, unchangedFrom: d.warmthLoaded)
+            if !ok { error = "Evening warmth for \(d.label) is 0 to 100, or empty for off."; return nil }
+            me.warmthEditable = !keep; me.warmth = v
+            me.warmthNightOnlyEditable = d.warmthNightOnly != d.warmthNightOnlyLoaded; me.warmthNightOnly = d.warmthNightOnly
         }
+        if d.softwareApplies { me.softwareDimEditable = d.softwareDim != d.softwareDimLoaded; me.softwareDim = d.softwareDim }
+        do {   // kept even while the box is hidden by another choice (an edit is not dropped because the source changed)
+            // The same rule as contrast: 0 to 100, or empty for none.
+            let (ok, v, keep) = ContrastRule.parseField(d.nightLights, unchangedFrom: d.nightLightsLoaded)
+            if !ok { error = "Lights on for \(d.label) is 0 to 100, or empty to keep Night plus the room-lights boost."; return nil }
+            me.nightLightsEditable = !keep; me.nightLights = v
+        }
+        me.colorEditable = !d.colorNames.isEmpty
+        me.colorProfile = d.colorProfile; me.colorProfileDark = d.colorProfileDark; me.colorByAppearance = d.colorByAppearance
+        me.colorPreset = d.colorPreset; me.colorPresetDark = d.colorPresetDark
+        return me
     }
 
     func locate() {
@@ -1188,8 +1421,33 @@ struct SettingsView: View {
     }
 }
 
+/// The window's close guard: Close, the red button and ⌘W all come through windowShouldClose. With unsaved edits it asks Save, Discard or
+/// Keep Editing (SettingsRule.closeAction); Save closes the window once the save went through.
+@MainActor final class SettingsCloseGuard: NSObject, NSWindowDelegate {
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard SettingsRule.closeAction(dirty: SettingsSession.shared.dirty) == .ask else { return true }
+        let a = NSAlert()
+        a.messageText = "Save changes to Settings?"
+        a.informativeText = "Your changes are lost if you discard them."
+        a.addButton(withTitle: "Save")
+        a.addButton(withTitle: "Discard")
+        a.addButton(withTitle: "Keep Editing")
+        a.beginSheetModal(for: sender) { r in
+            MainActor.assumeIsolated {
+                switch r {
+                case .alertFirstButtonReturn: SettingsSession.shared.saveAndClose?()
+                case .alertSecondButtonReturn: SettingsSession.shared.dirty = false; sender.close()   // close() does not ask again
+                default: break
+                }
+            }
+        }
+        return false
+    }
+}
+
 @MainActor enum SettingsWindow {
     static var window: NSWindow?
+    static let closeGuard = SettingsCloseGuard()
     /// `pane`: the page to show (the gear menu's Screens… asks for Screens); it also switches a window that is already open.
     static func show(_ model: Daylit, pane: SettingsPane? = nil) {
         StatusController.shared?.close()
@@ -1200,7 +1458,8 @@ struct SettingsView: View {
         let w = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
         w.title = "Daylit Settings"; w.isReleasedWhenClosed = false
         w.titlebarAppearsTransparent = true; w.titleVisibility = .hidden   // the pane's own title sits there
-        w.contentViewController = NSHostingController(rootView: SettingsView(m: model, close: { window?.close() }, locator: Locator(), initialPane: pane ?? .brightness))
+        w.contentViewController = NSHostingController(rootView: SettingsView(m: model, close: { window?.close() }, requestClose: { window?.performClose(nil) }, locator: Locator(), initialPane: pane ?? .brightness))
+        w.delegate = closeGuard
         w.center(); window = w; AppMenu.opened(w)
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
             Task { @MainActor in

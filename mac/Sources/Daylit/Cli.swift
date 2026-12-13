@@ -55,7 +55,7 @@ import VirtualDisplay
 
     /// A short, stable part of the name: the model ("AW3821DW") rather than the brand.
     static func suggestMatch(_ name: String) -> String {
-        name.split(separator: " ").last { t in t.contains(where: \.isNumber) && t.contains(where: \.isLetter) }.map(String.init) ?? name
+        MonitorMatch.suggest(name)
     }
 
     static func listMonitors() -> [String: Any] {
