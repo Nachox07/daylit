@@ -55,6 +55,8 @@ jobs:
           rm -f "$P12"
           unset MAC_CERT_P12 MAC_CERT_PASSWORD   # not needed any more: keep them out of the build's environment
           security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          # Keep the existing search list. GitHub-hosted signing keychain paths have no spaces.
+          # shellcheck disable=SC2046
           security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
           # No -v: a self-signed certificate is not "trusted", but codesign can still use it.
           DAYLIT_SIGN_IDENTITY=$(security find-identity -p codesigning "$KEYCHAIN" | awk '/^ *[0-9]+\)/ {print $2; exit}')

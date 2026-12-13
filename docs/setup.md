@@ -71,6 +71,31 @@ Moving its sliders does not change the screen; a line under each monitor shows i
 It saves into the config file below and keeps everything else in it (other monitors, per-monitor Home
 Assistant helpers, keys it does not show). Comments in the file are not kept.
 
+Your edits are a draft until you press **Save**. Switching between pages keeps them, and so do a monitor
+being plugged in or out and the USB Power selection on macOS (USB Power saves with the same **Save**). Closing
+the window (**Close** or **Cancel**, the red button, ⌘W, Alt+F4) with unsaved edits asks **Save**, **Discard** or
+**Keep Editing**.
+
+Save writes only the values you changed (each change is a set or a remove of one key), onto the file as it is then, in
+one write. A value you did not touch is never written back, so a change made to the file meanwhile stays, and so do
+keys the window does not show. If the file changed a value you changed too, removed the entry a monitor's levels live
+in, or added a more specific one that now takes the monitor over, or changed the USB Power selection while you had
+edited it, a banner lists every such value with **Use the File's** and **Save Mine**. Your values are written to the
+entry they were made for, never to another. The answer covers exactly the values shown; if the file changes again
+before the write, you are asked again. **Reload Config** with edits typed asks before it drops them, and so does the
+iCloud Drive switch (your edits stay, and Save checks them against the file in its new place).
+On macOS nothing is written until the USB Power page has checked its selection; then one write carries both.
+
+When config.json does not load cleanly (it is not valid JSON, or a value fails a check), a banner at the top says
+"config.json has a problem: …" with **Open File** and **Reload**, the pages show defaults, and Save is off until
+the file loads. Settings never writes those defaults over the file, and refuses to write over a file that exists
+but is empty. Numbers you did not touch (a level of 62.75, a latitude of 40.416775) stay as the file has them.
+
+On macOS a USB Power selection that cannot be saved (the hub is gone) can be dropped with **Discard USB Changes**, so it does not hold up the other pages.
+
+Two monitors of the same model that share one config entry show as one card ("Dell U2723QE ×2"). What you set
+there applies to both, because the file has one entry for them.
+
 ## When the screens brighten
 
 <p align="center">
@@ -187,7 +212,7 @@ the night one); *Exact values* takes any height.
 - Windows: `%APPDATA%\Daylit\config.json`
 
 Settings → General → **Open Config File** creates one if it is missing. Every key is optional;
-[`config.example.json`](../config.example.json) shows them all. After editing, use **Reload Config**
+[`config.example.json`](../config.example.json) shows a sample configuration. After editing, use **Reload Config**
 in the same place. On macOS Daylit also notices the change within a few seconds.
 
 | Key | Meaning |
@@ -219,6 +244,8 @@ Find the `match` text for your monitors with the built-in commands:
 `--check-config` lists problems to fix, notes (for example a configured monitor that is plugged
 into another computer right now) and which config entry matched which monitor. It redacts the
 Home Assistant URL.
+
+See the [command-line reference](../CONTRIBUTING.md#cli-and-debug-switches) for the full list of flags.
 
 ## Home Assistant
 
@@ -690,7 +717,7 @@ and on together*, tick the devices to switch, check the menu name (default: the 
 
 - Saving writes only `usbSwitch.devices` and `name`; a `hub` and `ports` you set by hand are kept. With nothing ticked the button
   (now *Remove USB Power*) removes `devices` and `name`, and the block when nothing else is in it (keys of your own and a hand-set `hub`/`ports` stay).
-  **Saving never switches a port.** Like every Settings write it refuses a file with comments.
+  **Saving never switches a port.** USB Power refuses a file with comments.
 - Whether a selection can be saved is decided by the switch's own planning and last check, run on the config Save would write (read-only:
   `uhubctl` without `-a`): the same targets (hand-set `hub` and `ports` included), the same refusal for a port that also carries a
   device that is not ticked, on either USB half or behind a hub on that port, and a refusal when `uhubctl` cannot list what it would

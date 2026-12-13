@@ -134,7 +134,7 @@ public struct NumberStep: Equatable {
         // true / false are numbers to JSONSerialization; they are not a min, max or step (as on Windows).
         func number(_ v: Any?) -> Double? {
             guard let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
-            return n.doubleValue
+            return n.doubleValue.isFinite ? n.doubleValue : nil
         }
         guard let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let a = o["attributes"] as? [String: Any],
               let lo = number(a["min"]), let hi = number(a["max"]), let st = number(a["step"]), st > 0, hi >= lo else { return nil }
@@ -150,6 +150,7 @@ extension Suggest {
               st.max >= 0, st.min <= 100 else { return nil }
         let lo = max(st.min, 0), hi = min(st.max, 100)
         let first = ((lo - st.min) / st.step - 1e-9).rounded(.up), last = ((hi - st.min) / st.step + 1e-9).rounded(.down)
+        guard first.isFinite, last.isFinite else { return nil }   // a tiny step or distant minimum can overflow the index
         guard last >= first else { return min(max(v, lo), hi) }   // a step coarser than the range: just clamp
         let n = min(max(((v - st.min) / st.step).rounded(), first), last)
         return ((st.min + n * st.step) * 1e6).rounded() / 1e6   // no 61.500000001 from the multiplication

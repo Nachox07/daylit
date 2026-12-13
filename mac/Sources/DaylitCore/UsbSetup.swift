@@ -227,3 +227,31 @@ extension ConfigPatch {
         return out
     }
 }
+
+/// The USB Power selection being edited in Settings: part of the window's draft, so it survives switching pages and counts as an
+/// unsaved edit until it is saved or discarded.
+public struct UsbDraft: Equatable {
+    public var ticked: Set<String> = []
+    public var name = ""
+    public var nameEdited = false
+    public var loadedTicked: Set<String> = []
+    public var loadedName = ""
+    public init() {}
+
+    /// Starts from what the file says.
+    public init(config c: UsbSwitchConfig?) {
+        ticked = Set(UsbSwitch.deviceIDs(c ?? UsbSwitchConfig()))
+        name = c?.name ?? ""; nameEdited = !name.isEmpty
+        loadedTicked = ticked
+        loadedName = c?.name ?? ""
+    }
+
+    /// The selection, or the name of a non-empty selection, differs from what the file says.
+    public var changed: Bool { ticked != loadedTicked || (!ticked.isEmpty && nameEdited && name != loadedName) }
+
+    /// The file now says what the draft says (after a save).
+    public mutating func saved(name n: String) {
+        loadedTicked = ticked
+        if ticked.isEmpty { name = ""; nameEdited = false; loadedName = "" } else { name = n; nameEdited = true; loadedName = n }
+    }
+}

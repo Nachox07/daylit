@@ -14,11 +14,12 @@ import VirtualDisplay
           Daylit --version        the installed version
           Daylit --tv on|off|status   TV mode for streaming: a 16:9 main screen, monitors mirrored and dimmed
           Daylit --screen add <width>x<height> [--hidpi] [--refresh <Hz>] [--force] | list | remove <number>   extra virtual screens (--force: even with no monitor plugged in)
-          Daylit --display list | off <screen> | on <screen>   turn a screen's picture off with its USB kept on, and back (changes the real screens)
+          Daylit --display list | off <screen> | on <screen> | sleep   manage screen pictures or put all screens to sleep
           Daylit --usb status | off | on   USB Power: switch the USB devices named in config.json → usbSwitch off and on together (needs uhubctl; changes the real devices; warns when a network adapter would go off)
           Daylit --render-snapshots <dir>               UI snapshots for the visual tests
           Daylit --compare-snapshots <baseline> <dir>   compare them; exit 1 on a change
           Daylit --render-chart-frames <dir> [dark]     frames of the brightness chart animation (docs)
+          Daylit --help | -h      show this help
         Run it from the app bundle: ~/Applications/Daylit.app/Contents/MacOS/Daylit --list-monitors
         """
 
@@ -55,7 +56,7 @@ import VirtualDisplay
 
     /// A short, stable part of the name: the model ("AW3821DW") rather than the brand.
     static func suggestMatch(_ name: String) -> String {
-        name.split(separator: " ").last { t in t.contains(where: \.isNumber) && t.contains(where: \.isLetter) }.map(String.init) ?? name
+        MonitorMatch.suggest(name)
     }
 
     static func listMonitors() -> [String: Any] {

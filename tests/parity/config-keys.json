@@ -1,0 +1,57 @@
+{
+  "about": "Non-default values must survive the production loaders. Windows deliberately ignores the listed macOS-only blocks and keys.",
+  "cases": [
+    {
+      "name": "every documented config field retains its value",
+      "fn": "configKeys",
+      "in": {
+        "macOnly": ["builtIn", "ddcTool", "tv", "usbSwitch"],
+        "config": {
+          "source": "homeAssistant",
+          "location": {"latitude": 51.481234, "longitude": -0.123456},
+          "pauseOnBattery": false,
+          "ddcTool": "/opt/homebrew/bin/m1ddc",
+          "builtIn": false,
+          "checkUpdates": false,
+          "turnOffTarget": "TEST-27",
+          "sleepScreens": {"delay": 9.5, "wakeOnDevices": false},
+          "homeAssistant": {
+            "url": "https://example.test",
+            "tokenName": "contract-example",
+            "autoSwitch": "input_boolean.example_auto",
+            "sun": "sun.example",
+            "cover": "cover.example",
+            "lights": "light.example",
+            "light": "sensor.example_outdoors",
+            "push": false
+          },
+          "monitors": [{
+            "match": "TEST-27", "label": "Desk", "control": "ddc",
+            "day": 73.5, "blindDown": 41.5, "night": 21.5, "nightLights": 29.5,
+            "contrast": 57.5, "colorProfile": "Example Light", "colorProfileDark": "Example Dark",
+            "colorPreset": 5, "colorPresetDark": 8, "colorByAppearance": true,
+            "inputs": [{"value": 17, "name": "Example input"}], "switchTo": 17,
+            "dimBelow": 49.5, "softwareDim": true, "warmth": 61.5, "warmthNightOnly": true,
+            "homeAssistant": {
+              "sensor": "sensor.example_monitor", "day": "input_number.example_day",
+              "blindDown": "input_number.example_blind", "night": "input_number.example_night",
+              "nightLights": "input_number.example_lit", "set": "input_number.example_set"
+            }
+          }],
+          "tuning": {
+            "brightness": {"sunNight": -4, "sunDay": 13, "lightsBoost": 6, "lightsBoostSunBelow": 2.5, "cloudyDaylight": 34},
+            "theme": {
+              "lightSunAbove": 5, "darkSunBelow": 2, "lightBlindAbove": 56, "darkBlindBelow": 36,
+              "whiteLightsAbove": 79, "whiteLightsBelow": 67, "whiteSaturationMax": 36,
+              "warmSaturationMin": 46, "room": false
+            },
+            "timing": {"pollSeconds": 31, "batteryPollSeconds": 121, "idleSeconds": 301, "haFallbackSeconds": 61, "manualKeepHours": 13}
+          },
+          "tv": {"width": 1280, "height": 720, "refresh": 59.94, "hiDPI": false, "dim": 12, "grace": 41},
+          "usbSwitch": {"name": "Test peripherals", "devices": ["1234:5678"], "hub": "1-1.3", "ports": [2]}
+        }
+      },
+      "out": {"source": "homeAssistant", "sleepDelay": 10, "wakeOnDevices": false}
+    }
+  ]
+}

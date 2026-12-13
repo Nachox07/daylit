@@ -234,6 +234,9 @@ static class QuitHelp {
         return d;
     }
 
+    /// True once the one quit deadline has passed (or is reached): nothing new is started after that.
+    public static bool Expired(DateTime? by, DateTime now) => by is { } t && t <= now;
+
     /// The same in milliseconds: the smaller of the wait's own timeout and the time left to the deadline (never negative).
     public static double WaitMs(int ownMs, DateTime by, DateTime now) => Math.Min(ownMs, Math.Max(0, (by - now).TotalMilliseconds));
 

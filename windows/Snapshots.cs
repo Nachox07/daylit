@@ -66,6 +66,12 @@ static class Snapshots {
                 Save(Frame(settings.Detach(), 860, Palette.Solid, 8), Path.Combine(dir, $"settings-{pane.ToLowerInvariant()}-{mode}.png"));
                 settings.Close();
             }
+            // A config that parses but fails a check: Settings shows its banner and keeps Save off.
+            var problemFile = Path.Combine(Path.GetDirectoryName(configFile)!, "settings-problem.json");
+            File.WriteAllText(problemFile, SettingsProblemJson);
+            var problem = new SettingsWindow(new Controller(Config.Load(problemFile).cfg, [Fake("LG 27UP850", 72, hdr: true), Fake("Dell U2723QE", 48)], ""), problemFile, "brightness");
+            Save(Frame(problem.Detach(), 860, Palette.Solid, 8), Path.Combine(dir, $"settings-config-problem-{mode}.png"));
+            problem.Close();
             foreach (var (name, chart) in ChartScenes())
                 Save(Frame(chart(), 632, Palette.Solid, 0), Path.Combine(dir, $"{name}-{mode}.png"));
             var osd = new Osd();
@@ -81,6 +87,11 @@ static class Snapshots {
                         { "match": "U2723QE", "contrast": 60, "colorProfile": "sRGB Color Space Profile.icm", "colorProfileDark": "WideGamutRGB.icc", "colorByAppearance": true,
                           "colorPreset": 5, "colorPresetDark": 8, "homeAssistant": { "day": "input_number.dell_day" } } ],
           "tuning": { "brightness": { "sunDay": 15 }, "theme": { "lightSunAbove": 6 } } }
+        """;
+
+    const string SettingsProblemJson = """
+        { "source": "sun", "location": { "latitude": 51.48, "longitude": 0.00 },
+          "monitors": [ { "match": "27UP850", "day": 150, "blindDown": 45, "night": 25 } ] }
         """;
 
     /// The brightness chart from fixed state: Greenwich (or 80°N), UTC, levels 90 / 70 / 45, a blind 40% open,

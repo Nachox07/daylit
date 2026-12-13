@@ -146,7 +146,7 @@ readonly record struct NumberStep(double Min, double Max, double Step) {
 
     static bool Num(JsonElement o, string key, out double v) {
         v = 0;
-        return o.TryGetProperty(key, out var e) && e.ValueKind == JsonValueKind.Number && e.TryGetDouble(out v);
+        return o.TryGetProperty(key, out var e) && e.ValueKind == JsonValueKind.Number && e.TryGetDouble(out v) && double.IsFinite(v);
     }
 }
 
@@ -158,6 +158,7 @@ static partial class Suggest {
             st.Step <= 0 || st.Min > st.Max || st.Max < 0 || st.Min > 100) return null;
         double lo = Math.Max(st.Min, 0), hi = Math.Min(st.Max, 100);
         double first = Math.Ceiling((lo - st.Min) / st.Step - 1e-9), last = Math.Floor((hi - st.Min) / st.Step + 1e-9);
+        if (!double.IsFinite(first) || !double.IsFinite(last)) return null;   // a tiny step or distant minimum can overflow the index
         if (last < first) return Math.Min(Math.Max(v, lo), hi);   // a step coarser than the range: just clamp
         double n = Math.Min(Math.Max(Math.Round((v - st.Min) / st.Step, MidpointRounding.AwayFromZero), first), last);
         return Math.Round((st.Min + n * st.Step) * 1e6, MidpointRounding.AwayFromZero) / 1e6;   // no 61.500000001 from the multiplication

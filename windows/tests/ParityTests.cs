@@ -29,6 +29,9 @@ public class ParityTests {
         ["sleep-screens.json"] = SleepScreensCases,
         ["push-status.json"] = PushStatusCases,
         ["action-feedback.json"] = ActionFeedbackCases,
+        ["config-keys.json"] = ConfigKeys,
+        ["config-roundtrip.json"] = ConfigRoundTrip,
+        ["numeric-inputs.json"] = NumericInputs,
     };
 
     /// Catch fixtures that are missing or have no runner.
@@ -396,6 +399,24 @@ public class ParityTests {
         };
     }
 
+    /// A SettingsEdit from the shared cases' JSON.
+    static SettingsEdit SettingsEditOf(JsonNode? json) {
+        var e = json!.AsObject();
+        var monitors = (e["monitors"]?.AsArray() ?? new JsonArray()).Select(x => x!.AsObject()).Select(m =>
+            new SettingsEdit.Monitor(Str(m["name"]), Str(m["suggestedMatch"]), Str(m["label"]), Int(m["day"]), Int(m["blindDown"]), Int(m["night"]),
+                                     Contrast: OptInt(m["contrast"]), ContrastEditable: Bool(m["contrastEditable"]),
+                                     NightLights: OptInt(m["nightLights"]), NightLightsEditable: Bool(m["nightLightsEditable"]),
+                                     DimBelow: OptInt(m["dimBelow"]), DimBelowEditable: Bool(m["dimBelowEditable"]),
+                                     SoftwareDim: Bool(m["softwareDim"]), SoftwareDimEditable: Bool(m["softwareDimEditable"])) {
+                ColorEditable = Bool(m["colorEditable"]), ColorProfile = OptStr(m["colorProfile"]), ColorProfileDark = OptStr(m["colorProfileDark"]),
+                ColorPreset = OptInt(m["colorPreset"]), ColorPresetDark = OptInt(m["colorPresetDark"]), ColorByAppearance = Bool(m["colorByAppearance"]),
+                Warmth = OptInt(m["warmth"]), WarmthEditable = Bool(m["warmthEditable"]), WarmthNightOnly = Bool(m["warmthNightOnly"]), WarmthNightOnlyEditable = Bool(m["warmthNightOnlyEditable"]),
+            }).ToList();
+        return new SettingsEdit(Str(e["source"]), OptNum(e["latitude"]), OptNum(e["longitude"]), monitors, OptStr(e["haURL"]) ?? "",
+                                OptStr(e["autoSwitch"]) ?? "", OptStr(e["sun"]) ?? "", OptStr(e["cover"]) ?? "", OptStr(e["lights"]) ?? "",
+                                (e["tuning"]?.AsObject() ?? new JsonObject()).ToDictionary(p => p.Key, p => Num(p.Value)), OptBool(e["themeRoom"])) { Light = OptStr(e["light"]) ?? "" };
+    }
+
     static JsonNode? ConfigEdit(string fn, JsonObject i) {
         string? original = OptStr(i["original"]);
         static JsonNode? Saved(Func<string> make) {
@@ -412,18 +433,29 @@ public class ParityTests {
                 return Saved(() => ConfigPatch.SetTurnOffTarget(OptStr(i["target"]), original));
             case "setSleepScreens":
                 return Saved(() => ConfigPatch.SetSleepScreens(Int(i["delay"]), Bool(i["wakeOnDevices"]), original));
-            case "apply":
-                var e = i["edit"]!.AsObject();
-                var monitors = (e["monitors"]?.AsArray() ?? new JsonArray()).Select(x => x!.AsObject()).Select(m =>
-                    new SettingsEdit.Monitor(Str(m["name"]), Str(m["suggestedMatch"]), Str(m["label"]), Int(m["day"]), Int(m["blindDown"]), Int(m["night"])) {
-                        ColorEditable = Bool(m["colorEditable"]), ColorProfile = OptStr(m["colorProfile"]), ColorProfileDark = OptStr(m["colorProfileDark"]),
-                        ColorPreset = OptInt(m["colorPreset"]), ColorPresetDark = OptInt(m["colorPresetDark"]), ColorByAppearance = Bool(m["colorByAppearance"]),
-                        Warmth = OptInt(m["warmth"]), WarmthEditable = Bool(m["warmthEditable"]), WarmthNightOnly = Bool(m["warmthNightOnly"]), WarmthNightOnlyEditable = Bool(m["warmthNightOnlyEditable"]),
-                    }).ToList();
-                var edit = new SettingsEdit(Str(e["source"]), OptNum(e["latitude"]), OptNum(e["longitude"]), monitors, OptStr(e["haURL"]) ?? "",
-                                            OptStr(e["autoSwitch"]) ?? "", OptStr(e["sun"]) ?? "", OptStr(e["cover"]) ?? "", OptStr(e["lights"]) ?? "");
-                return Saved(() => ConfigPatch.Apply(edit, original));
+            case "apply": return Saved(() => ConfigPatch.Apply(SettingsEditOf(i["edit"]), original));
+            case "patch":
+                // The form against the form as loaded, written onto the file as it is now, after the user's answer to the conflicts.
+                try {
+                    var current = OptStr(i["current"]) ?? OptStr(i["baseline"]);
+                    var changes = ConfigPatch.Changes(SettingsEditOf(i["loaded"]), SettingsEditOf(i["edit"]), OptStr(i["baseline"]));
+                    var conflicts = ConfigPatch.Conflicts(changes, OptStr(i["baseline"]), current, Bool(i["usbDirty"]));
+                    var kept = ConfigPatch.Resolve(changes, conflicts, Bool(i["keepMine"]));
+                    return new JsonObject { ["saved"] = JsonNode.Parse(ConfigPatch.ApplyChanges(kept, current)), ["conflicts"] = new JsonArray(conflicts.Select(c => (JsonNode?)JsonValue.Create(c.Text)).ToArray()) };
+                } catch (Exception ex) when (ex is InvalidDataException or JsonException) { return new JsonObject { ["error"] = true }; }
             case "hasComments": return ConfigPatch.HasComments(Str(i["text"]));
+            case "percent": return SettingsRule.Percent(Num(i["v"]));
+            case "sourceTag": return SettingsRule.SourceTag(OptStr(i["raw"]), Str(i["resolved"]));
+            case "closeAction": return SettingsRule.CloseAction(Bool(i["dirty"]));
+            case "diskAction": return SettingsRule.DiskAction(Bool(i["fileChanged"]), Bool(i["dirty"]), Bool(i["replacesDraft"]));
+            case "problemBanner": return SettingsRule.ProblemBanner(OptStr(i["problem"]));
+            case "canSave": return SettingsRule.CanSave(OptStr(i["problem"]), Bool(i["fileConflict"]));
+            case "monitorGroups":
+                return new JsonArray(MonitorMatch.Groups(Strs(i["names"]), Strs(i["matches"])).Select(g => (JsonNode)new JsonArray(g.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray())).ToArray());
+            case "cardTitle": return MonitorMatch.CardTitle(Strs(i["names"]));
+            case "parseNumber": return SettingsRule.ParseNumber(Str(i["text"])) is double pn ? JsonValue.Create(pn) : null;
+            case "newEntryMatches": return new JsonArray(MonitorMatch.NewEntryMatches(Strs(i["names"]), Strs(i["existing"])).Select(x => (JsonNode?)JsonValue.Create(x)).ToArray());
+            case "entryKey": return MonitorMatch.EntryKey(Str(i["name"]), Strs(i["matches"]));
             default: throw new UnknownFunction(fn);
         }
     }
@@ -443,6 +475,81 @@ public class ParityTests {
         public bool SetPerUser(bool on) => true;
         public int? ReadPreset() => null;
         public bool WritePreset(int value) => false;
+    }
+
+    /// The config text a save produces, for the round-trip runner (the same helpers ConfigEdit uses).
+    static string ConfigEditText(string fn, JsonObject i, string? original) {
+        switch (fn) {
+            case "setLevels":
+                var levels = (i["levels"]?.AsObject() ?? new JsonObject()).ToDictionary(p => p.Key, p => Int(p.Value));
+                return ConfigPatch.SetLevels(levels, Str(i["display"]), Str(i["suggestedMatch"]), original);
+            case "apply": return ConfigPatch.Apply(SettingsEditOf(i["edit"]), original);
+            case "setCheckUpdates": return ConfigPatch.SetCheckUpdates(Bool(i["on"]), original);
+            case "setTurnOffTarget": return ConfigPatch.SetTurnOffTarget(OptStr(i["target"]), original);
+            case "setSleepScreens": return ConfigPatch.SetSleepScreens(Int(i["delay"]), Bool(i["wakeOnDevices"]), original);
+            default: throw new UnknownFunction(fn);
+        }
+    }
+
+    static readonly JsonSerializerOptions ConfigSnapshot = new() {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase, IgnoreReadOnlyProperties = true,
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    static JsonNode? ConfigKeys(string fn, JsonObject i) {
+        if (fn != "configKeys") throw new UnknownFunction(fn);
+        var input = i["config"]!.AsObject();
+        var (cfg, error, _) = Config.Parse(input.ToJsonString());
+        Assert.Null(error);
+        var expected = (JsonObject)input.DeepClone();
+        foreach (var key in i["macOnly"]!.AsArray()) Assert.True(expected.Remove(Str(key)));
+        var decoded = JsonSerializer.SerializeToNode(cfg, ConfigSnapshot);
+        Assert.True(Same(expected, decoded), $"decoded config: {Show(decoded)}");
+        return new JsonObject {
+            ["source"] = JsonNamingPolicy.CamelCase.ConvertName(cfg.Effective.ToString()),
+            ["sleepDelay"] = cfg.SleepDelay, ["wakeOnDevices"] = cfg.WakeOnDevices,
+        };
+    }
+
+    static JsonNode? ConfigRoundTrip(string fn, JsonObject i) {
+        string original = Str(i["original"]), old = Str(i["old"]), replacement = Str(i["new"]);
+        Assert.Equal(2, original.Split(old, StringSplitOptions.None).Length);
+        string expected = original.Replace(old, replacement, StringComparison.Ordinal);
+        string path = Path.Combine(Path.GetTempPath(), $"daylit-config-{Guid.NewGuid()}.json");
+        Config Load(string text) {
+            File.WriteAllText(path, text);
+            var (cfg, error) = Config.Load(path);
+            Assert.Equal(text, File.ReadAllText(path));
+            Assert.Null(error);
+            return cfg;
+        }
+        static JsonNode? Object(string text) => JsonNode.Parse(text, documentOptions:
+            new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+        try {
+            Load(original);
+            string saved = ConfigEditText(fn, i, original);
+            var reloaded = Load(saved);
+            var wanted = Load(expected);
+            return new JsonObject {
+                ["preserved"] = JsonNode.DeepEquals(Object(expected), Object(saved)),
+                ["effective"] = reloaded.Effective == wanted.Effective &&
+                    Same(JsonSerializer.SerializeToNode(wanted, ConfigSnapshot), JsonSerializer.SerializeToNode(reloaded, ConfigSnapshot)),
+                ["stable"] = ConfigEditText(fn, i, saved) == saved,
+            };
+        } finally { File.Delete(path); }
+    }
+
+    static JsonNode? NumericInputs(string fn, JsonObject i) {
+        switch (fn) {
+            case "config": return Config.Parse(Str(i["text"])).problem == Config.Problem.None;
+            case "numeric-inputs/wholeInput": return InputRule.Whole(OptNum(i["v"]));
+            case "numeric-inputs/contrast": return ContrastRule.ToWrite(Num(i["v"]), true, null);
+            default:
+                var parts = fn.Split('/');
+                if (parts.Length != 2 || parts[0] == "numeric-inputs" || !Runners.TryGetValue(parts[0] + ".json", out var run))
+                    throw new UnknownFunction(fn);
+                return run(parts[1], i);
+        }
     }
 
     static JsonNode? ColorCases(string fn, JsonObject i) {
@@ -561,6 +668,7 @@ public class ParityTests {
         return v.GetValue<double>();
     }
     static double? OptNum(JsonNode? n) => IsNull(n) ? null : Num(n);
+    static string[] Strs(JsonNode? n) => (n?.AsArray() ?? new JsonArray()).Select(Str).ToArray();
     static double[] Nums(JsonNode? n) => (n?.AsArray() ?? new JsonArray()).Select(Num).ToArray();
     static int Int(JsonNode? n) => (int)Num(n);
     static int? OptInt(JsonNode? n) => IsNull(n) ? null : Int(n);

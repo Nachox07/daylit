@@ -254,7 +254,9 @@ static class ColorProfiles {
     /// monitor's lock.
     public static (string? Problem, bool Wrote) Restore(Display d, bool withProfile = true, bool withPreset = true, TimeSpan? wait = null) {
         var gate = LockFor(d);
-        if (!Monitor.TryEnter(gate, wait ?? TimeSpan.FromSeconds(3))) return ("colors were being changed; kept to be tried again", false);
+        var waitFor = wait ?? TimeSpan.FromSeconds(3);
+        if (waitFor <= TimeSpan.Zero) return ("no time left; kept for the next launch", false);   // a zero wait is a skip, not a try
+        if (!Monitor.TryEnter(gate, waitFor)) return ("colors were being changed; kept to be tried again", false);
         try {
             var u = Peek(d, out bool known);
             if (!known) return ("could not reach the record; kept to be tried again", false);

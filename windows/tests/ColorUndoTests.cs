@@ -409,6 +409,14 @@ public class ColorUndoTests {
         Assert.Equal(2, QuitHelp.WaitSeconds(2, now.AddSeconds(5), now));
     }
 
+    [Fact] public void NothingNewStartsOnceTheQuitDeadlineIsReached() {
+        var now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        Assert.False(QuitHelp.Expired(null, now));
+        Assert.False(QuitHelp.Expired(now.AddMilliseconds(1), now));
+        Assert.True(QuitHelp.Expired(now, now));
+        Assert.True(QuitHelp.Expired(now.AddSeconds(-3), now));
+    }
+
     [Fact] public void OneMonitorsLockDoesNotHoldUpAnother() {
         var locks = new KeyedLocks();
         Assert.Same(locks.For(@"\\?\DISPLAY#A"), locks.For(@"\\?\display#a"));

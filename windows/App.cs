@@ -264,7 +264,8 @@ sealed partial class Controller {
                 var named = QuitHelp.LabelsByKey(Mons.Select(m => (m.D.Key, m.Label)));
                 var now = Native.ActiveDisplays().Select(d => (D: d, Label: named.TryGetValue(d.Key, out var l) ? l : d.Friendly != "" ? d.Friendly : d.Gdi.Replace(@"\\.\", ""))).ToList();
                 foreach (var m in Mons) if (!now.Any(x => x.D.Key == m.D.Key)) now.Add((m.D, m.Label));
-                foreach (var left in ColorProfiles.RestoreAtQuit(now, by)) Log.Write($"color: not put back at quit, kept for the next launch: {left}");
+                if (DateTime.UtcNow >= by) Log.Write("color: no time left after listing the screens; colors are kept for the next launch");   // the listing can take time too
+                else foreach (var left in ColorProfiles.RestoreAtQuit(now, by)) Log.Write($"color: not put back at quit, kept for the next launch: {left}");
             }
         } catch (Exception e) { Log.Write("quit: " + e); }   // nothing here may keep the app from closing
         finally { tray.Visible = false; tray.Dispose(); app.Shutdown(); }
