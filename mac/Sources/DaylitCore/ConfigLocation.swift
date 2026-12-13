@@ -26,6 +26,8 @@ public struct ConfigLocation {
     public var local: URL { home.appendingPathComponent(".config/daylit/config.json") }
     /// The local file as it was when this Mac adopted the iCloud copy.
     public var backup: URL { local.deletingLastPathComponent().appendingPathComponent("config.local-backup.json") }
+    /// The local file as it was when iCloud was turned off over it.
+    public var turnOffBackup: URL { local.deletingLastPathComponent().appendingPathComponent("config.before-icloud-off.json") }
     public var iCloudDrive: URL { home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true) }
     public var iCloud: URL { iCloudDrive.appendingPathComponent("Daylit/config.json") }
 
@@ -129,6 +131,26 @@ public struct ConfigLocation {
         case overridden
         /// The iCloud copy is not on this Mac yet; iCloud is downloading it.
         case notDownloaded
+        /// The iCloud copy is not a config Daylit can use (half written, bad JSON, a value that fails the checks).
+        /// The local file is left as it is.
+        case cloudCopyInvalid(String)
+    }
+
+    public enum OpenAction: Equatable {
+        /// No file and none on its way: a starter may be written.
+        case writeStarter
+        case openExisting
+        /// iCloud has the file but not on this Mac yet: writing a starter would replace it.
+        case waitForDownload
+    }
+
+    /// What Open Config File may do with the file at `url`.
+    public static func openAction(for url: URL) -> OpenAction {
+        switch state(of: url) {
+        case .missing: return .writeStarter
+        case .present: return .openExisting
+        case .evicted: return .waitForDownload
+        }
     }
 
     public enum Enabled: Equatable {
@@ -164,8 +186,9 @@ public struct ConfigLocation {
     }
 
     public enum Disabled: Equatable {
-        /// The iCloud copy is now the local file too.
-        case copiedBack
+        /// The iCloud copy is now the local file too. `backedUp`: the local file was different and is kept
+        /// as config.before-icloud-off.json.
+        case copiedBack(backedUp: Bool)
         /// No iCloud copy: the local file is used as it is.
         case nothingThere
     }
@@ -178,9 +201,18 @@ public struct ConfigLocation {
         case .evicted: throw MoveError.notDownloaded
         case .present:
             let d = try Data(contentsOf: iCloud)
-            try FileManager.default.createDirectory(at: local.deletingLastPathComponent(), withIntermediateDirectories: true)
+            // Parse before touching the working file: a half-written or invalid copy must not replace it.
+            let (c, err) = Config.parse(d)
+            if c == nil || err != nil { throw MoveError.cloudCopyInvalid(err ?? "config.json is not valid") }
+            let fm = FileManager.default
+            try fm.createDirectory(at: local.deletingLastPathComponent(), withIntermediateDirectories: true)
+            var backedUp = false
+            if let mine = try? Data(contentsOf: local), mine != d {
+                try mine.write(to: turnOffBackup, options: .atomic)
+                backedUp = true
+            }
             try d.write(to: local, options: .atomic)
-            return .copiedBack
+            return .copiedBack(backedUp: backedUp)
         }
     }
 }

@@ -105,15 +105,60 @@ final class ConfigLocationTests: XCTestCase {
         try turnOnICloudDrive()
         try put(sun, loc().iCloud)
         try put(off, loc().local)
-        XCTAssertEqual(try loc().moveToLocal(), .copiedBack)
+        XCTAssertEqual(try loc().moveToLocal(), .copiedBack(backedUp: true))
         XCTAssertEqual(read(loc().local), sun)
         XCTAssertEqual(read(loc().iCloud), sun, "the other Macs keep theirs")
+    }
+
+    func testTurningOffRefusesACloudCopyThatIsNotValidAndKeepsTheLocalFile() throws {
+        try turnOnICloudDrive()
+        try put(Data("{ half written".utf8), loc().iCloud)
+        try put(off, loc().local)
+        XCTAssertThrowsError(try loc().moveToLocal()) {
+            guard case ConfigLocation.MoveError.cloudCopyInvalid = $0 else { return XCTFail("\($0)") }
+        }
+        XCTAssertEqual(read(loc().local), off)
+        XCTAssertFalse(fm.fileExists(atPath: loc().turnOffBackup.path))
+    }
+
+    func testTurningOffRefusesACloudCopyThatFailsValidation() throws {
+        try turnOnICloudDrive()
+        try put(Data(#"{ "source": "sun", "location": { "latitude": 100, "longitude": 0 } }"#.utf8), loc().iCloud)
+        try put(off, loc().local)
+        XCTAssertThrowsError(try loc().moveToLocal())
+        XCTAssertEqual(read(loc().local), off)
+    }
+
+    func testTurningOffBacksUpADifferentLocalFileBeforeReplacingIt() throws {
+        try turnOnICloudDrive()
+        try put(sun, loc().iCloud)
+        try put(off, loc().local)
+        XCTAssertEqual(try loc().moveToLocal(), .copiedBack(backedUp: true))
+        XCTAssertEqual(read(loc().turnOffBackup), off)
+        XCTAssertEqual(read(loc().local), sun)
+    }
+
+    func testTurningOffWithTheSameLocalFileMakesNoBackup() throws {
+        try turnOnICloudDrive()
+        try put(sun, loc().iCloud)
+        try put(sun, loc().local)
+        XCTAssertEqual(try loc().moveToLocal(), .copiedBack(backedUp: false))
+        XCTAssertFalse(fm.fileExists(atPath: loc().turnOffBackup.path))
+    }
+
+    func testTheStarterIsWrittenOnlyWhenThereIsNoFileAndNoPendingDownload() throws {
+        let u = loc().local
+        XCTAssertEqual(ConfigLocation.openAction(for: u), .writeStarter)
+        try put(Data(), ConfigLocation.placeholder(for: u))
+        XCTAssertEqual(ConfigLocation.openAction(for: u), .waitForDownload)
+        try put(sun, u)
+        XCTAssertEqual(ConfigLocation.openAction(for: u), .openExisting)
     }
 
     func testTurningOffCreatesTheLocalFolder() throws {
         try turnOnICloudDrive()
         try put(sun, loc().iCloud)
-        XCTAssertEqual(try loc().moveToLocal(), .copiedBack)
+        XCTAssertEqual(try loc().moveToLocal(), .copiedBack(backedUp: false))
         XCTAssertEqual(read(loc().local), sun)
     }
 
@@ -244,5 +289,31 @@ final class OpenedTests: XCTestCase {
         try FileManager.default.createDirectory(at: f, withIntermediateDirectories: false)
         let bad = ConfigLocation.open(at: f)
         XCTAssertTrue(bad.blockedReason?.hasPrefix("config.json could not be read (") == true)
+    }
+}
+
+/// Sleep Screens runs on the config in use, never on a fresh read of the file.
+final class SleepScreensSettingsTests: XCTestCase {
+    func testSettingsComeFromTheConfigInUse() {
+        let (c, _) = Config.parse(Data(#"{ "sleepScreens": { "delay": 12, "wakeOnDevices": false } }"#.utf8))
+        let s = SleepScreensRule.settings(inUse: c)
+        XCTAssertEqual(s.delay, 12)
+        XCTAssertFalse(s.wakeOnDevices)
+    }
+
+    func testWithNothingLoadedYetTheDefaultsApply() {
+        let s = SleepScreensRule.settings(inUse: nil)
+        XCTAssertEqual(s.delay, SleepScreensRule.defaultDelay)
+        XCTAssertTrue(s.wakeOnDevices)
+    }
+
+    func testABrokenFileLeavesTheLastGoodSettingsInUse() throws {
+        let (good, _) = Config.parse(Data(#"{ "sleepScreens": { "delay": 12 } }"#.utf8))
+        let f = FileManager.default.temporaryDirectory.appendingPathComponent("daylit-sleep-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: f) }
+        try Data("{ half written".utf8).write(to: f)
+        let r = Config.reload(from: f, lastGood: good)
+        XCTAssertTrue(r.kept)
+        XCTAssertEqual(SleepScreensRule.settings(inUse: r.config).delay, 12)
     }
 }

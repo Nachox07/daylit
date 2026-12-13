@@ -30,6 +30,8 @@ enum SleepRequest {
     private var sleptAt = 0.0                    // system uptime
     private var retried = false
     private var wakingItself = false             // the wake in progress is ours (a device came back)
+    /// The config in use (Model's last good one), set at launch. Sleep Screens never reads the file itself.
+    var configInUse: () -> Config? = { nil }
     private var devices = DeviceWake(enabled: false)
     private var watcher: HIDWatcher?
     private var observer: NSObjectProtocol?
@@ -39,8 +41,8 @@ enum SleepRequest {
     /// the wait calls `cancelWait()` and one built before it calls this with `cancelIfWaiting: false`, so a stale item never
     /// does the opposite of its title. With a wait of 0 the displays sleep at once.
     @discardableResult func request(cancelIfWaiting: Bool = true) -> SleepRequest {
-        let config = Config.load().0
-        let delay = config.sleepDelay
+        let config = configInUse() ?? Config()
+        let delay = SleepScreensRule.settings(inUse: config).delay
         if waiting {
             guard cancelIfWaiting else { return .waiting(delay) }
             cancelWait(); return .cancelled
@@ -66,7 +68,7 @@ enum SleepRequest {
     private func waitOver() {
         guard waiting else { return }
         timer = nil; waiting = false; showWaiting(false)
-        _ = sleepNow(Config.load().0)
+        _ = sleepNow(configInUse() ?? Config())
     }
 
     private func showWaiting(_ on: Bool) {

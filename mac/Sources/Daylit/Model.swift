@@ -928,13 +928,18 @@ import DaylitCore
                 }
             } else {
                 switch try loc.moveToLocal() {
-                case .copiedBack: iCloudNote = "This Mac keeps a copy of the iCloud settings in ~/.config/daylit."
+                case .copiedBack(let backedUp):
+                    iCloudNote = "This Mac keeps a copy of the iCloud settings in ~/.config/daylit."
+                        + (backedUp ? " Its previous file is kept in config.before-icloud-off.json." : "")
                 case .nothingThere: iCloudNote = nil
                 }
             }
         } catch ConfigLocation.MoveError.notDownloaded {
             try? FileManager.default.startDownloadingUbiquitousItem(at: loc.iCloud)
             iCloudNote = "The iCloud copy is still downloading. Try again in a moment."
+            return
+        } catch ConfigLocation.MoveError.cloudCopyInvalid(let why) {
+            iCloudNote = "The iCloud copy cannot be used (\(why)). This Mac keeps its own file and iCloud stays on."
             return
         } catch {
             iCloudNote = "Could not move the settings: \(error.localizedDescription)"
@@ -949,7 +954,14 @@ import DaylitCore
     /// Opens the config file in the default text editor, creating a starting one if there is none.
     func openConfig() {
         let p = Config.path
-        if !FileManager.default.fileExists(atPath: p.path) {
+        switch ConfigLocation.openAction(for: p) {
+        case .waitForDownload:
+            // A starter written now would replace the iCloud copy that is about to arrive.
+            try? FileManager.default.startDownloadingUbiquitousItem(at: p)
+            iCloudNote = "config.json is still downloading from iCloud Drive. Try Open Config File again in a moment."
+            return
+        case .openExisting: break
+        case .writeStarter:
             try? FileManager.default.createDirectory(at: p.deletingLastPathComponent(), withIntermediateDirectories: true)
             // Serialized, not interpolated: a monitor name with a quote or backslash stays valid JSON.
             let monitors: [[String: Any]] = mons.map { m in
