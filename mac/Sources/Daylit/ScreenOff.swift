@@ -103,6 +103,8 @@ enum DisplaySleep {
     private var lidTimer: Timer?
     /// The restore when no other screen is left: back-off after a failure, one log line per failed attempt (NoScreenRestore).
     private let noScreenRestore = NoScreenRestore()
+    /// Same for the screens awaiting recovery after a crash or kill, which no longer depends on "no other screen is left".
+    private let recoveryRestore = NoScreenRestore()
     /// While an attempt runs on that path its log lines are collected, so a failed attempt writes one line, not three.
     private var attemptLog: [String]?
     private func dlog(_ line: String) { if attemptLog != nil { attemptLog?.append(line) } else { Log.write(line) } }
@@ -492,14 +494,23 @@ enum DisplaySleep {
         applyRemembered(why)   // a screen that was awaiting recovery and is remembered is turned off again right when it is back
     }
 
-    private func retryRecoveryNow(_ why: String) {
+    /// Screens awaiting recovery have their own back-off (the 1 s timer drives it), whether or not another screen is active:
+    /// one that refuses must not wait for a screen notification that may never come. Same one-line-per-failure log as the
+    /// no-screen-left restore.
+    private func retryRecoveryNow(_ why: String, fromTimer: Bool = false) {
         awaitingRecovery = awaitingRecovery.filter { list.contains($0) }
         guard ownsLock, !awaitingRecovery.isEmpty, !restoring, !asleep() else { return }   // asleep: the wake retries (no log, no calls)
-        restoring = true; defer { restoring = false }
-        for key in list.keys.reversed() where awaitingRecovery.contains(key) {
-            if turnOn(key, byUser: false) == nil { awaitingRecovery.remove(key) }
-        }
-        if !awaitingRecovery.isEmpty { Log.write("display off: \(awaitingRecovery.count) screen(s) still to bring back (\(why)); trying again at the next screen change") }
+        recoveryRestore.run(fromTimer: fromTimer, now: ProcessInfo.processInfo.systemUptime, attempt: {
+            restoring = true; defer { restoring = false }
+            attemptLog = []
+            for key in list.keys.reversed() where awaitingRecovery.contains(key) {
+                if turnOn(key, byUser: false) == nil { awaitingRecovery.remove(key) }
+            }
+            let lines = attemptLog ?? []; attemptLog = nil
+            if awaitingRecovery.isEmpty { lines.forEach { Log.write($0) }; return nil }
+            let reason = lines.map { $0.replacingOccurrences(of: "display off: ", with: "") }.joined(separator: "; ")
+            return "display off: \(awaitingRecovery.count) screen(s) still to bring back: \(reason)"
+        }, write: { Log.write($0) })
         model?.syncPowerHotkey()
     }
 
@@ -523,9 +534,9 @@ enum DisplaySleep {
 
     /// The screen-change observer exists only while something is off.
     private func watch() {
-        if list.isEmpty { lidTimer?.invalidate(); lidTimer = nil; noScreenRestore.trigger() }
+        if list.isEmpty { lidTimer?.invalidate(); lidTimer = nil; noScreenRestore.trigger(); recoveryRestore.trigger() }
         else if lidTimer == nil {
-            lidTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in MainActor.assumeIsolated { _ = ScreenOff.shared.restoreIfNoScreenLeft("lid check", fromTimer: true) } }
+            lidTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in MainActor.assumeIsolated { _ = ScreenOff.shared.restoreIfNoScreenLeft("lid check", fromTimer: true); ScreenOff.shared.retryRecoveryNow("timer", fromTimer: true) } }
         }
         if list.isEmpty, remembered.isEmpty, let o = observer { NotificationCenter.default.removeObserver(o); observer = nil }
         else if !list.isEmpty || !remembered.isEmpty, observer == nil {
@@ -554,6 +565,7 @@ enum DisplaySleep {
     /// A screen macOS lists again is no longer off; with no active screen left everything comes back.
     func screensChanged(why: String) {
         defer { applyRemembered(why) }   // after anything cleared above (a recovered or reconciled screen), look at the remembered ones
+        recoveryRestore.trigger()
         noScreenRestore.trigger()   // a real change (also while a restore runs): the restore may work now
         guard !list.isEmpty else { return }
         let s = seen()

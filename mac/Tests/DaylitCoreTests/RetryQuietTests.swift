@@ -190,4 +190,23 @@ final class RetryQuietTests: XCTestCase {
         m.run(fromTimer: false, at: 10)
         XCTAssertEqual(m.log.count, 2)
     }
+
+    /// Two screens await recovery: one comes back at once, the other refuses a few times. With no screen notification at all, the
+    /// timer keeps retrying the second one (back-off, not "no other screen is left") until it is back, with one line per failure.
+    func testStubbornScreenIsRetriedByTheTimerAfterAnotherOneCameBack() {
+        let restore = NoScreenRestore()
+        var waiting: Set<String> = ["A", "B"], refusals = 0, log: [String] = [], attempts = 0
+        for s in 0..<600 where !waiting.isEmpty {
+            restore.run(fromTimer: true, now: Double(s), attempt: {
+                attempts += 1
+                waiting.remove("A")
+                if refusals < 3 { refusals += 1; return "display off: \(waiting.count) screen(s) still to bring back: B refused" }
+                waiting.removeAll()
+                return nil
+            }, write: { log.append($0) })
+        }
+        XCTAssertTrue(waiting.isEmpty)
+        XCTAssertEqual(attempts, 4)
+        XCTAssertEqual(log.count, 1)
+    }
 }

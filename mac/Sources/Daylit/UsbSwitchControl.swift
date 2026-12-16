@@ -26,8 +26,14 @@ enum UsbSwitchRun {
     }
 
     /// The USB devices ioreg lists right now, as a short fingerprint. A cheap look; nil when it cannot be read.
+    nonisolated(unsafe) private static var fingerprintLog = FailureGate()
     static func usbFingerprint() -> String? {
-        guard let i = exec("/usr/sbin/ioreg", ["-p", "IOUSB", "-l", "-a"], deadline: 10), i.status == 0, let seen = UsbSwitch.parseIORegistry(i.out) else { return nil }
+        guard let i = exec("/usr/sbin/ioreg", ["-p", "IOUSB", "-l", "-a"], deadline: 10, quiet: true), i.status == 0, let seen = UsbSwitch.parseIORegistry(i.out) else {
+            statusGate.lock(); defer { statusGate.unlock() }
+            if fingerprintLog.failed("unreadable") { Log.write("usb switch: could not read the USB devices from ioreg for the quick check; asking uhubctl each time") }
+            return nil
+        }
+        statusGate.lock(); _ = fingerprintLog.recovered(); statusGate.unlock()
         return UsbSwitch.fingerprint(seen)
     }
 
@@ -49,7 +55,7 @@ enum UsbSwitchRun {
     }
 
     /// Runs a program with a deadline. Output and exit status, or nil when it did not start or did not finish in time (stopped).
-    static func exec(_ path: String, _ args: [String], deadline: TimeInterval) -> (status: Int32, out: Data, err: String)? {
+    static func exec(_ path: String, _ args: [String], deadline: TimeInterval, quiet: Bool = false) -> (status: Int32, out: Data, err: String)? {
         let p = Process(); p.executableURL = URL(fileURLWithPath: path); p.arguments = args
         let out = Pipe(), err = Pipe()
         p.standardOutput = out; p.standardError = err
@@ -60,7 +66,7 @@ enum UsbSwitchRun {
         if exited.wait(timeout: .now() + deadline) == .timedOut {
             p.terminate()
             if exited.wait(timeout: .now() + 1) == .timedOut { kill(p.processIdentifier, SIGKILL); exited.wait() }
-            Log.write("usb switch: \((path as NSString).lastPathComponent) gave no answer in \(Int(deadline)) s, stopped it")
+            if !quiet { Log.write("usb switch: \((path as NSString).lastPathComponent) gave no answer in \(Int(deadline)) s, stopped it") }
             return nil
         }
         _ = e.done.wait(timeout: .now() + 1)
