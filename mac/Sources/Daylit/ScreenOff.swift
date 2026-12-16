@@ -556,6 +556,9 @@ enum DisplaySleep {
             restoreAll("no other screen is left (\(why))")
             let lines = attemptLog ?? []; attemptLog = nil
             if list.isEmpty { lines.forEach { Log.write($0) }; return nil }
+            // A screen that stayed off is now recovery's job: once another screen is active this restore no longer applies, and
+            // recoveryRestore keeps retrying it with its own back-off.
+            awaitingRecovery.formUnion(list.keys)
             // One line per failed attempt, without the trigger's name, so the same failure on the next try is a repeat.
             let reason = lines.filter { !$0.contains("bringing ") }.map { $0.replacingOccurrences(of: "display off: ", with: "") }.joined(separator: "; ")
             return "display off: no other screen is left and the restore failed: \(reason)"
