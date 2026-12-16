@@ -117,7 +117,10 @@ indirect enum GearEntry {
     }
 
     /// The same items as a menu, for the menu-bar icon's right-click.
-    static func nsMenu(_ m: Daylit) -> NSMenu { build(entries(m), title: "Daylit") }
+    static func nsMenu(_ m: Daylit) -> NSMenu {
+        UsbSwitchController.shared.invalidateProbe(askNow: false)   // a real menu open: uhubctl is asked again (entries() stays free of side effects)
+        return build(entries(m), title: "Daylit")
+    }
 
     private static func build(_ entries: [GearEntry], title: String) -> NSMenu {
         let menu = NSMenu(title: title)
@@ -166,7 +169,7 @@ indirect enum GearEntry {
 struct GearMenuContent: View {
     @ObservedObject var m: Daylit
     @ObservedObject var usb = UsbSwitchController.shared   // the item's title follows the ports
-    var body: some View { GearEntries(entries: GearMenu.entries(m)) }
+    var body: some View { GearEntries(entries: GearMenu.entries(m)).onAppear { usb.invalidateProbe(askNow: false); usb.refresh() } }
 }
 
 /// A list of gear entries; a submenu draws its own list the same way.

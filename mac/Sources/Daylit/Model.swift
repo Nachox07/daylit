@@ -551,7 +551,7 @@ import DaylitCore
             onBattery = battery
             if hasBattery && pauseOnBattery && source != .off {
                 Log.write(battery ? "battery: paused" : "power: resumed")
-                if !battery { syncPush(); refresh(); return }   // open the socket at once, not at the next check
+                if !battery { UsbSwitchController.shared.invalidateProbe(); syncPush(); refresh(); return }   // open the socket at once, not at the next check
                 detail = "Paused on battery"
             }
         }
