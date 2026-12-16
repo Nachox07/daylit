@@ -176,7 +176,7 @@ import DaylitCore
             let view = AnyView(BrightnessChart(latitude: 51.48, longitude: 0, now: f.now, timeZone: gmt, monitors: mons, hasBlind: true,
                                                tuning: t, live: f.live, set: { _, _ in }, showDegrees: f.degrees)
                 .frame(width: 600).padding(16).background(Color(nsColor: .windowBackgroundColor)))
-            guard let png = image(view, dark: dark) else { return 1 }
+            guard let png = image(view, dark: dark, name: "chart frame") else { return 1 }
             for _ in 0..<f.hold {
                 try? png.write(to: dir.appendingPathComponent(String(format: "frame-%04d.png", n))); n += 1
             }
@@ -270,7 +270,7 @@ import DaylitCore
         for (name, view) in scenes(settingsFile: settingsFile, problemFile: problemFile, noAudioFile: noAudioFile) {
             for dark in [false, true] {
                 let file = dir.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png")
-                guard let png = image(view, dark: dark) else { FileHandle.standardError.write(Data("failed: \(file.lastPathComponent)\n".utf8)); return 1 }
+                guard let png = image(view, dark: dark, name: "\(name)-\(dark ? "dark" : "light")") else { FileHandle.standardError.write(Data("failed: \(file.lastPathComponent)\n".utf8)); return 1 }
                 do { try png.write(to: file) } catch { FileHandle.standardError.write(Data("\(error)\n".utf8)); return 1 }
                 print(file.lastPathComponent)
             }
@@ -278,7 +278,9 @@ import DaylitCore
         return 0
     }
 
-    static func image(_ view: AnyView, dark: Bool) -> Data? {
+    static let minSettle = 0.5, maxSettle = 5.0
+
+    static func image(_ view: AnyView, dark: Bool, name: String) -> Data? {
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)!
         let host = NSHostingView(rootView: activeLook(view.environment(\.colorScheme, dark ? .dark : .light)))
         host.appearance = appearance
@@ -289,13 +291,33 @@ import DaylitCore
         window.contentView = host
         window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
         window.makeKeyAndOrderFront(nil)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
-        host.layoutSubtreeIfNeeded()
-        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale),
-                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
-        rep.size = size
-        appearance.performAsCurrentDrawingAppearance { host.cacheDisplay(in: host.bounds, to: rep) }
+        // The panes fill in from .task / onAppear, which a slow machine may run late: keep drawing until two
+        // captures in a row are identical (and the view had at least `minSettle` seconds), up to `maxSettle`.
+        func capture() -> NSBitmapImageRep? {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            host.layoutSubtreeIfNeeded()
+            guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale),
+                                             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+            rep.size = size
+            appearance.performAsCurrentDrawingAppearance { host.cacheDisplay(in: host.bounds, to: rep) }
+            return rep
+        }
+        let start = Date()
+        var previous: Data?
+        var settled = false
+        var last: NSBitmapImageRep?
+        while true {
+            guard let r = capture(), let bytes = r.bitmapData else { return nil }
+            last = r
+            let pixels = Data(bytes: bytes, count: r.bytesPerRow * r.pixelsHigh)
+            let elapsed = Date().timeIntervalSince(start)
+            if pixels == previous && elapsed >= minSettle { settled = true; break }
+            if elapsed >= maxSettle { break }
+            previous = pixels
+        }
+        if !settled { FileHandle.standardError.write(Data("warning: \(name) did not settle within \(maxSettle)s; captured anyway\n".utf8)) }
+        guard let rep = last else { return nil }
         window.orderOut(nil)
         return rep.representation(using: .png, properties: [:])
     }
