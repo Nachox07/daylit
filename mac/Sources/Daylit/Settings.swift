@@ -53,12 +53,13 @@ struct Tile: View {
 }
 
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case brightness, automatic, homeAssistant, appearance, screens, resolution, layouts, virtual, usb, shortcuts, general
+    case brightness, automatic, homeAssistant, appearance, screens, resolution, layouts, virtual, usb, audio, shortcuts, general
     var id: String { rawValue }
     var title: String {
         switch self {
         case .brightness: "Brightness"; case .automatic: "Automatic"; case .homeAssistant: "Home Assistant"; case .appearance: "Appearance"
         case .screens: "Screens"; case .resolution: "Resolution"; case .layouts: "Layouts"; case .virtual: "Virtual Screens & TV Mode"; case .usb: "USB Power"
+        case .audio: "Audio"
         case .shortcuts: "Keyboard Shortcuts"; case .general: "General"
         }
     }
@@ -66,21 +67,21 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         switch self {
         case .brightness: .blue; case .automatic: .orange; case .homeAssistant: HALogo.blue; case .appearance: .indigo
         case .screens: .green; case .resolution: .teal; case .layouts: .purple; case .virtual: .pink; case .usb: .mint
-        case .shortcuts: .indigo; case .general: .gray
+        case .audio: .red; case .shortcuts: .indigo; case .general: .gray
         }
     }
     var icon: String {
         switch self {
         case .brightness: "display"; case .automatic: "sun.max"; case .homeAssistant: "ha"; case .appearance: "circle.lefthalf.filled"
         case .screens: "rectangle.on.rectangle"; case .resolution: "rectangle.expand.vertical"; case .layouts: "rectangle.3.group"; case .virtual: "tv"; case .usb: "cable.connector"
-        case .shortcuts: "keyboard"; case .general: "gearshape"
+        case .audio: "speaker.wave.2"; case .shortcuts: "keyboard"; case .general: "gearshape"
         }
     }
-    /// The sidebar's groups, in order; Keyboard Shortcuts and General stand alone at the end.
+    /// The sidebar's groups, in order; Audio, Keyboard Shortcuts and General stand alone at the end.
     static let groups: [(title: String?, panes: [SettingsPane])] = [
         ("Brightness", [.brightness, .automatic, .homeAssistant, .appearance]),
         ("Screens", [.screens, .resolution, .layouts, .virtual, .usb]),
-        (nil, [.shortcuts, .general]),
+        (nil, [.audio, .shortcuts, .general]),
     ]
     /// Panes whose changes apply the moment they are made (no typed fields waiting for Save).
     var appliesAtOnce: Bool {
@@ -230,6 +231,7 @@ struct SettingsView: View {
     @State private var tvHiDPILoaded: Bool? = nil
     @State private var usbConfig: UsbSwitchConfig? = nil   // the file's usbSwitch block
     @State private var usb = UsbDraft()   // the USB Power selection being edited: part of the draft, kept when another page is shown
+    @State private var audio = AudioDraft()   // the Audio lists being edited: part of the draft like `usb`, saved by the one Save
     @State private var usbFooter: UsbFooter? = nil   // what the USB Power pane wants its footer button to say
     @State private var usbSaveTick = 0   // bumped when that button is pressed
     @State private var usbWanted = false   // a Save is waiting for the USB page to check its selection
@@ -262,6 +264,7 @@ struct SettingsView: View {
     var layoutScreens: ScreenLayouts? = nil  // and made-up layouts
     var windowChoices: [(id: CGDirectDisplayID, name: String)]? = nil   // and made-up screens to show in a window
     var usbFixed: (inventory: UsbInventory, installed: Bool, verdict: UsbSaveVerdict)? = nil     // and a made-up USB inventory
+    var audioFixed: (world: AudioWorld, usb: [AudioUsbDevice])? = nil   // and made-up audio devices
     /// Read each time: turning iCloud Drive on or off moves the file while the window is open.
     var path: URL { file ?? Config.path }
     var height: CGFloat = 600
@@ -349,8 +352,9 @@ struct SettingsView: View {
     /// Something typed in the pages that save with Save.
     var settingsDirty: Bool { !loadedSignature.isEmpty && (draftSignature != loadedSignature || monitorsDirty) }
     var usbDirty: Bool { usb.changed }
-    /// Anything the window would lose on Close: the typed pages and the USB Power selection.
-    var dirty: Bool { settingsDirty || usbDirty }
+    var audioDirty: Bool { audio.changed }
+    /// Anything the window would lose on Close: the typed pages, the USB Power selection and the Audio lists.
+    var dirty: Bool { settingsDirty || usbDirty || audioDirty }
     var canSave: Bool { SettingsRule.canSave(problem: loadProblem, fileConflict: fileConflict != nil) }
 
     @ViewBuilder var detail: some View {
@@ -372,6 +376,7 @@ struct SettingsView: View {
                           accessibilityNeeded: AccessibilityPrompt.shouldOffer(trusted: !m.accessibilityNeeded, hasControllableMonitor: m.hasControllableMonitor),
                           accessibilityDetail: m.accessibilityDetail,
                           turnOffChoices: turnOffChoices, turnOffTarget: Binding(get: { turnOffTarget }, set: { setTurnOffTarget($0) }))
+        case .audio: AudioPane(draft: $audio, fixed: audioFixed)
         case .general: generalPane
         }
     }
@@ -1032,6 +1037,7 @@ struct SettingsView: View {
         fileConflict = nil
         usbConfig = c.usbSwitch
         usb = UsbDraft(config: c.usbSwitch)
+        audio = AudioDraft(file: opened.data)
         populate(c)
         error = nil
         note = opened.data.map(ConfigText.hasComments) == true ? "Saving removes the comments in config.json." : nil
@@ -1186,7 +1192,7 @@ struct SettingsView: View {
         }
         let now = ConfigLocation.open(at: path)
         if let why = now.blockedReason { error = why + "; nothing was saved"; return nil }
-        let conflicts = now == opened ? [] : ConfigPatch.conflicts(changes, baseline: baselineData, current: now.data, usbDirty: usbDirty)
+        let conflicts = now == opened ? [] : ConfigPatch.conflicts(changes, baseline: baselineData, current: now.data, usbDirty: usbDirty, audioKeys: audio.changedKeys)
         return SavePlan(changes: changes, conflicts: conflicts, newest: now)
     }
 
@@ -1199,6 +1205,7 @@ struct SettingsView: View {
         guard var p = plan() else { return }
         guard let r = settle(&p) else { return }
         if r.dropUsb { usb = UsbDraft(config: usbConfig) }
+        if r.dropAudio { audio = AudioDraft(file: p.newest.data) }   // "Use the File's": the lists are the file's as it is now
         if usbDirty {
             usbWanted = true; usbStaged = nil
             if current == .usb { usbSaveTick += 1 } else { usbAutoSave = true; pane = .usb }
@@ -1209,13 +1216,13 @@ struct SettingsView: View {
 
     /// The conflicts of a plan: none, or all answered already (the user's answer covers exactly the conflicts it was given), or the banner
     /// asks. Returns the changes to write, or nil when the banner is up.
-    func settle(_ p: inout SavePlan) -> (changes: [ConfigChange], dropUsb: Bool)? {
-        if p.conflicts.isEmpty { fileConflict = nil; return (p.changes, false) }
+    func settle(_ p: inout SavePlan) -> (changes: [ConfigChange], dropUsb: Bool, dropAudio: Bool)? {
+        if p.conflicts.isEmpty { fileConflict = nil; return (p.changes, false, false) }
         guard let a = answered, p.conflicts.allSatisfy({ c in a.conflicts.contains(c) }) else {
             answered = nil; fileConflict = .fields(p.conflicts); error = nil
             return nil
         }
-        return (ConfigPatch.resolve(p.changes, p.conflicts, keepMine: a.keepMine), !a.keepMine && p.conflicts.contains { $0.usb })
+        return (ConfigPatch.resolve(p.changes, p.conflicts, keepMine: a.keepMine), !a.keepMine && p.conflicts.contains { $0.usb }, !a.keepMine && p.conflicts.contains { $0.audio })
     }
 
     /// The USB page compares its selection with the block in the file as it is now; the selection stays as edited.
@@ -1264,13 +1271,14 @@ struct SettingsView: View {
             var out: Data? = nil
             if !changes.isEmpty { out = try ConfigPatch.applyChanges(changes, to: p.newest.data) }
             if let u = usbStaged { out = try ConfigPatch.setUsbSwitch(devices: u.devices, name: u.name, in: out ?? p.newest.data) }
+            if audioDirty { out = try ConfigPatch.setAudio(audio, in: out ?? p.newest.data) }
             if let out {
                 try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
                 // Compared again right before the replace: whatever arrived while the save was prepared wins and is asked about.
                 if ConfigLocation.open(at: path) != p.newest { answered = nil; error = "config.json changed while it was being saved. Nothing was written; Save again to check it."; return }
                 try out.write(to: path, options: .atomic)
             }
-            Log.write("settings: saved config.json (\(changes.count) change\(changes.count == 1 ? "" : "s")\(usbStaged == nil ? "" : ", USB Power"))")
+            Log.write("settings: saved config.json (\(changes.count) change\(changes.count == 1 ? "" : "s")\(usbStaged == nil ? "" : ", USB Power")\(audioDirty ? ", Audio" : ""))")
             // Only the URL actually written: one dropped by "Use the File's" is not approved.
             if let approve = TokenDestinationRule.urlToApprove(typed: haURL, loaded: haURLLoaded, written: Config.load(from: path).0.homeAssistant?.url) {
                 TokenGate.trustURLEdit(TokenDestination(url: approve, tokenName: tokenNameLoaded))

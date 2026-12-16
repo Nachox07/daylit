@@ -11,7 +11,7 @@ import DaylitCore
     static let scale: CGFloat = 2
 
     /// Every scene: a name and the view to render.
-    static func scenes(settingsFile: URL, problemFile: URL) -> [(String, AnyView)] {
+    static func scenes(settingsFile: URL, problemFile: URL, noAudioFile: URL) -> [(String, AnyView)] {
         func mon(_ id: CGDirectDisplayID, _ label: String, _ level: Double, manual: Bool = false, control: Control = .native) -> Mon {
             var m = Mon(id: id, uuid: "00000000-0000-0000-0000-00000000000\(id)", name: label, label: label, control: control,
                         day: 70, blindDown: 40, night: 20, ha: nil)
@@ -102,6 +102,8 @@ import DaylitCore
             ("settings-usb", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, usbFixed: (usbInventory, true, UsbSaveVerdict(reason: "not switching: port 2 of hub 1-1.3 also carries 1111:2222, which is not in usbSwitch.devices", foreign: UsbForeign(hub: "1-1.3", port: 2, id: "1111:2222", name: "Desk Lamp"))), height: 820, locator: Locator(), initialPane: .usb))),
             ("settings-usb-network", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, usbFixed: (usbInventory, true, UsbSaveVerdict(networkAdapters: [UsbNetworkAdapter(name: "Ethernet Adapter", id: "0b95:1790", hub: "1-2.3", port: 4)])), height: 820, locator: Locator(), initialPane: .usb))),
             ("settings-usb-missing", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, usbFixed: (usbInventory, false, .ok), locator: Locator(), initialPane: .usb))),
+            ("settings-audio", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, audioFixed: (audioWorld, audioUsb), height: 900, locator: Locator(), initialPane: .audio))),
+            ("settings-audio-empty", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: noAudioFile, audioFixed: (audioWorld, audioUsb), locator: Locator(), initialPane: .audio))),
         ] + chartScenes()
     }
 
@@ -197,7 +199,26 @@ import DaylitCore
                UsbSeen(id: "0fd9:0070", location: "1-1.3.3", isHub: false, name: "Microphone"),
                UsbSeen(id: "0b95:1790", location: "1-2.3.4", isHub: false, name: "Ethernet Adapter", network: true)])
 
-    static func writeSettingsFile(to file: URL) throws {
+    /// Made-up audio devices for the Audio pane: the lid is open, a USB mixer's virtual input is listed while its hardware is gone, and
+    /// the headphones are not connected.
+    static let audioWorld = AudioWorld(
+        inputs: [AudioDevice(name: "MacBook Pro Microphone", uid: "builtin-mic", transport: .builtIn),
+                 AudioDevice(name: "Studio Mixer Stream", uid: "mixer-stream", transport: .virtual)],
+        outputs: [AudioDevice(name: "MacBook Pro Speakers", uid: "builtin-spk", transport: .builtIn),
+                  AudioDevice(name: "Studio Display Speakers", uid: "display-spk", transport: .usb)],
+        usb: ["05ac:1114", "0fd9:0070"], lidClosed: false, host: "Studio Mac")
+    static let audioUsb = [AudioUsbDevice(id: "0fd9:0070", name: "Microphone"), AudioUsbDevice(id: "05ac:1114", name: "Studio Display"),
+                           AudioUsbDevice(id: "046d:085c", name: "Webcam")]
+
+    static func writeSettingsFile(to file: URL, audio: Bool = true) throws {
+        let audioBlock = audio ? """
+          "audio": { "inputs": [ { "name": "Desk mic", "match": "=Studio Mixer Stream", "when": { "usb": ["1234:5678"] } },
+                                 { "match": "=MacBook Pro Microphone" } ],
+                     "outputs": [ { "match": "Headphones", "when": { "usbAll": ["0fd9:0070", "05ac:1114"], "lid": "closed" } },
+                                  { "match": "=Studio Display Speakers", "when": { "usb": ["05ac:1114"] } },
+                                  { "match": "=MacBook Pro Speakers" } ] },
+
+        """ : ""
         try Data("""
         { "source": "homeAssistant", "location": { "latitude": 51.48, "longitude": 0.00 },
           "homeAssistant": { "url": "http://homeassistant.local:8123", "cover": "cover.office_blind", "lights": "light.office" },
@@ -205,7 +226,7 @@ import DaylitCore
                         { "match": "U2723QE", "contrast": 60, "colorProfile": "sRGB IEC61966-2.1", "colorProfileDark": "Display P3", "colorByAppearance": true,
                           "homeAssistant": { "day": "input_number.dell_day" } } ],
           "usbSwitch": { "name": "Webcam & Mic", "devices": ["046d:085c", "0fd9:0070"] },
-          "tuning": { "brightness": { "sunDay": 15 }, "theme": { "lightSunAbove": 6 } } }
+        \(audioBlock)  "tuning": { "brightness": { "sunDay": 15 }, "theme": { "lightSunAbove": 6 } } }
         """.utf8).write(to: file)
     }
 
@@ -235,15 +256,17 @@ import DaylitCore
 
         let settingsFile = scratch.appendingPathComponent("settings.json")
         let problemFile = scratch.appendingPathComponent("settings-problem.json")
+        let noAudioFile = scratch.appendingPathComponent("settings-no-audio.json")
         do {
             try writeSettingsFile(to: settingsFile)
+            try writeSettingsFile(to: noAudioFile, audio: false)
             try writeProblemFile(to: problemFile)
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         } catch {
             print(error)
             return 1
         }
-        for (name, view) in scenes(settingsFile: settingsFile, problemFile: problemFile) {
+        for (name, view) in scenes(settingsFile: settingsFile, problemFile: problemFile, noAudioFile: noAudioFile) {
             for dark in [false, true] {
                 let file = dir.appendingPathComponent("\(name)-\(dark ? "dark" : "light").png")
                 guard let png = image(view, dark: dark) else { FileHandle.standardError.write(Data("failed: \(file.lastPathComponent)\n".utf8)); return 1 }

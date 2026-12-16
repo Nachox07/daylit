@@ -105,6 +105,23 @@ enum JSONTextEdit {
         return true
     }
 
+    /// The text of each element of the array held by `key` in the object at `path`, exactly as written. Nil when the member is missing, is
+    /// not an array, or the text cannot be read.
+    static func elements(_ t: [UInt8], path: [String], key: String) -> [String]? {
+        guard let open = object(t, path: path), let (ms, _) = members(t, open: open),
+              let m = ms.first(where: { $0.key == key }), t[m.valueStart] == UInt8(ascii: "[") else { return nil }
+        var out: [String] = []
+        var i = m.valueStart + 1
+        while true {
+            while i < t.count, space.contains(t[i]) || t[i] == UInt8(ascii: ",") { i += 1 }
+            guard i < t.count else { return nil }
+            if t[i] == UInt8(ascii: "]") { return out }
+            guard let e = valueEnd(t, i) else { return nil }
+            out.append(String(decoding: t[i..<e], as: UTF8.self))
+            i = e
+        }
+    }
+
     static func isEmpty(_ text: [UInt8], path: [String]) -> Bool {
         object(text, path: path).flatMap { members(text, open: $0)?.members.isEmpty } ?? false
     }
