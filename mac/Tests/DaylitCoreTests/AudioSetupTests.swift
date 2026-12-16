@@ -78,10 +78,10 @@ final class AudioSetupTests: XCTestCase {
 
     func testAdvancedConditionsAreListedAsNotEditedHere() {
         let d = draft()
-        XCTAssertEqual(AudioSetup.extras(d.entries(.input)[0]), ["lid", "host"])
-        XCTAssertEqual(AudioSetup.extras(d.entries(.input)[1]), ["uid", "usbAll", "usbAbsent", "input", "future", "extra"])
-        XCTAssertEqual(AudioSetup.extras(d.entries(.input)[2]), [])
-        XCTAssertEqual(AudioSetup.extras(d.entries(.output)[0]), ["usb (several)", "output"])
+        XCTAssertEqual(AudioSetup.extras(d.rows(.input)[0].entry), ["lid", "host"])
+        XCTAssertEqual(AudioSetup.extras(d.rows(.input)[1].entry), ["uid", "usbAll", "usbAbsent", "input", "future", "extra"])
+        XCTAssertEqual(AudioSetup.extras(d.rows(.input)[2].entry), [])
+        XCTAssertEqual(AudioSetup.extras(d.rows(.output)[0].entry), ["usb (several)", "output"])
         XCTAssertTrue(AudioSetup.usbEditable(d.entries(.input)[0]))
         XCTAssertFalse(AudioSetup.usbEditable(d.entries(.output)[0]))
     }
@@ -344,5 +344,48 @@ final class AudioSetupReviewTests: XCTestCase {
         let choices = AudioSetup.usbChoices(attached: [AudioUsbDevice(id: "0fd9:0070", name: "Microphone")], current: current)
         XCTAssertEqual(choices.map(\.id), ["0fd9:0070"], "selected from the list, no extra not-connected line")
         XCTAssertTrue(d.rows(.input)[0].raw.contains(" 0FD9:0070 "), "the file's spelling stays until the picker changes it")
+    }
+
+    func testUseTheFilesWhenTheFileIsNowInvalidKeepsBothDraftsAndRefusesToSave() throws {
+        let base = "{ \"audio\": { \"inputs\": [ { \"match\": \"=A\" }, { \"match\": \"=B\" } ], \"outputs\": [ { \"match\": \"=X\" }, { \"match\": \"=Y\" } ] } }"
+        var d = draft(base)
+        d.move(.input, at: 0, by: 1); d.move(.output, at: 0, by: 1)
+        let broken = "{ \"audio\": { \"inputs\": [ { \"match\": \"=A\" } ], \"inputs\": [], \"outputs\": [ { \"match\": \"=X\" } ] } }"
+        d.useFile(["inputs"], from: Data(broken.utf8))
+        XCTAssertNotNil(d.fileProblem)
+        XCTAssertEqual(d.entries(.input).map(\.match), ["=B", "=A"])
+        XCTAssertEqual(d.entries(.output).map(\.match), ["=Y", "=X"])
+        XCTAssertThrowsError(try ConfigPatch.setAudio(d, in: Data(base.utf8)))
+        var fixed = d
+        fixed.useFile(["inputs"], from: Data(base.utf8))
+        XCTAssertNil(fixed.fileProblem)
+    }
+
+    func testAnEditUndoneStillMarksTheDraftTouchedSoACommentedFileStaysRefused() {
+        let base = "{ \"audio\": { \"inputs\": [ { \"match\": \"=A\" }, { \"match\": \"=B\" } ] } }"
+        var d = draft(base)
+        XCTAssertFalse(d.touched)
+        d.move(.input, at: 0, by: 1)
+        d.useFile(["inputs"], from: Data(base.utf8))
+        XCTAssertFalse(d.changed)
+        XCTAssertTrue(d.touched, "the window's comment check does not depend on the list still differing")
+        XCTAssertThrowsError(try ConfigPatch.checkAudioEditable(in: Data("{ // c\n \"source\": \"off\" }".utf8)))
+    }
+
+    func testAnEntryWithARepeatedWhenKeyIsReadOnlyReportedAndKeptAsWritten() throws {
+        let text = "{ \"audio\": { \"inputs\": [ { \"match\": \"=A\", \"when\": { \"usb\": [\"1111:2222\"], \"usb\": [\"3333:4444\"] } }, { \"match\": \"=B\" } ] } }"
+        var d = draft(text)
+        XCTAssertTrue(d.rows(.input)[0].hasRepeatedKeys)
+        XCTAssertFalse(d.rows(.input)[1].hasRepeatedKeys)
+        XCTAssertFalse(AudioSetup.usbEditable(d.rows(.input)[0]))
+        XCTAssertTrue(AudioSetup.extras(d.rows(.input)[0]).contains("repeated keys"))
+        XCTAssertTrue(d.problems().contains { $0.contains("entry 1 has a key more than once") })
+        d.setUsb(.input, at: 0, to: nil)
+        XCTAssertFalse(d.changed, "clearing is refused, not half done")
+        d.move(.input, at: 0, by: 1)
+        let out = try saved(d, text)
+        XCTAssertTrue(out.contains("{ \"match\": \"=A\", \"when\": { \"usb\": [\"1111:2222\"], \"usb\": [\"3333:4444\"] } }"))
+        let twice = draft("{ \"audio\": { \"inputs\": [ { \"match\": \"=A\", \"match\": \"=B\" } ] } }")
+        XCTAssertTrue(twice.rows(.input)[0].hasRepeatedKeys)
     }
 }

@@ -10,6 +10,12 @@ import Foundation
 public struct AudioRow: Equatable, Sendable {
     public var raw: String
     public var entry: AudioEntry
+    /// The entry or its `when` has a key twice: an edit would change only the first, so the pane leaves such an entry alone (read-only,
+    /// kept as written) and reports it.
+    public var hasRepeatedKeys: Bool {
+        let t = Array(raw.utf8)
+        return JSONTextEdit.hasRepeatedKeys(t, path: []) || JSONTextEdit.hasRepeatedKeys(t, path: ["when"])
+    }
 }
 
 /// What the window shows next to an entry.
@@ -51,6 +57,10 @@ public struct AudioDraft: Equatable, Sendable {
     private var loadedOutputs: [String] = []
     /// Why the file's `audio` block cannot be edited here (a wrong type): the pane shows it and changes nothing.
     public private(set) var problem: String?
+    /// The file's audio block, as it is now, cannot be edited here (set by `useFile`): the drafts are kept, and saving them is refused.
+    public private(set) var fileProblem: String?
+    /// Any edit was made since the file was read, even one undone since: the window refuses a commented file for the rest of the session.
+    public private(set) var touched = false
     private var blockUnknown: [String]?   // keys of the file's audio block that nothing knows: they make Daylit ignore the whole block
 
     /// What makes Daylit ignore the whole `audio` block as it would be saved now (an invalid condition, an unknown key): the same checks as
@@ -58,13 +68,18 @@ public struct AudioDraft: Equatable, Sendable {
     public func problems() -> [String] {
         var c = AudioConfig(inputs: inputs.isEmpty ? nil : entries(.input), outputs: outputs.isEmpty ? nil : entries(.output))
         c.unknownKeys = blockUnknown
-        return AudioPriority.validate(c)
+        var out = AudioPriority.validate(c)
+        for d in [AudioDirection.input, .output] {
+            for (i, r) in rows(d).enumerated() where r.hasRepeatedKeys { out.append("config.json: audio.\(Self.key(d)) entry \(i + 1) has a key more than once") }
+        }
+        return out
     }
 
     /// "Use the File's" for some lists: those lists become what `data` has now, the other list keeps its edits.
     public mutating func useFile(_ keys: [String], from data: Data?) {
         let fresh = AudioDraft(file: data)
-        if fresh.problem != nil { self = fresh; return }
+        fileProblem = fresh.problem
+        if fresh.problem != nil { return }   // neither list is replaced: the edits stay, and cannot be saved until the file is fixed
         if keys.contains(Self.key(.input)) { inputs = fresh.inputs; loadedInputs = fresh.loadedInputs }
         if keys.contains(Self.key(.output)) { outputs = fresh.outputs; loadedOutputs = fresh.loadedOutputs }
         blockUnknown = fresh.blockUnknown
@@ -112,6 +127,7 @@ public struct AudioDraft: Equatable, Sendable {
 
     private mutating func edit(_ d: AudioDirection, _ f: (inout [AudioRow]) -> Void) {
         guard problem == nil else { return }
+        touched = true
         if d == .input { f(&inputs) } else { f(&outputs) }
     }
 
@@ -137,7 +153,7 @@ public struct AudioDraft: Equatable, Sendable {
 
     /// Sets, or with nil removes, the one USB device an entry needs (`when.usb`), touching nothing else in the entry's text.
     public mutating func setUsb(_ d: AudioDirection, at i: Int, to id: String?) {
-        guard rows(d).indices.contains(i) else { return }
+        guard rows(d).indices.contains(i), !rows(d)[i].hasRepeatedKeys else { return }
         var t = Array(rows(d)[i].raw.utf8)
         if let id {
             let list = "[\(JSONTextEdit.jsonString(id))]"
@@ -177,7 +193,9 @@ public enum AudioSetup {
     }
 
     /// The settings of an entry the pane does not edit, by the name they have in the file. They are kept as they are on save.
-    public static func extras(_ e: AudioEntry) -> [String] {
+    public static func extras(_ r: AudioRow) -> [String] { extras(r.entry) + (r.hasRepeatedKeys ? ["repeated keys"] : []) }
+
+    static func extras(_ e: AudioEntry) -> [String] {
         var out: [String] = []
         if e.uid != nil { out.append("uid") }
         if let w = e.when {
@@ -195,6 +213,7 @@ public enum AudioSetup {
 
     /// The prerequisite the picker edits: the entry's one `when.usb` ID. False when the file lists several (they stay, read-only).
     public static func usbEditable(_ e: AudioEntry) -> Bool { (e.when?.usb?.count ?? 0) <= 1 }
+    public static func usbEditable(_ r: AudioRow) -> Bool { usbEditable(r.entry) && !r.hasRepeatedKeys }
     /// Trimmed and lowercase, as the runtime compares IDs; the file keeps its own spelling until the picker changes it.
     public static func usbID(_ e: AudioEntry) -> String? { e.when?.usb?.first.map(normalized) }
     static func normalized(_ id: String) -> String { id.trimmingCharacters(in: .whitespaces).lowercased() }
@@ -237,6 +256,7 @@ extension ConfigPatch {
     /// nothing else is in it (an unknown key keeps it). Refuses a file with comments, one that is not a JSON object, an `audio` that is not
     /// an object, and a result that would not be a valid config.
     public static func setAudio(_ draft: AudioDraft, in original: Data?) throws -> Data {
+        if let p = draft.fileProblem { throw ConfigEditError.invalid("the audio block in config.json changed and cannot be edited here: \(p)") }
         let source = (original?.isEmpty ?? true) ? Data("{}".utf8) : original!
         try checkAudioEditable(in: source)
         guard let root = try JSONSerialization.jsonObject(with: ConfigText.relaxed(source)) as? [String: Any] else { throw ConfigEditError.notAnObject }

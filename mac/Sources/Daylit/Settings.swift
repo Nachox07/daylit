@@ -1268,7 +1268,7 @@ struct SettingsView: View {
         if let why = p.newest.blockedReason { error = why + "; nothing was saved"; return }
         if let d = p.newest.data, SettingsRule.isBlank(d) { error = SettingsRule.emptyFileProblem; return }
         do {
-            if audioDirty { try ConfigPatch.checkAudioEditable(in: p.newest.data) }   // before applyChanges would re-serialize the file and drop its comments
+            if audioDirty || audio.touched { try ConfigPatch.checkAudioEditable(in: p.newest.data) }   // before applyChanges would re-serialize the file and drop its comments; also after "Use the File's" undid the edit
             var out: Data? = nil
             if !changes.isEmpty { out = try ConfigPatch.applyChanges(changes, to: p.newest.data) }
             if let u = usbStaged { out = try ConfigPatch.setUsbSwitch(devices: u.devices, name: u.name, in: out ?? p.newest.data) }

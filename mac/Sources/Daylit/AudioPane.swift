@@ -24,6 +24,11 @@ struct AudioPane: View {
                 Text(Self.intro).foregroundStyle(.secondary)
                 Label(Self.bluetooth, systemImage: "headphones").font(.callout).foregroundStyle(.secondary)
             }
+            if let p = draft.fileProblem {
+                Section {
+                    Label("config.json changed its audio block and it cannot be edited here: \(p) Your edits below are kept, but Save is refused until the file is fixed (Open Config File) and reloaded.", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }
+            }
             if let p = draft.problem {
                 Section { Label(p, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
             } else {
@@ -69,7 +74,7 @@ struct AudioPane: View {
     func row(_ d: AudioDirection, _ i: Int, rows: [AudioRow], report: AudioEntryReport, status: AudioRowStatus?) -> some View {
         let entry = rows[i].entry
         let title = AudioSetup.title(entry, index: i)
-        let extras = AudioSetup.extras(entry)
+        let extras = AudioSetup.extras(rows[i])
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -89,7 +94,7 @@ struct AudioPane: View {
                 }
                 .buttonStyle(.borderless)
             }
-            usbPicker(d, i, entry: entry, title: title)
+            usbPicker(d, i, entry: entry, editable: AudioSetup.usbEditable(rows[i]), title: title)
             if !extras.isEmpty {
                 Text("More conditions set in the config file: \(extras.joined(separator: ", ")). Saving keeps them.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -107,14 +112,14 @@ struct AudioPane: View {
         }
     }
 
-    func usbPicker(_ d: AudioDirection, _ i: Int, entry: AudioEntry, title: String) -> some View {
+    func usbPicker(_ d: AudioDirection, _ i: Int, entry: AudioEntry, editable: Bool, title: String) -> some View {
         let current = AudioSetup.usbID(entry)
         let choices = AudioSetup.usbChoices(attached: usb, current: current)
         return Picker(selection: Binding<String?>(get: { current }, set: { draft.setUsb(d, at: i, to: $0) })) {
             Text("Any time").tag(String?.none)
             ForEach(choices, id: \.id) { c in Text(c.title).tag(String?.some(c.id)) }
         } label: { Text("Only while this USB device is connected") }
-        .disabled(!AudioSetup.usbEditable(entry))
+        .disabled(!editable)
         .accessibilityLabel("Only while this USB device is connected, for \(title)")
     }
 

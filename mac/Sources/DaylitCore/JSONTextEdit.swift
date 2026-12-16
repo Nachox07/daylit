@@ -129,6 +129,12 @@ enum JSONTextEdit {
         return ms.filter { $0.key == key }.count
     }
 
+    /// Whether the object at `path` has the same key twice (escaped spellings count as the same key). False when it is not there.
+    static func hasRepeatedKeys(_ text: [UInt8], path: [String]) -> Bool {
+        guard let open = object(text, path: path), let (ms, _) = members(text, open: open) else { return false }
+        return Set(ms.map(\.key)).count != ms.count
+    }
+
     static func isEmpty(_ text: [UInt8], path: [String]) -> Bool {
         object(text, path: path).flatMap { members(text, open: $0)?.members.isEmpty } ?? false
     }
