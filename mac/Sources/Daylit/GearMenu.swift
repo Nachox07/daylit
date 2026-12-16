@@ -91,6 +91,7 @@ indirect enum GearEntry {
         let usb = UsbSwitchController.shared
         usb.recheckInstalled()   // uhubctl installed or removed since the last time
         if usb.enabled {
+            usb.invalidateProbe(askNow: false)   // the 10 s limit on refresh() still applies; opening the menu asks uhubctl again, even if no hub was found a moment ago
             usb.refresh()
             // Unknown state is shown as such ("Checking…", "unavailable") and offers no switch; a known one switches the way its label says.
             switch usb.menuAction {

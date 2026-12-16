@@ -285,13 +285,16 @@ enum UsbSwitchRun {
     private let q = DispatchQueue(label: "usb-switch")
     private var watch: Timer?
     /// While uhubctl finds no hub: what ioreg listed then. The 30 s timer asks uhubctl again only when it changes.
-    private var missingFingerprint: String?
+    private let probe = MissingHubProbe()
 
     /// uhubctl can be installed or removed any time, with no menu open: look again when the app comes to the front and every 30 s, so
     /// ⌃⌥⌘U is registered or released without waiting for a menu or the pane's Check Again.
     private init() {
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { UsbSwitchController.shared.recheckInstalled() }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { UsbSwitchController.shared.invalidateProbe() }
         }
         watch = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in
             MainActor.assumeIsolated { UsbSwitchController.shared.recheckInstalled() }
@@ -308,14 +311,14 @@ enum UsbSwitchRun {
     var menuAction: UsbSwitch.MenuAction { UsbSwitch.menuAction(state: state, readFailed: readFailed) }
 
     /// Look at the state again now, whatever the 10 s limit says (the neutral menu item asks for this).
-    func lookAgain() { lastRefresh = .distantPast; missingFingerprint = nil; refresh() }
+    func lookAgain() { lastRefresh = .distantPast; probe.invalidate(); refresh() }
 
     /// A new config: an invalid block is logged and the item is not offered.
     func configure(_ c: UsbSwitchConfig?) {
         var next = c
         if let c, let why = UsbSwitch.validate(c) { Log.write("usb switch: ignored: \(why)"); next = nil }
         guard next != config else { return }
-        config = next; state = nil; readFailed = false; lastRefresh = .distantPast; missingFingerprint = nil
+        config = next; state = nil; readFailed = false; lastRefresh = .distantPast; probe.invalidate()
         recheckInstalled()
         refresh()
     }
@@ -323,7 +326,7 @@ enum UsbSwitchRun {
     /// Looks for uhubctl again (the menu is built, or the user installed it and clicked Check Again) and registers or drops ⌃⌥⌘U.
     func recheckInstalled() {
         let now = UsbSwitchRun.uhubctl != nil
-        if now != installed { installed = now; state = nil; readFailed = false; lastRefresh = .distantPast; missingFingerprint = nil }
+        if now != installed { installed = now; state = nil; readFailed = false; lastRefresh = .distantPast; probe.invalidate() }
         HotKeys.shared.want(11, enabled)
         if enabled { refresh() }
     }
@@ -332,18 +335,19 @@ enum UsbSwitchRun {
     func refresh() {
         guard enabled, let c = config, !busy, Date().timeIntervalSince(lastRefresh) > 10 else { return }
         lastRefresh = Date()
-        let skipWhile = missingFingerprint
+        let probe = probe
         q.async {
-            // No hub last time and the USB devices look the same: it is still not there, so do not run uhubctl again.
-            if let skipWhile, UsbSwitchRun.usbFingerprint() == skipWhile { return }
-            let o = UsbSwitchRun.status(c)
-            let fp = o.hubMissing ? UsbSwitchRun.usbFingerprint() : nil
-            Task { @MainActor in
-                self.missingFingerprint = fp
-                if self.config == c, !self.busy { self.state = o.state; self.readFailed = o.state == nil; self.stateAt = Date() }
-            }
+            var o: UsbSwitchRun.Outcome?
+            probe.refresh(now: ProcessInfo.processInfo.systemUptime, readFingerprint: { UsbSwitchRun.usbFingerprint() }, runStatus: {
+                o = UsbSwitchRun.status(c); return o?.hubMissing ?? false
+            })
+            guard let o else { return }   // the hub is still missing and nothing changed: nothing to update
+            Task { @MainActor in if self.config == c, !self.busy { self.state = o.state; self.readFailed = o.state == nil; self.stateAt = Date() } }
         }
     }
+
+    /// The menu opened, the Mac woke, power came back or a switch finished: the hub may have changed, so uhubctl is asked again.
+    func invalidateProbe(askNow: Bool = true) { probe.invalidate(); if askNow { lastRefresh = .distantPast } }
 
     /// A turn-off that takes a network adapter down says so once per adapter set (the user already confirmed it when saving).
     private static func firstTimeFor(_ warning: String) -> Bool {
@@ -368,7 +372,7 @@ enum UsbSwitchRun {
             Task { @MainActor in
                 self.busy = false
                 if self.config == c, let s = o.state { self.state = s; self.stateAt = Date() }
-                self.lastRefresh = Date()
+                self.lastRefresh = Date(); self.probe.invalidate()
                 if !o.ok { ScreenOff.report(o.message) }
                 else if let w = o.warning, Self.firstTimeFor(w) {
                     let a = NSAlert(); a.messageText = "\(o.message)"; a.informativeText = w; a.runModal()

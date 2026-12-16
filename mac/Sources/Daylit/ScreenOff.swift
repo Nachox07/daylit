@@ -101,9 +101,11 @@ enum DisplaySleep {
     /// Runs while something is off: a closed lid and an unplugged last screen can leave only a second or two before the Mac sleeps,
     /// and the screen-change notification alone has been too late for that.
     private var lidTimer: Timer?
-    private var lastNoScreenTry: Double = -.infinity
-    /// After a failed restore the lid-check timer stays quiet until a screen change or wake (RestoreRetry).
-    private var noScreenRetry = RestoreRetry()
+    /// The restore when no other screen is left: back-off after a failure, one log line per failed attempt (NoScreenRestore).
+    private let noScreenRestore = NoScreenRestore()
+    /// While an attempt runs on that path its log lines are collected, so a failed attempt writes one line, not three.
+    private var attemptLog: [String]?
+    private func dlog(_ line: String) { if attemptLog != nil { attemptLog?.append(line) } else { Log.write(line) } }
     private var restoring = false
     /// Screens this process turned off itself (not read from the file): their saved display number was read from a live screen.
     private var ownTurnedOff: Set<String> = []
@@ -287,29 +289,29 @@ enum DisplaySleep {
         case .alreadyActive:
             putMainBack(e)   // a crash between making another screen main and turning this one off leaves that move behind
             list.turnedOn(uuid); ownTurnedOff.remove(uuid); since[uuid] = nil; persist(); watch()
-            Log.write("display off: \(e.name) is already back on")
+            dlog("display off: \(e.name) is already back on")
             return nil
         case .unclear(let why):
-            Log.write("display off: \(e.name): not touching anything, \(why); it stays on the list")
+            dlog("display off: \(e.name): not touching anything, \(why); it stays on the list")
             return "\(e.name) could not be identified right now (\(why)). Daylit tries again at the next screen change; unplugging it and plugging it in again, or logging out, also brings it back."
         case .enable(let n): id = n
         }
-        Log.write("display off: turning \(e.name) back on (id \(id))")
+        dlog("display off: turning \(e.name) back on (id \(id))")
         switch SkyLight.set(id, enabled: true) {
         case .done: break
         case .refused(let err), .uncertain(let err):
-            Log.write("display off: \(e.name) did not come back: \(err)")
+            dlog("display off: \(e.name) did not come back: \(err)")
             return "macOS would not turn \(e.name) back on (\(err)). Unplugging it and plugging it in again, or logging out, brings it back."
         }
         // The entry goes only once that very monitor is seen active: a successful call is not proof.
         guard Self.waitActive(uuid) else {
-            Log.write("display off: \(e.name) was asked to come back but is not active yet; keeping it on the list")
+            dlog("display off: \(e.name) was asked to come back but is not active yet; keeping it on the list")
             watch()
             return "\(e.name) was asked to come back but macOS does not show it yet. Daylit keeps trying; unplugging it and plugging it in again also works."
         }
         putMainBack(e)
         list.turnedOn(uuid); ownTurnedOff.remove(uuid); since[uuid] = nil; persist()
-        Log.write("display off: \(e.name) is back on")
+        dlog("display off: \(e.name) is back on")
         watch()
         return nil
     }
@@ -319,8 +321,8 @@ enum DisplaySleep {
     private func putMainBack(_ e: DisplayOff.Entry) {
         guard let moves = DisplayOffFlow.restoreMain(e, screens: seen()) else { return }
         switch SkyLight.place(moves) {
-        case .done: Log.write("display off: \(e.name) is the main screen again")
-        case .refused(let err), .uncertain(let err): Log.write("display off: \(e.name) could not be made the main screen again: \(err)")
+        case .done: dlog("display off: \(e.name) is the main screen again")
+        case .refused(let err), .uncertain(let err): dlog("display off: \(e.name) could not be made the main screen again: \(err)")
         }
     }
 
@@ -354,7 +356,7 @@ enum DisplaySleep {
     func restoreAll(_ why: String, byUser: Bool = false) {
         guard !list.isEmpty, !restoring else { return }
         restoring = true; defer { restoring = false }
-        Log.write("display off: bringing \(list.entries.count) screen(s) back (\(why))")
+        dlog("display off: bringing \(list.entries.count) screen(s) back (\(why))")
         var refused: String?   // the first reason a screen would not come back
         for e in list.entries.reversed() { if let why = turnOn(e.key, byUser: byUser), refused == nil { refused = why } }   // last off, first on: a main screen handed on twice unwinds in turn
         guard !list.isEmpty else { return }
@@ -364,9 +366,9 @@ enum DisplaySleep {
         let held = list.keys.filter { !awaitingRecovery.contains($0) && !userTurnedOn.contains($0) }
         // The user's own Quit forgets everything, so it never leaves a screen held off for the next launch either.
         if ScreenOff.restoringAtQuit, !Self.userQuit, asleep(), !held.isEmpty, persist(list, heldWhileAsleep: held) {
-            Log.write("display off: \(held.count) screen(s) stay off: the displays are asleep, so the next launch keeps them held off")
+            dlog("display off: \(held.count) screen(s) stay off: the displays are asleep, so the next launch keeps them held off")
         } else {
-            Log.write("display off: \(list.entries.map(\.name).joined(separator: ", ")) did not come back; the next launch tries again")
+            dlog("display off: \(list.entries.map(\.name).joined(separator: ", ")) did not come back; the next launch tries again")
         }
     }
 
@@ -521,9 +523,9 @@ enum DisplaySleep {
 
     /// The screen-change observer exists only while something is off.
     private func watch() {
-        if list.isEmpty { lidTimer?.invalidate(); lidTimer = nil; noScreenRetry.trigger() }
+        if list.isEmpty { lidTimer?.invalidate(); lidTimer = nil; noScreenRestore.trigger() }
         else if lidTimer == nil {
-            lidTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in MainActor.assumeIsolated { ScreenOff.shared.restoreIfNoScreenLeft("lid check", fromTimer: true) } }
+            lidTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in MainActor.assumeIsolated { _ = ScreenOff.shared.restoreIfNoScreenLeft("lid check", fromTimer: true) } }
         }
         if list.isEmpty, remembered.isEmpty, let o = observer { NotificationCenter.default.removeObserver(o); observer = nil }
         else if !list.isEmpty || !remembered.isEmpty, observer == nil {
@@ -535,35 +537,39 @@ enum DisplaySleep {
 
     /// With nothing left that shows a picture (the others unplugged, or only the built-in panel behind a closed lid) every screen
     /// held off comes back at once, before the Mac sleeps with them off. DisplayOffFlow.mustRestoreAll is the rule.
-    func restoreIfNoScreenLeft(_ why: String, fromTimer: Bool = false) {
-        guard ownsLock, !list.isEmpty, !restoring, DisplayOffFlow.mustRestoreAll(seen(), off: list.entries.count) else { return }
-        // A screen that will not come back is tried once; the timer waits for a screen change or wake (the log says "the next launch
-        // tries again", not "every few seconds"). The 3 s limit still covers the triggers that arrive in a burst.
-        if fromTimer, !noScreenRetry.timerMayTry { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastNoScreenTry >= 3 else { return }
-        lastNoScreenTry = now
-        restoreAll("no other screen is left (\(why))")
-        if !list.isEmpty { noScreenRetry.attemptFailed() } else { noScreenRetry.trigger() }
+    @discardableResult
+    func restoreIfNoScreenLeft(_ why: String, fromTimer: Bool = false) -> Bool {
+        guard ownsLock, !list.isEmpty, !restoring, DisplayOffFlow.mustRestoreAll(seen(), off: list.entries.count) else { return false }
+        return noScreenRestore.run(fromTimer: fromTimer, now: ProcessInfo.processInfo.systemUptime, attempt: {
+            attemptLog = []
+            restoreAll("no other screen is left (\(why))")
+            let lines = attemptLog ?? []; attemptLog = nil
+            if list.isEmpty { lines.forEach { Log.write($0) }; return nil }
+            // One line per failed attempt, without the trigger's name, so the same failure on the next try is a repeat.
+            let reason = lines.filter { !$0.contains("bringing ") }.map { $0.replacingOccurrences(of: "display off: ", with: "") }.joined(separator: "; ")
+            return "display off: no other screen is left and the restore failed: \(reason)"
+        }, write: { Log.write($0) })
     }
 
     /// A screen macOS lists again is no longer off; with no active screen left everything comes back.
     func screensChanged(why: String) {
         defer { applyRemembered(why) }   // after anything cleared above (a recovered or reconciled screen), look at the remembered ones
-        noScreenRetry.trigger()   // a real change: the restore may work now
+        noScreenRestore.trigger()   // a real change (also while a restore runs): the restore may work now
         guard !list.isEmpty else { return }
         let s = seen()
         // While the displays sleep no screen is "active": that is not evidence that one is gone or back, so nothing is cleared,
         // restored or logged. The wake notification comes back here.
         guard !DisplayOffFlow.allAsleep(s) else { return }
-        restoreIfNoScreenLeft(why)
+        // One attempt per trigger: the restore above already tried every screen on the list, so the recovery retry and the second
+        // look below would only repeat the same failed calls.
+        let attempted = restoreIfNoScreenLeft(why)
         guard !list.isEmpty else { return }
-        retryRecovery(why)
+        if !attempted { retryRecovery(why) }
         guard !list.isEmpty else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let settled = s.filter(\.active).map(\.uuid).filter { now - (since[$0] ?? -.infinity) > Self.grace }
         for e in list.reconcile(online: settled).reversed() { since[e.key] = nil; Log.write("display off: \(e.name) is back by itself (\(why))"); putMainBack(e) }
         persist(); watch()
-        restoreIfNoScreenLeft(why)
+        if !attempted { restoreIfNoScreenLeft(why) }
     }
 }

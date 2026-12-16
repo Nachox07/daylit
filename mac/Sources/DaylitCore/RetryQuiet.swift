@@ -22,16 +22,73 @@ public struct FailureGate: Equatable, Sendable {
     }
 }
 
-/// The restore of screens held off, when no other screen is left, runs from a once-a-second timer. After a failed attempt the
-/// timer stops trying; only a real trigger (a screen change, a wake, a new launch) opens it again.
-public struct RestoreRetry: Equatable, Sendable {
-    public private(set) var failed = false
+/// While uhubctl finds no hub, the 30 s timer must not spawn it each time. It looks at a cheap fingerprint of the USB devices
+/// instead and runs uhubctl only when that changes, when the fingerprint cannot be read, when something invalidates the
+/// cache (menu opened, wake, power back, a switch), or as a bounded fallback every `fallbackEvery` seconds.
+/// The fingerprint is read BEFORE uhubctl runs: a device that appears during the run then always differs from the cached one.
+public final class MissingHubProbe: @unchecked Sendable {
+    public static let fallbackEvery: Double = 300
+    private let lock = NSLock()
+    private var cached: String?
+    private var lastRun: Double = -.infinity
+    private var generation = 0
     public init() {}
-    /// The timer may try only while the last attempt did not fail.
-    public var timerMayTry: Bool { !failed }
-    public mutating func attemptFailed() { failed = true }
-    /// A screen reconfiguration, a wake, or nothing left to restore.
-    public mutating func trigger() { failed = false }
+
+    /// Forget "the hub is missing": the next refresh runs uhubctl.
+    public func invalidate() { lock.lock(); cached = nil; generation += 1; lock.unlock() }
+
+    /// One refresh, off the main thread. `readFingerprint` is ioreg's summary (nil: unreadable), `runStatus` runs uhubctl and
+    /// returns true when it found no hub. Returns whether uhubctl ran.
+    @discardableResult
+    public func refresh(now: Double, readFingerprint: () -> String?, runStatus: () -> Bool) -> Bool {
+        let fp = readFingerprint()
+        lock.lock()
+        let gen = generation
+        let skip = cached != nil && fp == cached && now - lastRun < Self.fallbackEvery
+        lock.unlock()
+        if skip { return false }
+        let missing = runStatus()
+        lock.lock()
+        lastRun = now
+        if gen == generation { cached = missing ? fp : nil }
+        lock.unlock()
+        return true
+    }
+}
+
+/// The display-off restore that runs when no other screen is left. It is tried from a 1 s timer and from real triggers (a screen
+/// change, a wake). A failed attempt backs the timer off (4 s, 15 s, 60 s, then every 5 min); a trigger that arrives at any time,
+/// also while an attempt is running, clears the back-off. One failed attempt is one log line, and the same line is not repeated.
+public final class NoScreenRestore {
+    public static let delays: [Double] = [4, 15, 60, 300]
+    public static let burst: Double = 3   // triggers that arrive together are one attempt
+    private var failures = 0
+    private var nextAt: Double = -.infinity
+    private var lastTry: Double = -.infinity
+    private var pending = false
+    private var gate = FailureGate()
+    public init() {}
+
+    /// A screen change or a wake: the restore may work now. Safe to call from inside an attempt (it re-arms after it).
+    public func trigger() { pending = true; failures = 0; nextAt = -.infinity }
+
+    /// Runs `attempt` unless the burst limit or (for the timer) the back-off says wait. `attempt` returns nil when every screen
+    /// is back, or one line saying why not. `write` gets the line to log, once per distinct failure. Returns whether it ran.
+    @discardableResult
+    public func run(fromTimer: Bool, now: Double, attempt: () -> String?, write: (String) -> Void) -> Bool {
+        guard now - lastTry >= Self.burst else { return false }
+        if fromTimer, now < nextAt { return false }
+        lastTry = now
+        pending = false
+        if let why = attempt() {
+            if gate.failed(why) { write(why) }
+            if pending { pending = false; failures = 0; nextAt = -.infinity }   // a trigger came during the attempt
+            else { nextAt = now + Self.delays[min(failures, Self.delays.count - 1)]; failures += 1 }
+        } else {
+            _ = gate.recovered(); failures = 0; nextAt = -.infinity; pending = false
+        }
+        return true
+    }
 }
 
 extension UsbSwitch {
