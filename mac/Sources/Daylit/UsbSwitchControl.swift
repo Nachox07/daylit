@@ -12,6 +12,29 @@ enum UsbSwitchRun {
         let state: UsbState?
         /// Set when a turn-off takes a network adapter down (UsbSwitch.networkWarning). Not a failure.
         var warning: String? = nil
+        /// uhubctl found no hub at all: the Mac is not connected to it (as opposed to a failed read).
+        var hubMissing = false
+    }
+
+    /// Writes a repeating status failure once; a success after it writes one line. The timer reads the status every 30 s.
+    private static let statusGate = NSLock()
+    nonisolated(unsafe) private static var statusLog = FailureGate()
+    private static func noteStatus(_ name: String, failure: String?) {
+        statusGate.lock(); defer { statusGate.unlock() }
+        if let failure { if statusLog.failed(failure) { Log.write("usb switch: \(name): \(failure)") } }
+        else if statusLog.recovered() { Log.write("usb switch: \(name): reachable again") }
+    }
+
+    /// The USB devices ioreg lists right now, as a short fingerprint. A cheap look; nil when it cannot be read.
+    nonisolated(unsafe) private static var fingerprintLog = FailureGate()
+    static func usbFingerprint() -> String? {
+        guard let i = exec("/usr/sbin/ioreg", ["-p", "IOUSB", "-l", "-a"], deadline: 10, quiet: true), i.status == 0, let seen = UsbSwitch.parseIORegistry(i.out) else {
+            statusGate.lock(); defer { statusGate.unlock() }
+            if fingerprintLog.failed("unreadable") { Log.write("usb switch: could not read the USB devices from ioreg for the quick check; asking uhubctl each time") }
+            return nil
+        }
+        statusGate.lock(); _ = fingerprintLog.recovered(); statusGate.unlock()
+        return UsbSwitch.fingerprint(seen)
     }
 
     static let paths = ["/opt/homebrew/bin/uhubctl", "/usr/local/bin/uhubctl"]
@@ -32,7 +55,7 @@ enum UsbSwitchRun {
     }
 
     /// Runs a program with a deadline. Output and exit status, or nil when it did not start or did not finish in time (stopped).
-    static func exec(_ path: String, _ args: [String], deadline: TimeInterval) -> (status: Int32, out: Data, err: String)? {
+    static func exec(_ path: String, _ args: [String], deadline: TimeInterval, quiet: Bool = false) -> (status: Int32, out: Data, err: String)? {
         let p = Process(); p.executableURL = URL(fileURLWithPath: path); p.arguments = args
         let out = Pipe(), err = Pipe()
         p.standardOutput = out; p.standardError = err
@@ -43,7 +66,7 @@ enum UsbSwitchRun {
         if exited.wait(timeout: .now() + deadline) == .timedOut {
             p.terminate()
             if exited.wait(timeout: .now() + 1) == .timedOut { kill(p.processIdentifier, SIGKILL); exited.wait() }
-            Log.write("usb switch: \((path as NSString).lastPathComponent) gave no answer in \(Int(deadline)) s, stopped it")
+            if !quiet { Log.write("usb switch: \((path as NSString).lastPathComponent) gave no answer in \(Int(deadline)) s, stopped it") }
             return nil
         }
         _ = e.done.wait(timeout: .now() + 1)
@@ -59,7 +82,7 @@ enum UsbSwitchRun {
 
     private static func inventory(_ path: String) -> Result<Inventory, UsbSwitch.UsbProblem> {
         guard let r = exec(path, [], deadline: 10) else { return .failure(.init("uhubctl did not answer")) }
-        guard r.status == 0 else { return .failure(.init("uhubctl failed (exit \(r.status))" + (r.err.isEmpty ? "" : ": \(r.err)"))) }
+        guard r.status == 0 else { return .failure(UsbSwitch.listFailure(status: r.status, stderr: r.err)) }
         let hubs = UsbSwitch.parseStatus(String(decoding: r.out, as: UTF8.self))
         if hubs.isEmpty { return .failure(.init("uhubctl lists no hub whose ports can be switched", noHub: true)) }
         guard let i = exec("/usr/sbin/ioreg", ["-p", "IOUSB", "-l", "-a"], deadline: 10), i.status == 0, let seen = UsbSwitch.parseIORegistry(i.out) else {
@@ -177,9 +200,10 @@ enum UsbSwitchRun {
         let name = UsbSwitch.displayName(c)
         return withLock(wait: 3) {
             switch plan(c, restore: true) {
-            case .failure(let f): Log.write("usb switch: \(name): \(f.text)"); return Outcome(ok: false, message: f.text, state: nil)
+            case .failure(let f): noteStatus(name, failure: f.text); return Outcome(ok: false, message: f.text, state: nil, hubMissing: f.noHub)
             case .success(let p):
-                guard case .success(let s) = UsbSwitch.state(of: p.targets, in: p.inv.hubs) else { return Outcome(ok: false, message: "could not read the port state", state: nil) }
+                guard case .success(let s) = UsbSwitch.state(of: p.targets, in: p.inv.hubs) else { noteStatus(name, failure: "could not read the port state"); return Outcome(ok: false, message: "could not read the port state", state: nil) }
+                noteStatus(name, failure: nil)
                 return Outcome(ok: true, message: "\(name) is \(word(s)) (\(describe(p.targets)))", state: s)
             }
         } ?? Outcome(ok: false, message: "another USB switch action is running", state: nil)
@@ -266,12 +290,17 @@ enum UsbSwitchRun {
     private var stateAt = Date.distantPast
     private let q = DispatchQueue(label: "usb-switch")
     private var watch: Timer?
+    /// While uhubctl finds no hub: what ioreg listed then. The 30 s timer asks uhubctl again only when it changes.
+    private let probe = MissingHubProbe()
 
     /// uhubctl can be installed or removed any time, with no menu open: look again when the app comes to the front and every 30 s, so
     /// ⌃⌥⌘U is registered or released without waiting for a menu or the pane's Check Again.
     private init() {
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { UsbSwitchController.shared.recheckInstalled() }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { UsbSwitchController.shared.invalidateProbe() }
         }
         watch = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in
             MainActor.assumeIsolated { UsbSwitchController.shared.recheckInstalled() }
@@ -288,14 +317,14 @@ enum UsbSwitchRun {
     var menuAction: UsbSwitch.MenuAction { UsbSwitch.menuAction(state: state, readFailed: readFailed) }
 
     /// Look at the state again now, whatever the 10 s limit says (the neutral menu item asks for this).
-    func lookAgain() { lastRefresh = .distantPast; refresh() }
+    func lookAgain() { lastRefresh = .distantPast; probe.invalidate(); refresh() }
 
     /// A new config: an invalid block is logged and the item is not offered.
     func configure(_ c: UsbSwitchConfig?) {
         var next = c
         if let c, let why = UsbSwitch.validate(c) { Log.write("usb switch: ignored: \(why)"); next = nil }
         guard next != config else { return }
-        config = next; state = nil; readFailed = false; lastRefresh = .distantPast
+        config = next; state = nil; readFailed = false; lastRefresh = .distantPast; probe.invalidate()
         recheckInstalled()
         refresh()
     }
@@ -303,7 +332,7 @@ enum UsbSwitchRun {
     /// Looks for uhubctl again (the menu is built, or the user installed it and clicked Check Again) and registers or drops ⌃⌥⌘U.
     func recheckInstalled() {
         let now = UsbSwitchRun.uhubctl != nil
-        if now != installed { installed = now; state = nil; readFailed = false; lastRefresh = .distantPast }
+        if now != installed { installed = now; state = nil; readFailed = false; lastRefresh = .distantPast; probe.invalidate() }
         HotKeys.shared.want(11, enabled)
         if enabled { refresh() }
     }
@@ -312,8 +341,19 @@ enum UsbSwitchRun {
     func refresh() {
         guard enabled, let c = config, !busy, Date().timeIntervalSince(lastRefresh) > 10 else { return }
         lastRefresh = Date()
-        q.async { let o = UsbSwitchRun.status(c); Task { @MainActor in if self.config == c, !self.busy { self.state = o.state; self.readFailed = o.state == nil; self.stateAt = Date() } } }
+        let probe = probe
+        q.async {
+            var o: UsbSwitchRun.Outcome?
+            probe.refresh(now: ProcessInfo.processInfo.systemUptime, readFingerprint: { UsbSwitchRun.usbFingerprint() }, runStatus: {
+                o = UsbSwitchRun.status(c); return o?.hubMissing ?? false
+            })
+            guard let o else { return }   // the hub is still missing and nothing changed: nothing to update
+            Task { @MainActor in if self.config == c, !self.busy { self.state = o.state; self.readFailed = o.state == nil; self.stateAt = Date() } }
+        }
     }
+
+    /// The menu opened, the Mac woke, power came back or a switch finished: the hub may have changed, so uhubctl is asked again.
+    func invalidateProbe(askNow: Bool = true) { probe.invalidate(); if askNow { lastRefresh = .distantPast } }
 
     /// A turn-off that takes a network adapter down says so once per adapter set (the user already confirmed it when saving).
     private static func firstTimeFor(_ warning: String) -> Bool {
@@ -338,7 +378,7 @@ enum UsbSwitchRun {
             Task { @MainActor in
                 self.busy = false
                 if self.config == c, let s = o.state { self.state = s; self.stateAt = Date() }
-                self.lastRefresh = Date()
+                self.lastRefresh = Date(); self.probe.invalidate()
                 if !o.ok { ScreenOff.report(o.message) }
                 else if let w = o.warning, Self.firstTimeFor(w) {
                     let a = NSAlert(); a.messageText = "\(o.message)"; a.informativeText = w; a.runModal()
