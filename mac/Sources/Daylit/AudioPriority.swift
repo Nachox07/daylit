@@ -114,6 +114,24 @@ enum AudioSystem {
         return out
     }
 
+    /// The USB devices attached now with the name they report, for Settings → Audio's prerequisite picker. Read-only, like `usbAttached`.
+    static func usbDevices() -> [AudioUsbDevice] {
+        var it: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"), &it) == KERN_SUCCESS else { return [] }
+        defer { IOObjectRelease(it) }
+        var out: [AudioUsbDevice] = []
+        while case let s = IOIteratorNext(it), s != 0 {
+            defer { IOObjectRelease(s) }
+            func property(_ k: String) -> Any? { IORegistryEntryCreateCFProperty(s, k as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() }
+            guard let v = (property("idVendor") as? NSNumber)?.intValue, let p = (property("idProduct") as? NSNumber)?.intValue,
+                  (0...0xFFFF).contains(v), (0...0xFFFF).contains(p) else { continue }
+            let id = String(format: "%04x:%04x", v, p)
+            let name = ((property("USB Product Name") as? String) ?? (property("kUSBProductString") as? String))?.trimmingCharacters(in: .whitespacesAndNewlines)
+            out.append(AudioUsbDevice(id: id, name: name?.isEmpty == false ? name! : "USB device"))
+        }
+        return out
+    }
+
     /// The computer's name as System Settings shows it.
     static func hostName() -> String { (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? ProcessInfo.processInfo.hostName }
 

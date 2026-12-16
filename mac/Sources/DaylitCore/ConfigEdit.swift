@@ -606,6 +606,8 @@ public struct ConfigConflict: Equatable {
     /// A monitors entry whose display now uses another entry (an entry was removed, or a more specific one added).
     public var group: String?
     public var usb = false
+    /// The audio lists (Settings → Audio): the file changed a list the window changed too.
+    public var audio = false
     /// What to tell the user: "Dell U2720Q night changed on disk to 35; yours is 20".
     public var text: String { "\(label) changed on disk to \(theirs ?? "nothing"); yours is \(mine ?? "removed")" }
 }
@@ -747,7 +749,8 @@ extension ConfigPatch {
     /// What the file now holds against what it held when the window loaded it, for every change: a difference is a conflict, unless the
     /// file already has the user's value. A monitor whose entry changed (removed, or a more specific one added) is one conflict for
     /// the monitor, not one per value. `usbDirty`: the USB Power selection has unsaved edits; `usbSwitch` changing in the file is a conflict too.
-    public static func conflicts(_ changes: [ConfigChange], baseline: Data?, current: Data?, usbDirty: Bool) -> [ConfigConflict] {
+    /// `audioKeys`: the `audio` lists (`inputs`, `outputs`) with unsaved edits; the file having changed one of those is a conflict too.
+    public static func conflicts(_ changes: [ConfigChange], baseline: Data?, current: Data?, usbDirty: Bool, audioKeys: [String] = []) -> [ConfigConflict] {
         let base = (try? rootObject(of: baseline)) ?? [:], cur = (try? rootObject(of: current)) ?? [:]
         var out: [ConfigConflict] = []
         var seen = Set<String>()
@@ -769,6 +772,12 @@ extension ConfigPatch {
         if usbDirty, !same(base["usbSwitch"], cur["usbSwitch"]) {
             out.append(ConfigConflict(label: "USB Power", theirs: text(cur["usbSwitch"]), mine: "your selection", path: ["usbSwitch"], usb: true))
         }
+        let baseAudio = base["audio"] as? [String: Any], curAudio = cur["audio"] as? [String: Any]
+        for k in audioKeys where !same(baseAudio?[k], curAudio?[k]) {
+            var c = ConfigConflict(label: "Audio \(k)", theirs: text(curAudio?[k]), mine: "your list", path: ["audio", k])
+            c.audio = true
+            out.append(c)
+        }
         return out
     }
 
@@ -777,7 +786,7 @@ extension ConfigPatch {
     public static func resolve(_ changes: [ConfigChange], _ conflicts: [ConfigConflict], keepMine: Bool) -> [ConfigChange] {
         var out: [ConfigChange] = []
         for c in changes {
-            let hit = conflicts.first { k in !k.usb && (k.group != nil ? (c.path.count == 3 && c.path[1] == k.group) : k.path == c.path) }
+            let hit = conflicts.first { k in !k.usb && !k.audio && (k.group != nil ? (c.path.count == 3 && c.path[1] == k.group) : k.path == c.path) }
             if hit != nil, !keepMine { continue }
             out.append(c)
         }

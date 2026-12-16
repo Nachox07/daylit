@@ -105,6 +105,36 @@ enum JSONTextEdit {
         return true
     }
 
+    /// The text of each element of the array held by `key` in the object at `path`, exactly as written. Nil when the member is missing, is
+    /// not an array, or the text cannot be read.
+    static func elements(_ t: [UInt8], path: [String], key: String) -> [String]? {
+        guard let open = object(t, path: path), let (ms, _) = members(t, open: open),
+              let m = ms.first(where: { $0.key == key }), t[m.valueStart] == UInt8(ascii: "[") else { return nil }
+        var out: [String] = []
+        var i = m.valueStart + 1
+        while true {
+            while i < t.count, space.contains(t[i]) || t[i] == UInt8(ascii: ",") { i += 1 }
+            guard i < t.count else { return nil }
+            if t[i] == UInt8(ascii: "]") { return out }
+            guard let e = valueEnd(t, i) else { return nil }
+            out.append(String(decoding: t[i..<e], as: UTF8.self))
+            i = e
+        }
+    }
+
+    /// How many members of the object at `path` have this key (escaped spellings count as the same key). `put` and `elements` act on the
+    /// first one only, so a caller that edits a key checks for more than one first.
+    static func count(_ text: [UInt8], path: [String], key: String) -> Int {
+        guard let open = object(text, path: path), let (ms, _) = members(text, open: open) else { return 0 }
+        return ms.filter { $0.key == key }.count
+    }
+
+    /// Whether the object at `path` has the same key twice (escaped spellings count as the same key). False when it is not there.
+    static func hasRepeatedKeys(_ text: [UInt8], path: [String]) -> Bool {
+        guard let open = object(text, path: path), let (ms, _) = members(text, open: open) else { return false }
+        return Set(ms.map(\.key)).count != ms.count
+    }
+
     static func isEmpty(_ text: [UInt8], path: [String]) -> Bool {
         object(text, path: path).flatMap { members(text, open: $0)?.members.isEmpty } ?? false
     }

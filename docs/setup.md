@@ -1166,7 +1166,16 @@ when the pick differs, and writes one log line (`audio: input A → B (why)`) pe
 is reported by `--check-config`; the rest of the config keeps working.
 
 `Daylit --mic` is a dry run of both lists: the devices, each entry with the device it found and whether it is eligible (and why not), and
-the device Daylit would pick. It changes nothing, runs no other program, and works without Daylit running (it cannot tell that a USB group is off). Settings has no page for the lists yet; edit the file.
+the device Daylit would pick. It changes nothing, runs no other program, and works without Daylit running (it cannot tell that a USB group is off).
+
+**Settings → Audio** edits the two lists without touching the file by hand. Each row shows the entry, the device it names now and
+whether Daylit would use it (*In use*: the first usable entry; *Ready*; or *Skipped* with the same reason `--mic` gives). *Add a device…*
+lists the devices connected now and adds one as `match: "=<its exact name>"`; the arrow buttons move an entry and the minus button
+removes it. Each entry has one optional prerequisite, *Only while this USB device is connected*, a picker of the USB devices attached now
+that writes the `usb` condition. Anything else (`uid`, `usbAll`, `usbAbsent`, `input`, `output`, `lid`, `host`, `name`, several IDs in `usb`) is listed
+as set in the config file and stays exactly as written when you save. Like the other pages, edits wait for Save (they count as unsaved
+changes when you close the window, and Save asks about a list the file changed meanwhile); a list left empty is removed from the file, which
+switches that direction off. Saving a file that has comments is refused, as for USB Power: edit it with Open Config File. Windows has no Audio pane yet (issue #192).
 
 ## TV mode for streaming (macOS)
 
