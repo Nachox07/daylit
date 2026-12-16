@@ -11,9 +11,13 @@ struct AudioPane: View {
     @Binding var draft: AudioDraft
     /// Snapshots pass a made-up world and USB devices; otherwise CoreAudio and IOKit are read, again every two seconds.
     var fixed: (world: AudioWorld, usb: [AudioUsbDevice], defaults: [AudioDirection: String])? = nil
-    @State private var world = AudioWorld()
-    @State private var usb: [AudioUsbDevice] = []
-    @State private var defaults: [AudioDirection: String] = [:]   // the actual default device of each direction now
+    @State private var liveWorld = AudioWorld()
+    @State private var liveUsb: [AudioUsbDevice] = []
+    @State private var liveDefaults: [AudioDirection: String] = [:]   // the actual default device of each direction now
+    // A snapshot's fixtures count from the first render, not after `.task` has run.
+    private var world: AudioWorld { fixed?.world ?? liveWorld }
+    private var usb: [AudioUsbDevice] { fixed?.usb ?? liveUsb }
+    private var defaults: [AudioDirection: String] { fixed?.defaults ?? liveDefaults }
 
     static let intro = "Daylit can keep the default microphone and speakers on your first choice that is connected. Put the devices you prefer first. Without a list for a direction, Daylit never changes that default device."
     static let bluetooth = "Keep Bluetooth headphones under Speakers & headphones, not Microphones. Using their microphone switches them to the low-quality call mode, which makes playback worse too."
@@ -135,11 +139,11 @@ struct AudioPane: View {
     // MARK: reading the system
 
     @MainActor func refreshLoop() async {
-        if let f = fixed { world = f.world; usb = f.usb; defaults = f.defaults; return }
+        if fixed != nil { return }
         while !Task.isCancelled {
-            world = AudioController.shared.world()
-            usb = AudioSystem.usbDevices()
-            for d in [AudioDirection.input, .output] { defaults[d] = AudioController.shared.defaultUID(d) }
+            liveWorld = AudioController.shared.world()
+            liveUsb = AudioSystem.usbDevices()
+            for d in [AudioDirection.input, .output] { liveDefaults[d] = AudioController.shared.defaultUID(d) }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
         }
     }

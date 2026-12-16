@@ -293,8 +293,8 @@ import DaylitCore
         window.makeKeyAndOrderFront(nil)
         // The panes fill in from .task / onAppear, which a slow machine may run late: keep drawing until two
         // captures in a row are identical (and the view had at least `minSettle` seconds), up to `maxSettle`.
-        func capture() -> NSBitmapImageRep? {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        func capture(wait: TimeInterval) -> NSBitmapImageRep? {
+            RunLoop.current.run(until: Date().addingTimeInterval(wait))
             host.layoutSubtreeIfNeeded()
             guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale),
                                              bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -308,12 +308,12 @@ import DaylitCore
         var settled = false
         var last: NSBitmapImageRep?
         while true {
-            guard let r = capture(), let bytes = r.bitmapData else { return nil }
+            guard let r = capture(wait: min(0.2, max(0, maxSettle - Date().timeIntervalSince(start)))), let bytes = r.bitmapData else { return nil }
             last = r
             let pixels = Data(bytes: bytes, count: r.bytesPerRow * r.pixelsHigh)
             let elapsed = Date().timeIntervalSince(start)
+            if elapsed >= maxSettle { settled = pixels == previous; break }   // the cap wins over stability seen only after it
             if pixels == previous && elapsed >= minSettle { settled = true; break }
-            if elapsed >= maxSettle { break }
             previous = pixels
         }
         if !settled { FileHandle.standardError.write(Data("warning: \(name) did not settle within \(maxSettle)s; captured anyway\n".utf8)) }
