@@ -4,7 +4,9 @@
 //   one when a condition names it), the USB IDs, the lid and the computer's name it mentions. A USB keyboard plugged in does not move a
 //   default that the user chose by hand. Start, a config change and wake always look.
 // - One decision a second after the last event, but never later than 8 s after the first event of a burst, however often events repeat.
-// - A default that changes during the wait, and not by Daylit's own write, is a manual choice: that list's pending decision is dropped.
+// - A default that changes during the wait, and not by Daylit's own write, is a manual choice: that list's pending decision is dropped and
+//   its snapshot brought up to date, so a later unrelated event does not bring it back. The exception is a device that appeared in this
+//   burst: macOS selecting a newly connected device is not a choice, and Daylit's list should win.
 import Foundation
 
 /// The facts one list's decision depends on.
@@ -24,11 +26,9 @@ public protocol AudioProviding: AnyObject {
 public final class AudioScheduler {
     public static let quiet: TimeInterval = 1
     public static let deadline: TimeInterval = 8
-    /// A default that changes this soon after an event is the system's own reaction to it (a new device taking over), not a manual choice.
-    public static let reaction: TimeInterval = 1
     static let ownWriteWindow: TimeInterval = 5
 
-    struct Pending { var first: TimeInterval; var last: TimeInterval }
+    struct Pending { var first: TimeInterval; var last: TimeInterval; var appeared: Set<String> = [] }
 
     private unowned let provider: AudioProviding
     public private(set) var lists: [AudioDirection: [AudioEntry]] = [:]
@@ -43,8 +43,6 @@ public final class AudioScheduler {
     /// Whether the lid and the computer's name need watching: only when some list depends on them.
     public var watchesLid: Bool { lists.contains { $0.key == .input || $0.value.contains { $0.when?.lid != nil } } }
     public var watchesHost: Bool { lists.values.contains { $0.contains { $0.when?.host != nil } } }
-    /// Whether any entry has a USB condition (the app then checks for devices that are listed but powered off).
-    public var watchesUsb: Bool { lists.values.contains { $0.contains { $0.when?.usb != nil || $0.when?.usbAll != nil || $0.when?.usbAbsent != nil } } }
 
     /// A new config: everything pending is forgotten, the snapshots too, and both lists look again.
     public func configure(_ audio: AudioConfig?, now: TimeInterval) {
@@ -58,7 +56,14 @@ public final class AudioScheduler {
         let world = e.forces ? nil : provider.world()
         for (d, list) in lists {
             if let world, AudioScheduler.facts(d, list, world) == snapshot[d] { continue }
-            if var p = pending[d] { p.last = now; pending[d] = p } else { pending[d] = Pending(first: now, last: now) }
+            var p = pending[d] ?? Pending(first: now, last: now)
+            p.last = now
+            if let world {
+                let prefix = d == .input ? "in:" : "out:"
+                let known = Set((snapshot[d]?.devices ?? []).filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) })
+                p.appeared.formUnion(world.devices(d).map(\.uid).filter { !known.contains($0) })
+            }
+            pending[d] = p
         }
     }
 
@@ -70,16 +75,17 @@ public final class AudioScheduler {
     public func defaultChanged(_ d: AudioDirection, uid: String?, now: TimeInterval) -> Bool {
         ownWrites.removeAll { now - $0.at > Self.ownWriteWindow }
         if let i = ownWrites.firstIndex(where: { $0.d == d && $0.uid == uid }) { ownWrites.remove(at: i); return false }
-        guard let p = pending[d], now - p.last >= Self.reaction else { return false }
+        guard let p = pending[d], let list = lists[d] else { return false }
+        if let uid, p.appeared.contains(uid) { return false }
         pending[d] = nil
+        snapshot[d] = Self.facts(d, list, provider.world())
         return true
     }
 
-    /// The decisions that are due now. `blocked`: the app is still finding out something a decision needs (which USB devices are really
-    /// attached); that waits for the quiet time to pass, but never past the deadline. The caller applies each `.use` and calls `willWrite` first.
-    public func due(now: TimeInterval, blocked: Bool = false) -> [AudioDirection: AudioDecision] {
+    /// The decisions that are due now. The caller applies each `.use` and calls `willWrite` first.
+    public func due(now: TimeInterval) -> [AudioDirection: AudioDecision] {
         var out: [AudioDirection: AudioDecision] = [:]
-        let ready = pending.filter { _, p in now - p.first >= Self.deadline || (now - p.last >= Self.quiet && !blocked) }.keys
+        let ready = pending.filter { _, p in now - p.first >= Self.deadline || now - p.last >= Self.quiet }.keys
         guard !ready.isEmpty else { return out }
         let world = provider.world()
         for d in ready {

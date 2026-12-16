@@ -4,8 +4,7 @@
 // defaults. Without a list Daylit never touches that default.
 //
 // A list is looked at again only when a fact it depends on changed (see AudioScheduler), so plugging in a keyboard never undoes a
-// choice made in Sound settings. A device that IORegistry still lists after its USB port was powered off does not count as attached
-// (the same rule USB Power uses to turn it back on).
+// choice made in Sound settings. A device of Daylit's own USB Power switch does not count as attached while that switch is off.
 
 import AppKit
 import Combine
@@ -118,9 +117,10 @@ enum AudioSystem {
     /// The computer's name as System Settings shows it.
     static func hostName() -> String { (SCDynamicStoreCopyComputerName(nil, nil) as String?) ?? ProcessInfo.processInfo.hostName }
 
-    /// `stale`: configured USB devices that are listed but powered off, which do not count as attached.
-    @MainActor static func world(stale: Set<String> = []) -> AudioWorld {
-        AudioWorld(inputs: devices(.input).map(\.device), outputs: devices(.output).map(\.device), usb: usbAttached().subtracting(stale),
+    /// `switchDevices` and `switchState`: Daylit's USB Power group and what it knows of it (off devices that macOS still lists are not attached).
+    @MainActor static func world(switchDevices: [String] = [], switchState: UsbState? = nil) -> AudioWorld {
+        AudioWorld(inputs: devices(.input).map(\.device), outputs: devices(.output).map(\.device),
+                   usb: AudioPriority.attached(listed: usbAttached(), switchDevices: switchDevices, switchState: switchState),
                    lidClosed: ScreenOff.lidClosed(), host: hostName())
     }
 }
@@ -129,9 +129,7 @@ enum AudioSystem {
     static let shared = AudioController()
     private(set) var config: AudioConfig?
     private lazy var scheduler = AudioScheduler(provider: self)
-    private var stale = Set<String>()
-    private var checkingStale = false
-    private var staleAgain = false
+    private var aliveWatch: [AudioDirection: (id: AudioObjectID, block: AudioObjectPropertyListenerBlock)] = [:]
     private var watch: Timer?
     private var settle: Timer?
     private var lid = false
@@ -146,7 +144,12 @@ enum AudioSystem {
 
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
-    nonisolated func world() -> AudioWorld { MainActor.assumeIsolated { AudioSystem.world(stale: stale) } }
+    nonisolated func world() -> AudioWorld {
+        MainActor.assumeIsolated {
+            let u = UsbSwitchController.shared
+            return AudioSystem.world(switchDevices: u.config.map(UsbSwitch.deviceIDs) ?? [], switchState: u.state)
+        }
+    }
     nonisolated func defaultUID(_ d: AudioDirection) -> String? { AudioSystem.defaultID(d).flatMap(AudioSystem.uid(of:)) }
 
     private func note(_ line: String) { if told.insert(line).inserted { Log.write(line) } }
@@ -160,7 +163,7 @@ enum AudioSystem {
         config = next
         guard next != nil else { uninstall(); scheduler.configure(nil, now: now); return }
         install()   // retries whatever could not be registered the last time
-        if changed { told = []; stale = []; scheduler.configure(next, now: now); refreshStale(); arm() }
+        if changed { told = []; scheduler.configure(next, now: now); watchAlive(); arm() }
         startWatch()
     }
 
@@ -190,9 +193,9 @@ enum AudioSystem {
                 MainActor.assumeIsolated { AudioController.shared.event(.wake) }
             }
         }
-        // Daylit's own USB Power switch finishing is just another reason to look at the USB devices again.
+        // The USB Power switch going on or off (it re-reads its state every 30 s and after each switch, `--usb` included) changes which devices count as attached.
         if usbBusy == nil {
-            usbBusy = UsbSwitchController.shared.$busy.removeDuplicates().dropFirst().filter { !$0 }.sink { _ in
+            usbBusy = UsbSwitchController.shared.$state.removeDuplicates().dropFirst().sink { _ in
                 DispatchQueue.main.async { MainActor.assumeIsolated { AudioController.shared.event(.usb) } }
             }
         }
@@ -238,6 +241,7 @@ enum AudioSystem {
         if let p = usbPort { IONotificationPortDestroy(p); usbPort = nil }
         if let o = wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(o); wakeObserver = nil }
         usbBusy = nil
+        for (_, w) in aliveWatch { removeAlive(w.id, w.block) }; aliveWatch = [:]
         watch?.invalidate(); watch = nil; settle?.invalidate(); settle = nil
     }
 
@@ -259,7 +263,6 @@ enum AudioSystem {
 
     func event(_ e: AudioEvent) {
         guard config != nil else { return }
-        if e == .usb || e == .wake { refreshStale() }
         scheduler.event(e, now: now)
         arm()
     }
@@ -267,6 +270,27 @@ enum AudioSystem {
     /// The default of a direction changed: Daylit's own write, the system reacting to an event, or a manual choice.
     private func defaultsMaybeChanged() {
         for d in [AudioDirection.input, .output] { scheduler.defaultChanged(d, uid: defaultUID(d), now: now) }
+        watchAlive()
+    }
+
+    /// A default that dies (unplugged, powered off) may not leave the device list at once: listen to the current default of each
+    /// managed direction for it, and look again when it does. Re-registered when the default changes.
+    private func watchAlive() {
+        for d in [AudioDirection.input, .output] {
+            let id = scheduler.lists[d] == nil ? nil : AudioSystem.defaultID(d)
+            if aliveWatch[d]?.id == id { continue }
+            if let w = aliveWatch[d] { removeAlive(w.id, w.block); aliveWatch[d] = nil }
+            guard let id else { continue }
+            var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsAlive, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            let block: AudioObjectPropertyListenerBlock = { _, _ in MainActor.assumeIsolated { AudioController.shared.event(.deviceList) } }
+            let st = AudioObjectAddPropertyListenerBlock(id, &a, DispatchQueue.main, block)
+            if st == noErr { aliveWatch[d] = (id, block) } else { note("audio: could not watch the default \(d.rawValue) device (CoreAudio error \(st))") }
+        }
+    }
+
+    private func removeAlive(_ id: AudioObjectID, _ block: @escaping AudioObjectPropertyListenerBlock) {
+        var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsAlive, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        AudioObjectRemovePropertyListenerBlock(id, &a, DispatchQueue.main, block)
     }
 
     private func arm() {
@@ -274,35 +298,14 @@ enum AudioSystem {
         settle = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in MainActor.assumeIsolated { AudioController.shared.tick() } }
     }
 
-    // MARK: stale USB devices
-
-    /// Finds, off the main thread, which configured USB devices are listed but powered off. Decisions that need USB wait for it (to the deadline).
-    private func refreshStale() {
-        guard scheduler.watchesUsb, let c = UsbSwitchController.shared.config, UsbSwitchRun.uhubctl != nil else { stale = []; return }
-        if checkingStale { staleAgain = true; return }
-        checkingStale = true
-        DispatchQueue.global(qos: .utility).async {
-            let found = UsbSwitchRun.staleDevices(c)
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    let me = AudioController.shared
-                    me.checkingStale = false
-                    let again = me.staleAgain; me.staleAgain = false
-                    let next = found ?? []
-                    if next != me.stale { me.stale = next; me.event(.usb) }
-                    if again { me.refreshStale() }
-                }
-            }
-        }
-    }
-
     // MARK: deciding
 
     private func tick() {
-        let decisions = scheduler.due(now: now, blocked: checkingStale)
+        let decisions = scheduler.due(now: now)
         if !scheduler.hasPending { settle?.invalidate(); settle = nil }
         guard !decisions.isEmpty else { return }
         for (d, decision) in decisions { apply(d, decision) }
+        watchAlive()
     }
 
     private func apply(_ d: AudioDirection, _ decision: AudioDecision) {
@@ -327,15 +330,14 @@ enum AudioSystem {
 enum MicClient {
     @MainActor static func run() -> Int32 {
         let (cfg, problem) = Config.load()
-        var problems = problem.map { [$0] } ?? []
-        if let a = cfg.audio, problem == nil { problems += AudioPriority.validate(a) }
+        // Only the audio block counts here: an unrelated problem elsewhere in the file (a bad Home Assistant URL) does not stop a dry run.
+        let problems = Config.isUnreadable(problem) ? [problem!] : cfg.audio.map(AudioPriority.validate) ?? []
         guard let audio = cfg.audio, problems.isEmpty, !(audio.list(.input).isEmpty && audio.list(.output).isEmpty) else {
             FileHandle.standardError.write(Data(((problems.isEmpty ? ["no audio.inputs or audio.outputs list in \(Config.displayPath): Daylit never changes the default devices"] : problems).joined(separator: "\n") + "\n").utf8))
             return 1
         }
-        let stale = cfg.usbSwitch.flatMap { UsbSwitchRun.staleDevices($0) } ?? []
-        let world = AudioSystem.world(stale: stale)
-        var out: [String: Any] = ["host": world.host, "lidClosed": world.lidClosed, "usbAttached": world.usb.sorted(), "usbListedButOff": stale.sorted()]
+        let world = AudioSystem.world()
+        var out: [String: Any] = ["host": world.host, "lidClosed": world.lidClosed, "usbAttached": world.usb.sorted()]
         for d in [AudioDirection.input, .output] {
             let list = audio.list(d)
             let all = AudioSystem.devices(d)

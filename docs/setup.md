@@ -1155,14 +1155,18 @@ makes the first eligible entry of each the default input or output.
 Daylit looks at a list again at start, after a config change and after wake, and otherwise only when something that list depends on
 changed: a device of its direction came or went, a USB device it names attached or left, the lid or the computer's name it uses
 changed. Plugging in an unrelated USB device does nothing, so a choice you made in Sound settings stays. It decides one second after the
-last event, and never later than 8 s after the first event of a burst, however often a device flaps. A USB device that macOS still lists
-after its port was powered off (USB Power) does not count as attached. If the default changes by itself while a decision is waiting
-(you or another app picked a device), that decision is dropped; Daylit's own write starts nothing. It sets a default only when the pick
-differs, and writes one log line (`audio: input A → B (why)`) per change, none otherwise. A communications list inside `audio` is for
-Windows and is ignored here.
+last event, and never later than 8 s after the first event of a burst, however often a device flaps. The devices of your USB Power group
+do not count as attached while Daylit knows that group is off (macOS keeps listing a powered-off device; Daylit re-reads the state every 30 s
+and after each switch, `--usb` included). A device powered off by something else and still listed by macOS may count as attached. If the
+default changes by itself while a decision is waiting (you or another app picked a device that was already there), that decision is dropped
+and stays dropped until something the list depends on changes again; a newly connected device that macOS selected does not count as a
+choice, and the list wins. A default device that dies makes Daylit look again. Daylit's own write starts nothing. It sets a default only
+when the pick differs, and writes one log line (`audio: input A → B (why)`) per change, none otherwise. A communications list inside
+`audio` is for Windows and is ignored here. A mistake in the `audio` block (a wrong type, an unknown key) turns only the audio feature off and
+is reported by `--check-config`; the rest of the config keeps working.
 
 `Daylit --mic` is a dry run of both lists: the devices, each entry with the device it found and whether it is eligible (and why not), and
-the device Daylit would pick. It changes nothing and works without Daylit running. Settings has no page for the lists yet; edit the file.
+the device Daylit would pick. It changes nothing, runs no other program, and works without Daylit running (it cannot tell that a USB group is off). Settings has no page for the lists yet; edit the file.
 
 ## TV mode for streaming (macOS)
 

@@ -86,7 +86,7 @@ final class AudioSchedulerTests: XCTestCase {
         sys.w.outputs = [speakers, airPods]
         t += 5; s.event(.deviceList, now: t)
         sys.defaults[.output] = "zoom"
-        XCTAssertTrue(s.defaultChanged(.output, uid: "zoom", now: t + 2))   // well after the event: not the system's reaction
+        XCTAssertTrue(s.defaultChanged(.output, uid: "zoom", now: t + 0.1))   // a device that was already there: a choice
         XCTAssertTrue(s.due(now: t + 3).isEmpty)
         // the next relevant fact change decides again
         sys.w.outputs = [speakers, airPods, AudioDevice(name: "Other", uid: "o", transport: .usb)]
@@ -130,40 +130,58 @@ final class AudioSchedulerTests: XCTestCase {
         XCTAssertLessThanOrEqual(decided! - first, AudioScheduler.deadline + 0.75)
     }
 
-    func testBlockedDecisionsWaitForTheQuietTimeButNotPastTheDeadline() {
-        sys.w.inputs = [builtIn]; sys.w.outputs = []
-        s.configure(audio, now: 0)
-        XCTAssertTrue(s.due(now: 3, blocked: true).isEmpty)
-        XCTAssertTrue(s.due(now: 7.9, blocked: true).isEmpty)
-        XCTAssertFalse(s.due(now: 8, blocked: true).isEmpty)
-    }
-
     func testAConfigChangeStartsANewWait() {
         sys.w.inputs = [builtIn]
         s.configure(audio, now: 0)
         s.configure(audio, now: 7)
-        XCTAssertTrue(s.due(now: 8, blocked: true).isEmpty)
-        XCTAssertFalse(s.due(now: 8.5).isEmpty)
+        XCTAssertTrue(s.due(now: 7.5).isEmpty)
+        XCTAssertFalse(s.due(now: 8).isEmpty)
     }
 
-    func testAStaleListedDeviceIsNotCountedAsAttached() {
-        // The app takes a powered-off device out of the attached IDs before the scheduler sees them.
+    func testADeviceOfAnOffUsbGroupIsNotCountedAsAttached() {
+        let listed: Set<String> = [wave3, "05ac:024f"]
+        XCTAssertEqual(AudioPriority.attached(listed: listed, switchDevices: [wave3.uppercased()], switchState: .off), ["05ac:024f"])
+        XCTAssertEqual(AudioPriority.attached(listed: listed, switchDevices: [wave3], switchState: .on), listed)
+        XCTAssertEqual(AudioPriority.attached(listed: listed, switchDevices: [wave3], switchState: nil), listed)
+        // the scheduler then keeps the silent virtual input out, and takes it back once the group is on
         sys.w.inputs = [builtIn, waveLink]
-        let attachedByIORegistry: Set<String> = [wave3], stale: Set<String> = [wave3]
-        sys.w.usb = attachedByIORegistry.subtracting(stale)
+        sys.w.usb = AudioPriority.attached(listed: listed, switchDevices: [wave3], switchState: .off)
         s.configure(audio, now: 0)
         XCTAssertEqual(chosen(s.due(now: 1)[.input]), "bi")
         sys.defaults[.input] = "bi"
-        sys.w.usb = attachedByIORegistry   // powered on again
+        sys.w.usb = AudioPriority.attached(listed: listed, switchDevices: [wave3], switchState: .on)
         s.event(.usb, now: 20)
         XCTAssertEqual(chosen(s.due(now: 21)[.input]), "wl")
     }
 
+    func testACancelledDecisionIsNotBroughtBackByAnUnrelatedEvent() {
+        sys.w.inputs = [builtIn]; sys.w.outputs = [speakers]
+        var t = settled()
+        sys.defaults = [.input: "bi", .output: "spk"]
+        sys.w.outputs = [speakers, AudioDevice(name: "Other", uid: "o", transport: .usb)]   // a device came...
+        t += 5; s.event(.deviceList, now: t)
+        sys.defaults[.output] = "spk"
+        XCTAssertTrue(s.defaultChanged(.output, uid: "zoom", now: t + 1))                    // ...and the user chose by hand
+        t += 3; sys.w.usb = ["05ac:024f"]; s.event(.usb, now: t)                              // a keyboard later
+        t += 3; s.event(.lid, now: t)
+        XCTAssertFalse(s.hasPending)
+        XCTAssertTrue(s.due(now: t + 5).isEmpty)
+    }
+
+    func testADefaultThatDiesLetsTheNextEntryWin() {
+        sys.w.inputs = [builtIn, waveLink]; sys.w.usb = [wave3]
+        var t = settled()
+        sys.defaults[.input] = "wl"
+        sys.w.inputs = [builtIn]                // the app drops a dead device from the world, then reports a device event
+        t += 5; s.event(.deviceList, now: t)
+        XCTAssertEqual(chosen(s.due(now: t + 1)[.input]), "bi")
+    }
+
     func testTheLidIsWatchedOnlyWhenAListUsesIt() {
         s.configure(AudioConfig(outputs: [AudioEntry(match: "AirPods")]), now: 0)
-        XCTAssertFalse(s.watchesLid); XCTAssertFalse(s.watchesHost); XCTAssertFalse(s.watchesUsb)
+        XCTAssertFalse(s.watchesLid); XCTAssertFalse(s.watchesHost)
         s.configure(AudioConfig(outputs: [AudioEntry(match: "AirPods", when: AudioWhen(usb: [wave3], lid: "open", host: "x"))]), now: 0)
-        XCTAssertTrue(s.watchesLid); XCTAssertTrue(s.watchesHost); XCTAssertTrue(s.watchesUsb)
+        XCTAssertTrue(s.watchesLid); XCTAssertTrue(s.watchesHost)
         s.configure(audio, now: 0)
         XCTAssertTrue(s.watchesLid, "the built-in microphone depends on the lid")
     }

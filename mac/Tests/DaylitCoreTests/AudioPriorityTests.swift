@@ -165,6 +165,19 @@ final class AudioPriorityTests: XCTestCase {
         XCTAssertTrue(p.contains { $0.contains("unknown key usbb") })
     }
 
+    func testAMalformedAudioBlockLeavesTheRestOfTheConfigLoadable() {
+        let usb = #""usbSwitch":{"name":"Webcam","devices":["0fd9:0070"]}"#
+        for audio in [#"{"inputs":[{"match":"x","when":{"usb":"0fd9:0070"}}]}"#, "5", #"{"outputs":"AirPods"}"#, #"{"inputs":[{"match":7}]}"#] {
+            let (c, err) = parse("{\(usb),\"source\":\"off\",\"audio\":\(audio)}")
+            XCTAssertNil(err, audio)
+            XCTAssertEqual(c?.usbSwitch?.devices, ["0fd9:0070"], audio)
+            XCTAssertEqual(c?.source, "off")
+            let p = c?.problems(parseError: nil) ?? []
+            XCTAssertEqual(p.count, 1, "\(audio): \(p)")
+            XCTAssertTrue(p.first?.contains("audio") == true)
+        }
+    }
+
     func testValidationRejectsBadEntries() {
         func problems(_ e: AudioEntry) -> [String] { AudioPriority.validate(AudioConfig(inputs: [e])) }
         XCTAssertEqual(problems(AudioEntry()).count, 1)

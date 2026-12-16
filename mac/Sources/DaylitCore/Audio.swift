@@ -80,13 +80,19 @@ public struct AudioConfig: Decodable, Equatable, Sendable {
     public var inputs: [AudioEntry]?
     public var outputs: [AudioEntry]?
     var unknownKeys: [String]?
+    var decodeProblem: String?
     static let keys: Set<String> = ["inputs", "outputs", "communications"]
 
     public init(inputs: [AudioEntry]? = nil, outputs: [AudioEntry]? = nil) { self.inputs = inputs; self.outputs = outputs }
-    public init(from decoder: Decoder) throws {
+    /// Never throws: a wrong type anywhere in the block disables it (`validate` reports why) instead of making the whole config unreadable.
+    public init(from decoder: Decoder) {
         enum K: String, CodingKey { case inputs, outputs }
-        let c = try decoder.container(keyedBy: K.self)
-        inputs = try c.decodeIfPresent([AudioEntry].self, forKey: .inputs); outputs = try c.decodeIfPresent([AudioEntry].self, forKey: .outputs)
+        guard let c = try? decoder.container(keyedBy: K.self) else { decodeProblem = "audio must be an object with inputs and outputs lists"; return }
+        func list(_ k: K) -> [AudioEntry]? {
+            do { return try c.decodeIfPresent([AudioEntry].self, forKey: k) }
+            catch { decodeProblem = decodeProblem ?? "audio.\(k.rawValue) is not a list of entries with text for match, uid, name, lists of USB IDs in usb, usbAll and usbAbsent, and text elsewhere in when"; return nil }
+        }
+        inputs = list(.inputs); outputs = list(.outputs)
         unknownKeys = decoder.unknownKeys(besides: Self.keys)
     }
     public func list(_ d: AudioDirection) -> [AudioEntry] { (d == .input ? inputs : outputs) ?? [] }
@@ -140,11 +146,19 @@ public enum AudioEvent: Equatable, Sendable {
 }
 
 public enum AudioPriority {
+    /// The USB IDs that count as attached: those IOKit lists, without the devices of Daylit's USB Power switch while it knows they are off
+    /// (macOS keeps listing a device whose port was powered off). A device switched off by something else may still count as attached.
+    public static func attached(listed: Set<String>, switchDevices: [String], switchState: UsbState?) -> Set<String> {
+        guard switchState == .off else { return listed }
+        return listed.subtracting(ids(switchDevices))
+    }
+
     // MARK: config checks
 
     /// Every problem in the block (empty when fine); unknown keys are problems so a misspelling is not silently ignored.
     public static func validate(_ c: AudioConfig) -> [String] {
         var out: [String] = []
+        if let p = c.decodeProblem { return ["config.json: " + p] }
         if let u = c.unknownKeys { out.append("config.json: audio has unknown key\(u.count > 1 ? "s" : "") \(u.joined(separator: ", "))") }
         for d in [AudioDirection.input, .output] {
             for (i, e) in c.list(d).enumerated() { out += validate(e, at: "config.json: audio.\(d.rawValue)s entry \(i + 1)") }
