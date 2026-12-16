@@ -102,6 +102,8 @@ enum DisplaySleep {
     /// and the screen-change notification alone has been too late for that.
     private var lidTimer: Timer?
     private var lastNoScreenTry: Double = -.infinity
+    /// After a failed restore the lid-check timer stays quiet until a screen change or wake (RestoreRetry).
+    private var noScreenRetry = RestoreRetry()
     private var restoring = false
     /// Screens this process turned off itself (not read from the file): their saved display number was read from a live screen.
     private var ownTurnedOff: Set<String> = []
@@ -519,9 +521,9 @@ enum DisplaySleep {
 
     /// The screen-change observer exists only while something is off.
     private func watch() {
-        if list.isEmpty { lidTimer?.invalidate(); lidTimer = nil }
+        if list.isEmpty { lidTimer?.invalidate(); lidTimer = nil; noScreenRetry.trigger() }
         else if lidTimer == nil {
-            lidTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in MainActor.assumeIsolated { ScreenOff.shared.restoreIfNoScreenLeft("lid check") } }
+            lidTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in MainActor.assumeIsolated { ScreenOff.shared.restoreIfNoScreenLeft("lid check", fromTimer: true) } }
         }
         if list.isEmpty, remembered.isEmpty, let o = observer { NotificationCenter.default.removeObserver(o); observer = nil }
         else if !list.isEmpty || !remembered.isEmpty, observer == nil {
@@ -533,18 +535,22 @@ enum DisplaySleep {
 
     /// With nothing left that shows a picture (the others unplugged, or only the built-in panel behind a closed lid) every screen
     /// held off comes back at once, before the Mac sleeps with them off. DisplayOffFlow.mustRestoreAll is the rule.
-    func restoreIfNoScreenLeft(_ why: String) {
+    func restoreIfNoScreenLeft(_ why: String, fromTimer: Bool = false) {
         guard ownsLock, !list.isEmpty, !restoring, DisplayOffFlow.mustRestoreAll(seen(), off: list.entries.count) else { return }
-        // A screen that will not come back is tried every 3 s, not every tick, so the log does not fill.
+        // A screen that will not come back is tried once; the timer waits for a screen change or wake (the log says "the next launch
+        // tries again", not "every few seconds"). The 3 s limit still covers the triggers that arrive in a burst.
+        if fromTimer, !noScreenRetry.timerMayTry { return }
         let now = ProcessInfo.processInfo.systemUptime
         guard now - lastNoScreenTry >= 3 else { return }
         lastNoScreenTry = now
         restoreAll("no other screen is left (\(why))")
+        if !list.isEmpty { noScreenRetry.attemptFailed() } else { noScreenRetry.trigger() }
     }
 
     /// A screen macOS lists again is no longer off; with no active screen left everything comes back.
     func screensChanged(why: String) {
         defer { applyRemembered(why) }   // after anything cleared above (a recovered or reconciled screen), look at the remembered ones
+        noScreenRetry.trigger()   // a real change: the restore may work now
         guard !list.isEmpty else { return }
         let s = seen()
         // While the displays sleep no screen is "active": that is not evidence that one is gone or back, so nothing is cleared,
