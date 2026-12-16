@@ -90,7 +90,7 @@ def config_fields(source, swift, extra_name=None):
 
 def loader_paths(read, platform):
     swift = platform == "macOS"
-    files = [CORE + name + ".swift" for name in ("Config", "Input", "Tuning", "UsbSwitch", "TV")]
+    files = [CORE + name + ".swift" for name in ("Config", "Input", "Tuning", "UsbSwitch", "Mic", "TV")]
     fields = {}
     for path in files if swift else ("windows/Config.cs", "windows/Input.cs"):
         fields.update(config_fields(read(path), swift, "TV" if path.endswith("/TV.swift") else None))

@@ -11,7 +11,7 @@ public enum CliArgs {
     public enum Decision: String, Sendable { case app, command, usage }
 
     /// Every flag each app knows (scripts/check-doc-contracts.py compares these lines with the help and the docs).
-    static let macFlags: Set<String> = ["--list-monitors", "--check-config", "--version", "--help", "-h", "--render-snapshots", "--compare-snapshots", "--render-chart-frames", "--tv", "--screen", "--display", "--usb"]
+    static let macFlags: Set<String> = ["--list-monitors", "--check-config", "--version", "--help", "-h", "--render-snapshots", "--compare-snapshots", "--render-chart-frames", "--tv", "--screen", "--display", "--usb", "--mic"]
     static let windowsFlags: Set<String> = ["--list-monitors", "--check-config", "--version", "--help", "-h", "/?", "--render-snapshots", "--compare-snapshots", "--display"]
 
     /// The arguments without the ones the system adds at launch (macOS): `-psn_…` alone, `-NS…` and `-Apple…` with the
@@ -35,7 +35,7 @@ public enum CliArgs {
         let cmd = first.lowercased(), n = args.count
         guard (windows ? windowsFlags : macFlags).contains(cmd) else { return .usage }
         switch cmd {
-        case "--list-monitors", "--check-config", "--version", "--help", "-h":
+        case "--list-monitors", "--check-config", "--version", "--help", "-h", "--mic":
             return n == 1 ? .command : .usage
         case "/?":
             return n == 1 ? .command : .usage

@@ -84,6 +84,7 @@ public struct Config: Decodable {
     public var tuned: Tuning { tuning ?? Tuning() }
     public var tv: TV.Config?           // macOS only: the TV mode screen, dimming and grace (TV.swift); Windows ignores it
     public var usbSwitch: UsbSwitchConfig?   // macOS only: USB devices switched off and on together (UsbSwitch.swift); Windows ignores it
+    public var micPriority: [MicPriorityEntry]?   // macOS only: the default input is picked from this list (Mic.swift); missing = Daylit never touches it; Windows ignores it
     public var sleepScreens: SleepScreensConfig?   // the wait before Sleep Screens, and waking on a keyboard or mouse coming back
     public var turnOffTarget: String?   // the screen the Turn Off shortcut acts on, as a monitor's `match`; missing = the screen with the active window (TurnOffTarget)
     public var sleepDelay: Int { SleepScreensRule.delay(sleepScreens?.delay) }
@@ -127,7 +128,7 @@ public struct Config: Decodable {
         catch { return (nil, "config.json is not valid: \(Self.describe(error))") }
         if let err = c.validate() {
             var safe = Config(pauseOnBattery: c.pauseOnBattery, monitors: c.monitors)   // no ddcTool: it names a program to run
-            safe.builtIn = c.builtIn; safe.checkUpdates = c.checkUpdates; safe.tv = c.tv; safe.usbSwitch = c.usbSwitch; safe.sleepScreens = c.sleepScreens; safe.turnOffTarget = c.turnOffTarget
+            safe.builtIn = c.builtIn; safe.checkUpdates = c.checkUpdates; safe.tv = c.tv; safe.usbSwitch = c.usbSwitch; safe.micPriority = c.micPriority; safe.sleepScreens = c.sleepScreens; safe.turnOffTarget = c.turnOffTarget
             return (safe, err)
         }
         return (c, nil)
@@ -368,6 +369,7 @@ extension Config {
             }
         }
         if let u = usbSwitch, let why = UsbSwitch.validate(u) { out.append(why) }
+        if let m = micPriority, let why = MicPriority.validate(m) { out.append(why) }
         return out
     }
 

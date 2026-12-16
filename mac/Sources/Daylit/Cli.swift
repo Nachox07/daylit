@@ -16,6 +16,7 @@ import VirtualDisplay
           Daylit --screen add <width>x<height> [--hidpi] [--refresh <Hz>] [--force] | list | remove <number>   extra virtual screens (--force: even with no monitor plugged in)
           Daylit --display list | off <screen> | on <screen> | sleep   manage screen pictures or put all screens to sleep
           Daylit --usb status | off | on   USB Power: switch the USB devices named in config.json → usbSwitch off and on together (needs uhubctl; changes the real devices; warns when a network adapter would go off)
+          Daylit --mic            dry run of micPriority: the inputs, which entry each matches, whether it is available, and the input Daylit would pick (changes nothing)
           Daylit --render-snapshots <dir>               UI snapshots for the visual tests
           Daylit --compare-snapshots <baseline> <dir>   compare them; exit 1 on a change
           Daylit --render-chart-frames <dir> [dark]     frames of the brightness chart animation (docs)
@@ -37,6 +38,7 @@ import VirtualDisplay
         if cmd == "--screen" { return ScreenClient.run(Array(args.dropFirst())) }   // like --tv: talks to the running app
         if cmd == "--display" { return DisplayOffClient.run(Array(args.dropFirst())) }   // like --tv: talks to the running app
         if cmd == "--usb" { return UsbSwitchClient.run(Array(args.dropFirst())) }   // runs uhubctl itself; needs no running app
+        if cmd == "--mic" { return MicClient.run() }   // reads only; needs no running app
         if cmd == "--version" { print(UpdateCheck.versionLine(Daylit.appVersion)); return 0 }   // no app object needed
         _ = NSApplication.shared   // NSScreen needs the app object
         switch cmd {
@@ -109,6 +111,8 @@ import VirtualDisplay
             if hit == nil { notes.append("monitor \"\(m.match)\" is not connected right now (fine if it is used elsewhere)") }
             monitors.append(["match": m.match, "label": (m.label ?? NSNull()) as Any, "connected": (hit ?? NSNull()) as Any])
         }
+        var mic: Any = NSNull()
+        if let m = cfg.micPriority { mic = ["entries": m.count, "active": MicPriority.validate(m) == nil && !m.isEmpty] as [String: Any] }
         var usb: Any = NSNull()
         if let u = cfg.usbSwitch {
             if UsbSwitch.validate(u) == nil {
@@ -124,7 +128,7 @@ import VirtualDisplay
             notes.append(DDC.missingNote)
         }
         var result: [String: Any] = ["ok": problems.isEmpty, "path": Config.displayPath, "exists": exists,
-                                     "source": "\(src)", "problems": problems, "notes": notes, "monitors": monitors, "usbSwitch": usb,
+                                     "source": "\(src)", "problems": problems, "notes": notes, "monitors": monitors, "usbSwitch": usb, "micPriority": mic,
                                      // TV mode (macOS): the values in use, defaults included
                                      "tv": ["width": tv.mode.width, "height": tv.mode.height, "refresh": tv.mode.refresh, "hiDPI": tv.mode.hiDPI,
                                             "dim": tv.dim, "grace": tv.grace] as [String: Any],

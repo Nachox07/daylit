@@ -214,6 +214,10 @@ and when night starts, and shows each step with the numbers right now
   network adapter such as Ethernet would go off with them. Daylit
   leaves the ports as they are when it quits. Settings → USB Power lists the devices behind each hub to select instead of editing the file; the item and
   shortcut are not offered without `uhubctl` ([details](docs/setup.md#usb-power-macos)). Windows ignores the key.
+- **Microphone priority (macOS)**, optional (`micPriority` in the config, `--mic` for a dry run): an ordered list of microphones; Daylit makes the
+  first available one the default input when an input or a USB device comes or goes, the lid moves or the Mac wakes. An entry can
+  need a USB device (`whenUsb`, so a virtual input follows its hardware), and the built-in mic is skipped with the lid closed. With the
+  key missing Daylit never touches the input ([details](docs/setup.md#microphone-priority-macos)). Windows ignores the key.
 - **TV mode (macOS)** for streaming the Mac to a 16:9 TV: `Daylit --tv on` adds a 16:9 virtual screen,
   dims the monitors, then makes the TV screen main and mirrors the physical screens onto it. Extra virtual screens stay unmirrored.
   Automatic brightness pauses. When TV mode ends, Daylit restores the previous layout, display modes and brightness.

@@ -227,6 +227,7 @@ in the same place. On macOS Daylit also notices the change within a few seconds.
 | `builtIn` | macOS only: `false` hides the built-in screen's slider (shown while the lid is open; manual only, automatic mode never changes it). |
 | `sleepScreens` | `delay`: seconds *Sleep Screens* waits before sleeping the screens, 0 to 60 (default `5`); `wakeOnDevices`: `false` stops a keyboard or mouse that comes back from waking the screens (default `true`). Also Settings → General, [details](#sleeping-the-screens). |
 | `usbSwitch` | macOS only: the USB devices the gear menu, `⌃⌥⌘U` and `Daylit --usb` switch off and on together ([USB Power](#usb-power-macos)). Windows ignores it. The key keeps its old name so existing files keep working. |
+| `micPriority` | macOS only: an ordered list of microphones; Daylit makes the first one that is available the default input ([Microphone priority](#microphone-priority-macos)). Missing = Daylit never changes the input. Windows ignores it. |
 | `tv` | macOS only: the TV mode screen size, refresh rate, dimming and grace time ([TV mode](#changing-the-screen-the-dimming-and-the-grace-time)). |
 
 Find the `match` text for your monitors with the built-in commands:
@@ -250,7 +251,7 @@ See the [command-line reference](../CONTRIBUTING.md#cli-and-debug-switches) for 
 **Exit codes.** `0`: done (`--help` and `--version` too). `1`: the command ran and found something to fix (a problem in
 `--check-config`) or failed. `2`: usage error: an unknown flag, a missing argument or an extra one. The usage goes to
 stderr and nothing starts: Daylit never opens the app because of a misspelled flag. The words after `--tv`, `--screen`,
-`--display` and `--usb` (macOS) are checked by those commands and also exit 2. The arguments macOS adds when it opens an
+`--display`, `--usb` and `--mic` (macOS) are checked by those commands and also exit 2. The arguments macOS adds when it opens an
 app (`-psn_…`, `-NS…` and `-Apple…` pairs) are ignored, so a normal launch still starts the app.
 
 ## Home Assistant
@@ -1118,6 +1119,37 @@ stays right when cables move. It is kept on this Mac in `~/Library/Application S
   applying a layout is refused, so a layout never keeps a screen Daylit turned off.
 - *Turn Off (Keep USB)* sits next to *Mirror* in the same pane: it takes the screen out of the desktop with a private macOS
   call so the monitor goes to standby with its USB hub on ([details](#turning-a-monitors-picture-off-and-keeping-its-usb-on)).
+
+## Microphone priority (macOS)
+
+macOS does not always pick a usable microphone. A virtual input such as a mixer app's stays listed after its USB hardware loses
+power, so a silent input stays selected; the built-in microphone is cut in hardware with the lid closed; and using a Bluetooth
+headphone's mic drops its playback to the low-quality call codec. `micPriority` is an ordered list: Daylit makes the first entry
+that has an available input the default input.
+
+```json
+"micPriority": [
+  { "match": "Studio Mixer Stream", "whenUsb": ["1234:5678"] },
+  { "match": "Headphones" },
+  { "match": "=MacBook Pro Microphone" }
+]
+```
+
+- `match`: the same rule as a monitor's: part of the input's name, any case; a `match` starting with `=` is the whole name.
+- `whenUsb` (optional): the entry counts only while one of these USB vendor:product IDs is attached. It makes a virtual input
+  follow its real hardware. `--usb` and System Information → USB show the IDs.
+- The built-in microphone is unavailable while the lid is closed; no setting is needed.
+- The order is yours. In the example the mixer wins when it is plugged in, so the headphones keep their good audio; without it the
+  headphones' mic is used; with the lid open and nothing else, the built-in one.
+
+Daylit looks again a second after the last of these: an input appears or goes, a USB device attaches or leaves (also when
+Daylit's own USB Power switch finishes), the lid opens or closes, the Mac wakes, or the config changes. It sets the default
+only when the pick differs from it, and writes one log line (`mic: A → B (why)`) per change, none otherwise. It never reacts
+to the default input changing: a choice you make in Sound settings stays until the next of those events. With the key missing,
+Daylit never touches the input. `--check-config` checks the list.
+
+`Daylit --mic` is a dry run: it lists the inputs, which entry each matches, whether it is available and why not, and the input
+Daylit would pick. It changes nothing and works without Daylit running. Settings has no page for the list yet; edit the file.
 
 ## TV mode for streaming (macOS)
 

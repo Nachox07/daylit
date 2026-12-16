@@ -9,7 +9,7 @@ enum CliDecision { App, Command, Usage }
 
 static class CliArgs {
     // Every flag each app knows (scripts/check-doc-contracts.py compares these lines with the help and the docs).
-    static readonly HashSet<string> MacFlags = ["--list-monitors", "--check-config", "--version", "--help", "-h", "--render-snapshots", "--compare-snapshots", "--render-chart-frames", "--tv", "--screen", "--display", "--usb"];
+    static readonly HashSet<string> MacFlags = ["--list-monitors", "--check-config", "--version", "--help", "-h", "--render-snapshots", "--compare-snapshots", "--render-chart-frames", "--tv", "--screen", "--display", "--usb", "--mic"];
     static readonly HashSet<string> WindowsFlags = ["--list-monitors", "--check-config", "--version", "--help", "-h", "/?", "--render-snapshots", "--compare-snapshots", "--display"];
 
     /// `windows` picks the commands of that app (the macOS twin drops the system's launch arguments first).
@@ -21,7 +21,7 @@ static class CliArgs {
         if (!(windows ? WindowsFlags : MacFlags).Contains(cmd)) return CliDecision.Usage;
         CliDecision Ok(bool fits) => fits ? CliDecision.Command : CliDecision.Usage;
         switch (cmd) {
-            case "--list-monitors" or "--check-config" or "--version" or "--help" or "-h": return Ok(n == 1);
+            case "--list-monitors" or "--check-config" or "--version" or "--help" or "-h" or "--mic": return Ok(n == 1);
             case "/?": return Ok(n == 1);
             case "--render-snapshots": return Ok(n == 2);
             case "--compare-snapshots": return Ok(n == 3);
