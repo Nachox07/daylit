@@ -5,7 +5,7 @@
       "name": "every documented config field retains its value",
       "fn": "configKeys",
       "in": {
-        "macOnly": ["builtIn", "ddcTool", "tv", "usbSwitch"],
+        "macOnly": ["builtIn", "ddcTool", "tv", "usbSwitch", "audio"],
         "config": {
           "source": "homeAssistant",
           "location": {"latitude": 51.481234, "longitude": -0.123456},
@@ -48,7 +48,14 @@
             "timing": {"pollSeconds": 31, "batteryPollSeconds": 121, "idleSeconds": 301, "haFallbackSeconds": 61, "manualKeepHours": 13}
           },
           "tv": {"width": 1280, "height": 720, "refresh": 59.94, "hiDPI": false, "dim": 12, "grace": 41},
-          "usbSwitch": {"name": "Test peripherals", "devices": ["1234:5678"], "hub": "1-1.3", "ports": [2]}
+          "usbSwitch": {"name": "Test peripherals", "devices": ["1234:5678"], "hub": "1-1.3", "ports": [2]},
+          "audio": {
+            "inputs": [
+              {"name": "Example mic", "match": "=Example Mic", "when": {"usb": ["1234:5678"], "usbAll": ["1234:5678", "4321:8765"], "usbAbsent": ["1111:2222"], "input": "Example Headset", "output": "Example Speakers", "lid": "open", "host": "Example Mac"}},
+              {"uid": "ExampleUID:input"}
+            ],
+            "outputs": [{"name": "Example out", "match": "Example Headset", "uid": "ExampleUID:output", "when": {"usb": ["1234:5678"], "usbAll": ["1234:5678"], "usbAbsent": ["1111:2222"], "input": "Example Headset", "output": "Example Speakers", "lid": "closed", "host": "Example Mac"}}]
+          }
         }
       },
       "out": {"source": "homeAssistant", "sleepDelay": 10, "wakeOnDevices": false}

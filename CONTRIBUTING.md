@@ -209,6 +209,7 @@ repository chores), so it stays out.
 | `--tv on \| off \| status` | macOS | Switch TV mode or report its state. |
 | `--screen add <width>x<height> [--hidpi] [--refresh <Hz>] [--force] \| list \| remove <number>` | macOS | Manage virtual screens. |
 | `--usb status \| off \| on` | macOS | Report USB Power status or switch the configured devices. |
+| `--mic` | macOS | Dry run of the `audio` lists: each entry, whether it is eligible and why not, and the pick for inputs and outputs. Changes nothing. |
 | `--render-snapshots <dir>` | Both | Render offscreen UI snapshots. |
 | `--compare-snapshots <baseline> <dir>` | Both | Compare UI snapshots. Exit 1 on a change. |
 | `--render-chart-frames <dir> [dark]` | macOS | Render brightness chart animation frames. |
