@@ -188,7 +188,7 @@ import DaylitCore
         // (as on Windows); in it, the next tick takes HA's switch.
         if src != .homeAssistant { auto = UserDefaults.standard.object(forKey: "auto") as? Bool ?? true }
         UsbSwitchController.shared.configure(c.usbSwitch)
-        MicController.shared.configure(c.micPriority)
+        AudioController.shared.configure(c.audio)
         let ddcNote = DDC.configure(c.ddcTool)
         if let ddcNote { log(ddcNote) }
         configProblem = err ?? srcErr ?? ddcNote   // shown in the panel too: an ignored ddcTool is easy to miss in the file
