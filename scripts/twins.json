@@ -62,6 +62,7 @@
     "mac/Sources/Daylit/UsbSwitchPane.swift": "Settings → USB Power pane for the macOS-only USB Power feature (uhubctl); Windows ignores the usbSwitch config key",
     "mac/Sources/Daylit/UsbSwitchControl.swift": "USB Power: runs uhubctl and ioreg, the menu item, the shortcut and `Daylit --usb`; Windows ignores the usbSwitch config key",
     "mac/Sources/DaylitCore/Audio.swift": "default audio devices from the audio.inputs and audio.outputs lists: which device becomes the default; CoreAudio and IOKit are macOS, the Windows version (IMMDeviceEnumerator, console and multimedia roles) is a follow-up issue and ignores the key",
+    "mac/Sources/DaylitCore/AudioScheduler.swift": "when to re-pick the default audio devices (facts that changed, settle time, deadline, manual choices): the Windows version (IMMDeviceEnumerator) is a follow-up issue and ignores the audio key",
     "mac/Sources/Daylit/AudioPriority.swift": "default audio devices: CoreAudio and IOKit listeners, the lid and `Daylit --mic`; the Windows version (IMMDeviceEnumerator) is a follow-up issue",
     "mac/Sources/Daylit/AppMenu.swift": "the macOS menu bar (About Daylit, Settings…, Edit) while a window is open; Windows apps have no such menu",
     "mac/Sources/Daylit/Demo.swift": "scripted panel demo for README recordings, made on the Mac"

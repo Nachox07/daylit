@@ -132,15 +132,14 @@ public enum AudioDecision: Equatable, Sendable {
     case noChange(reason: String)
 }
 
-/// What can make Daylit look again. A change of the default device by itself is not one: a choice made in Sound settings (or
-/// Daylit's own write) stays until the next real event.
+/// What can make Daylit look again. A change of the default device by itself is not one (AudioScheduler.defaultChanged).
 public enum AudioEvent: Equatable, Sendable {
-    case start, config, deviceList, usb, lid, host, wake, usbPower, defaultChanged
+    case start, config, deviceList, usb, lid, host, wake
+    /// These look again whatever changed; the others only when a fact a list depends on differs from the last decision.
+    var forces: Bool { self == .start || self == .config || self == .wake }
 }
 
 public enum AudioPriority {
-    public static func shouldRepick(after e: AudioEvent) -> Bool { e != .defaultChanged }
-
     // MARK: config checks
 
     /// Every problem in the block (empty when fine); unknown keys are problems so a misspelling is not silently ignored.
@@ -183,14 +182,15 @@ public enum AudioPriority {
     static func ids(_ l: [String]) -> Set<String> { Set(l.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }) }
     static func named(_ devices: [AudioDevice], _ match: String) -> Bool { devices.contains { MonitorMatch.best(name: $0.name, matches: [match]) != nil } }
 
-    /// The first condition of `when` that does not hold, or nil.
-    static func failedCondition(_ w: AudioWhen, _ world: AudioWorld) -> String? {
+    /// The first condition of `when` that does not hold, or nil. `own` is the candidate's UID: a device never satisfies its own
+    /// "another device is present" condition.
+    static func failedCondition(_ w: AudioWhen, _ world: AudioWorld, excluding own: String?) -> String? {
         let attached = ids(Array(world.usb))
         if let u = w.usb, attached.isDisjoint(with: ids(u)) { return "none of \(u.joined(separator: ", ")) is attached" }
         if let u = w.usbAll, !ids(u).isSubset(of: attached) { return "not all of \(u.joined(separator: ", ")) are attached" }
         if let u = w.usbAbsent, !attached.isDisjoint(with: ids(u)) { return "one of \(u.joined(separator: ", ")) is attached" }
-        if let i = w.input, !named(world.inputs, i) { return "no input matching \"\(i)\" is present" }
-        if let o = w.output, !named(world.outputs, o) { return "no output matching \"\(o)\" is present" }
+        if let i = w.input, !named(world.inputs.filter { $0.uid != own }, i) { return "no other input matching \"\(i)\" is present" }
+        if let o = w.output, !named(world.outputs.filter { $0.uid != own }, o) { return "no other output matching \"\(o)\" is present" }
         if let l = w.lid, (l == "closed") != world.lidClosed { return "the lid is \(world.lidClosed ? "closed" : "open")" }
         if let h = w.host, MonitorMatch.fold(h) != MonitorMatch.fold(world.host) { return "this computer is not \"\(h)\"" }
         return nil
@@ -202,7 +202,6 @@ public enum AudioPriority {
         return list.enumerated().map { (i, e) in
             let label = e.name ?? e.match ?? e.uid ?? "entry \(i + 1)"
             func r(_ dev: AudioDevice?, _ ok: Bool, _ why: String) -> AudioEntryReport { AudioEntryReport(index: i, label: label, device: dev, eligible: ok, why: why) }
-            if let w = e.when, let why = failedCondition(w, world) { return r(nil, false, why) }
             let found: [AudioDevice]
             if let u = e.uid { found = devices.filter { $0.uid == u.trimmingCharacters(in: .whitespacesAndNewlines) } }
             else if let m = e.match { found = devices.filter { MonitorMatch.best(name: $0.name, matches: [m]) != nil } }
@@ -210,6 +209,7 @@ public enum AudioPriority {
             if found.isEmpty { return r(nil, false, "no live \(d.rawValue) device matches") }
             if found.count > 1 { return r(nil, false, "ambiguous: matches \(found.map(\.name).joined(separator: ", ")); use =Name or uid") }
             let dev = found[0]
+            if let w = e.when, let why = failedCondition(w, world, excluding: dev.uid) { return r(dev, false, why) }
             if d == .input && dev.transport == .builtIn && world.lidClosed { return r(dev, false, "built-in microphone is off while the lid is closed") }
             return r(dev, true, "eligible")
         }
@@ -227,23 +227,5 @@ public enum AudioPriority {
     /// The one log line for a change; `from` is nil when nothing was the default.
     public static func logLine(_ d: AudioDirection, from: String?, to: AudioDevice, reason: String) -> String {
         "audio: \(d.rawValue) \(from ?? "none") → \(to.name) (\(reason))"
-    }
-
-    // MARK: settling
-
-    public static let quiet: TimeInterval = 1       // after the last event
-    public static let reenumerationLimit: TimeInterval = 8   // after a USB power-on, at most
-
-    /// The USB devices to wait for after Daylit's own USB switch finished: those it just powered on that are not attached yet.
-    public static func waitingFor(usbState: UsbState?, devices: [String], attached: Set<String>) -> Set<String> {
-        guard usbState == .on else { return [] }
-        return ids(devices).subtracting(ids(Array(attached)))
-    }
-
-    /// Time to decide: a second since the last event and every device waited for is back, or the limit since the wait began.
-    public static func ready(now: TimeInterval, lastEvent: TimeInterval, waitStart: TimeInterval?, waitingFor: Set<String>, attached: Set<String>) -> Bool {
-        guard now - lastEvent >= quiet else { return false }
-        guard let waitStart, !ids(Array(waitingFor)).isSubset(of: ids(Array(attached))) else { return true }
-        return now - waitStart >= reenumerationLimit
     }
 }

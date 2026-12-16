@@ -120,25 +120,14 @@ final class AudioPriorityTests: XCTestCase {
         XCTAssertEqual(pick(w, current: d.uid), .noChange(reason: "\(d.name) is already the default"))
     }
 
-    func testAManualChoiceIsNotAnEventButTheNextRealEventRepicks() {
-        XCTAssertFalse(AudioPriority.shouldRepick(after: .defaultChanged))
-        for e in [AudioEvent.start, .config, .deviceList, .usb, .lid, .host, .wake, .usbPower] { XCTAssertTrue(AudioPriority.shouldRepick(after: e), "\(e)") }
-        XCTAssertEqual(chosen(pick(world([Self.builtIn, Self.airPodsIn]), current: "airpods-in")), "builtin")
-    }
-
-    func testUsbPowerOnWaitsForTheDevicesUpToTheLimit() {
-        let missing = AudioPriority.waitingFor(usbState: .on, devices: [Self.wave3, "046d:085c"], attached: ["046d:085c"])
-        XCTAssertEqual(missing, [Self.wave3])
-        XCTAssertEqual(AudioPriority.waitingFor(usbState: .off, devices: [Self.wave3], attached: []), [])
-        XCTAssertFalse(AudioPriority.ready(now: 2, lastEvent: 0, waitStart: 0, waitingFor: missing, attached: []))
-        XCTAssertFalse(AudioPriority.ready(now: 7.9, lastEvent: 0, waitStart: 0, waitingFor: missing, attached: []))
-        XCTAssertTrue(AudioPriority.ready(now: 8, lastEvent: 0, waitStart: 0, waitingFor: missing, attached: []))
-        XCTAssertTrue(AudioPriority.ready(now: 2, lastEvent: 0, waitStart: 0, waitingFor: missing, attached: [Self.wave3]))
-    }
-
-    func testAnEventWaitsOneSecondOfQuiet() {
-        XCTAssertFalse(AudioPriority.ready(now: 0.9, lastEvent: 0, waitStart: nil, waitingFor: [], attached: []))
-        XCTAssertTrue(AudioPriority.ready(now: 1, lastEvent: 0, waitStart: nil, waitingFor: [], attached: []))
+    func testADeviceNeverSatisfiesItsOwnPrerequisite() {
+        let krisp = AudioDevice(name: "Krisp Microphone", uid: "krisp", transport: .virtual)
+        let e = [AudioEntry(match: "Krisp", when: AudioWhen(input: "Microphone"))]
+        XCTAssertNil(chosen(pick(.input, e, world([krisp]))))
+        XCTAssertEqual(chosen(pick(.input, e, world([krisp, Self.builtIn]))), "krisp")
+        let duplex = AudioDevice(name: "Headset", uid: "hs", transport: .usb)
+        let o = [AudioEntry(match: "Headset", when: AudioWhen(output: "Headset"))]
+        XCTAssertNil(chosen(pick(.output, o, world([duplex], outputs: [duplex]))))
     }
 
     func testLogLineNamesDirectionAndBothDevices() {

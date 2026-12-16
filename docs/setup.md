@@ -1147,17 +1147,19 @@ makes the first eligible entry of each the default input or output.
   `usbAbsent` (none of them), `input` or `output` (a device matching this name is present, say to use a noise filter only while the
   headset is connected), `lid` (`"open"` or `"closed"`) and `host` (this computer's name as System Settings shows it, any case: one
   iCloud config for several Macs). An unknown key in `audio`, an entry or `when` is a problem in `--check-config`.
-- Eligible means: the device is live with channels in that direction, its conditions hold, and it is not the built-in microphone
+- Eligible means: the device is live with channels in that direction and one macOS lets be the default, its conditions hold (an `input` or `output` condition needs a different device), and it is not the built-in microphone
   with the lid closed. Virtual and aggregate devices count when an entry names them. With no eligible entry Daylit leaves the default alone.
 - **Bluetooth:** list Bluetooth headphones under `outputs` and leave them out of `inputs`, or put them below a wired mic. Using
   their mic puts them into the call codec, and playback gets worse too.
 
-Daylit looks again a second after the last of these: at start or a config change, a device appears or goes, a USB device attaches or
-leaves, the lid opens or closes, the computer's name changes, or the Mac wakes. After Daylit's own USB Power switch turns devices on it
-waits up to 8 s for them to come back, then decides once. It sets a default only when the pick differs, and writes one log line
-(`audio: input A → B (why)`) per change, none otherwise. It never reacts to a default changing by itself: a choice you make in Sound
-settings, or another app's, stays until the next of those events, and Daylit's own write starts nothing. A communications list
-inside `audio` is for Windows and is ignored here.
+Daylit looks at a list again at start, after a config change and after wake, and otherwise only when something that list depends on
+changed: a device of its direction came or went, a USB device it names attached or left, the lid or the computer's name it uses
+changed. Plugging in an unrelated USB device does nothing, so a choice you made in Sound settings stays. It decides one second after the
+last event, and never later than 8 s after the first event of a burst, however often a device flaps. A USB device that macOS still lists
+after its port was powered off (USB Power) does not count as attached. If the default changes by itself while a decision is waiting
+(you or another app picked a device), that decision is dropped; Daylit's own write starts nothing. It sets a default only when the pick
+differs, and writes one log line (`audio: input A → B (why)`) per change, none otherwise. A communications list inside `audio` is for
+Windows and is ignored here.
 
 `Daylit --mic` is a dry run of both lists: the devices, each entry with the device it found and whether it is eligible (and why not), and
 the device Daylit would pick. It changes nothing and works without Daylit running. Settings has no page for the lists yet; edit the file.

@@ -104,6 +104,15 @@ enum UsbSwitchRun {
         }
     }
 
+    /// The configured devices that IORegistry still lists although uhubctl says their ports are off (the leftover `discountStale` drops),
+    /// so they must not count as attached. Read-only (uhubctl's plain listing and ioreg). nil when nothing could be read. Off the main thread.
+    static func staleDevices(_ c: UsbSwitchConfig) -> Set<String>? {
+        guard let path = uhubctl, case .success(let inv) = inventory(path) else { return nil }
+        let devices = UsbSwitch.deviceIDs(c)
+        let kept = Set(UsbSwitch.discountStale(seen: inv.seen, devices: devices, saved: readRemembered(), hubs: inv.hubs).map(\.id))
+        return Set(inv.seen.map(\.id)).intersection(devices).subtracting(kept)
+    }
+
     /// Whether this config could be switched: the write's own plan and last check (`plan`, then `checkWrite` over uhubctl's dry run
     /// of every target), without any `-a`. A failed or incomplete dry run is a refusal. Nothing is written. Off the main thread.
     static func canSave(_ c: UsbSwitchConfig) -> UsbSaveVerdict {
