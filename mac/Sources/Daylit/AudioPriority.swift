@@ -159,6 +159,7 @@ enum AudioSystem {
     private var usbPort: IONotificationPortRef?
     private var usbIterators: [io_iterator_t] = []
     private var managed = false   // the default listener is registered, so the lists may be acted on
+    private var lastStay: [AudioDirection: String] = [:]   // the last "stays put" line of each direction, so only a different outcome is logged
     private var told = Set<String>()   // problems already logged, so a repeating one is logged once
 
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -185,7 +186,7 @@ enum AudioSystem {
         // Without the default listener a manual choice could not be told from Daylit's own: nothing is managed until it registers.
         let on = defaultListener != nil
         if changed || on != managed {
-            if changed { told = [] }
+            if changed { told = []; lastStay = [:] }
             managed = on
             scheduler.configure(on ? next : nil, now: now); watchAlive(); arm()
         }
@@ -339,8 +340,14 @@ enum AudioSystem {
         for r in AudioPriority.report(d, list: list, world: world()) where r.why.hasPrefix("ambiguous") {
             note("audio: \(d.rawValue) entry \(r.index + 1) \"\(r.label)\" skipped: \(r.why)")
         }
-        guard case .use(let dev, _, let reason) = decision else { return }
         let all = AudioSystem.devices(d)
+        guard case .use(let dev, _, let reason) = decision else {
+            let current = AudioSystem.defaultID(d).flatMap { id in all.first { $0.id == id }?.device }
+            let line = AudioPriority.stayLine(d, current: current?.name, reports: AudioPriority.report(d, list: list, world: world()))
+            if let line { if lastStay[d] != line { lastStay[d] = line; Log.write(line) } } else { lastStay[d] = nil }
+            return
+        }
+        lastStay[d] = nil
         // Right before writing: the device may have gone, or stopped being selectable, since the decision was read.
         guard let target = all.first(where: { $0.device.uid == dev.uid }), AudioSystem.selectable(target.id, d) else { return }
         let current = AudioSystem.defaultID(d).flatMap { id in all.first { $0.id == id }?.device }

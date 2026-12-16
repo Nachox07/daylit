@@ -242,4 +242,13 @@ public enum AudioPriority {
     public static func logLine(_ d: AudioDirection, from: String?, to: AudioDevice, reason: String) -> String {
         "audio: \(d.rawValue) \(from ?? "none") → \(to.name) (\(reason))"
     }
+
+    /// The one log line for a direction that stays put because no entry is eligible, with each entry's reason (the ones `--mic` prints).
+    /// Nil when an entry is eligible (staying then is normal) or the list is empty (Daylit does not manage that direction).
+    public static func stayLine(_ d: AudioDirection, current: String?, reports: [AudioEntryReport]) -> String? {
+        guard !reports.isEmpty, !reports.contains(where: \.eligible) else { return nil }
+        let why = reports.map { "\($0.label): \($0.why)" }.joined(separator: "; ")
+        guard let current else { return "audio: no default \(d.rawValue) and nothing is ready (\(why))" }
+        return "audio: \(d.rawValue) stays on \(current) — nothing else is ready (\(why))"
+    }
 }
