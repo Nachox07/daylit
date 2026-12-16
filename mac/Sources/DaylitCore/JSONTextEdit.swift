@@ -122,6 +122,13 @@ enum JSONTextEdit {
         }
     }
 
+    /// How many members of the object at `path` have this key (escaped spellings count as the same key). `put` and `elements` act on the
+    /// first one only, so a caller that edits a key checks for more than one first.
+    static func count(_ text: [UInt8], path: [String], key: String) -> Int {
+        guard let open = object(text, path: path), let (ms, _) = members(text, open: open) else { return 0 }
+        return ms.filter { $0.key == key }.count
+    }
+
     static func isEmpty(_ text: [UInt8], path: [String]) -> Bool {
         object(text, path: path).flatMap { members(text, open: $0)?.members.isEmpty } ?? false
     }

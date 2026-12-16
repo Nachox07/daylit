@@ -211,25 +211,38 @@ final class AudioSetupTests: XCTestCase {
 
     // MARK: status
 
-    func testStatusMarksTheFirstUsableEntryInUseTheNextReadyAndTheRestSkippedWithWhy() {
+    func testStatusMarksTheActualDefaultInUseAndTheFirstOtherUsableEntryAsThePick() {
         let mic = AudioDevice(name: "MacBook Pro Microphone", uid: "builtin", transport: .builtIn)
         let mixer = AudioDevice(name: "Studio Mixer Stream", uid: "mixer", transport: .virtual)
         let d = draft()
         let w = AudioWorld(inputs: [mic, mixer], outputs: [], usb: [], lidClosed: false, host: "Studio Mac")
         let reports = AudioPriority.report(.input, list: d.entries(.input), world: w)
-        let st = AudioSetup.statuses(reports)
+        let st = AudioSetup.statuses(reports, currentUID: "builtin")
         XCTAssertEqual(st[0].text, "Skipped: none of 1234:5678 is attached")
         XCTAssertEqual(st[1], .skipped(reports[1].why))
         XCTAssertEqual(st[2], .inUse)
-        let two = AudioSetup.statuses(AudioPriority.report(.input, list: [AudioEntry(match: "=MacBook Pro Microphone"), AudioEntry(match: "=Studio Mixer Stream")], world: w))
-        XCTAssertEqual(two.map(\.text), ["In use", "Ready"])
+        let two = [AudioEntry(match: "=MacBook Pro Microphone"), AudioEntry(match: "=Studio Mixer Stream")]
+        let r2 = AudioPriority.report(.input, list: two, world: w)
+        XCTAssertEqual(AudioSetup.statuses(r2, currentUID: "builtin").map(\.text), ["In use", "Ready"])
+        XCTAssertEqual(AudioSetup.statuses(r2, currentUID: "mixer").map(\.text), ["Daylit's pick", "In use"], "a default chosen by hand is in use; the list's first choice is still named")
+        XCTAssertEqual(AudioSetup.statuses(r2, currentUID: nil).map(\.text), ["Daylit's pick", "Ready"])
     }
 
     func testStatusReportsTheBuiltInMicrophoneAsSkippedWithTheLidClosed() {
         let mic = AudioDevice(name: "MacBook Pro Microphone", uid: "builtin", transport: .builtIn)
         let w = AudioWorld(inputs: [mic], outputs: [], usb: [], lidClosed: true, host: "")
-        let st = AudioSetup.statuses(AudioPriority.report(.input, list: [AudioEntry(match: "=MacBook Pro Microphone")], world: w))
+        let st = AudioSetup.statuses(AudioPriority.report(.input, list: [AudioEntry(match: "=MacBook Pro Microphone")], world: w), currentUID: "builtin")
         XCTAssertEqual(st[0].text, "Skipped: built-in microphone is off while the lid is closed")
+    }
+
+    func testAnInvalidConditionIsReportedAsAProblemForTheWholeBlock() {
+        XCTAssertEqual(draft("{ \"audio\": { \"inputs\": [ { \"match\": \"=A\" } ] } }").problems(), [])
+        XCTAssertEqual(draft().problems().count, 2, "the sample file has unknown keys, which Daylit reports and ignores")
+        let bad = draft("{ \"audio\": { \"inputs\": [ { \"match\": \"=A\", \"when\": { \"lid\": \"ajar\" } } ] } }")
+        XCTAssertEqual(bad.problems().count, 1)
+        XCTAssertTrue(bad.problems()[0].contains("lid"))
+        let unknown = draft("{ \"audio\": { \"inptus\": [], \"inputs\": [ { \"match\": \"=A\" } ] } }")
+        XCTAssertTrue(unknown.problems().contains { $0.contains("inptus") })
     }
 
     // MARK: files the pane cannot edit, and refusals
@@ -272,5 +285,64 @@ final class AudioSetupTests: XCTestCase {
         XCTAssertEqual(ConfigPatch.conflicts([], baseline: base, current: changed, usbDirty: false, audioKeys: ["inputs"]), [], "the other list is not in question")
         XCTAssertEqual(ConfigPatch.conflicts([], baseline: base, current: changed, usbDirty: false), [])
         XCTAssertEqual(ConfigPatch.conflicts([], baseline: base, current: base, usbDirty: false, audioKeys: ["outputs", "inputs"]), [])
+    }
+}
+
+final class AudioSetupReviewTests: XCTestCase {
+    func draft(_ text: String) -> AudioDraft { AudioDraft(file: Data(text.utf8)) }
+    func saved(_ d: AudioDraft, _ text: String) throws -> String { String(decoding: try ConfigPatch.setAudio(d, in: Data(text.utf8)), as: UTF8.self) }
+
+    func testUseTheFilesForOneListKeepsTheOtherListsEdits() throws {
+        let base = "{ \"audio\": { \"inputs\": [ { \"match\": \"=A\" }, { \"match\": \"=B\" } ], \"outputs\": [ { \"match\": \"=X\" }, { \"match\": \"=Y\" } ] } }"
+        var d = draft(base)
+        d.move(.input, at: 0, by: 1); d.move(.output, at: 0, by: 1)
+        XCTAssertEqual(d.changedKeys, ["inputs", "outputs"])
+        let file = base.replacingOccurrences(of: "=B", with: "=C")   // the file changed the microphones meanwhile
+        d.useFile(["inputs"], from: Data(file.utf8))
+        XCTAssertEqual(d.changedKeys, ["outputs"])
+        XCTAssertEqual(d.entries(.input).map(\.match), ["=A", "=C"])
+        XCTAssertEqual(d.entries(.output).map(\.match), ["=Y", "=X"])
+        let out = try saved(d, file)
+        XCTAssertEqual(draft(out).entries(.input).map(\.match), ["=A", "=C"])
+        XCTAssertEqual(draft(out).entries(.output).map(\.match), ["=Y", "=X"])
+    }
+
+    func testCommentsRefuseAnAudioSaveBeforeAnythingElseIsApplied() {
+        let commented = Data("{ // keep me\n \"audio\": { \"inputs\": [ { \"match\": \"=A\" } ] } }".utf8)
+        XCTAssertThrowsError(try ConfigPatch.checkAudioEditable(in: commented))
+        XCTAssertNoThrow(try ConfigPatch.checkAudioEditable(in: Data("{ \"audio\": {} }".utf8)))
+        XCTAssertNoThrow(try ConfigPatch.checkAudioEditable(in: nil))
+    }
+
+    func testUntouchedEntriesKeepTrailingCommasAndLayoutWhenAnotherEntryMoves() throws {
+        let text = "{ \"audio\": { \"inputs\": [ {\"uid\":\"mic\",\"when\":{\"lid\":\"open\",},}, { \"match\": \"=B\" }, ] } }"
+        var d = draft(text)
+        XCTAssertNil(d.problem)
+        XCTAssertEqual(d.entries(.input).count, 2)
+        d.move(.input, at: 1, by: -1)
+        let out = try saved(d, text)
+        XCTAssertTrue(out.contains("{\"uid\":\"mic\",\"when\":{\"lid\":\"open\",},}"))
+        XCTAssertEqual(draft(out).entries(.input).map { $0.uid ?? $0.match }, ["=B", "mic"])
+    }
+
+    func testARepeatedListKeyIsRefusedForEditing() throws {
+        for text in ["{ \"audio\": { \"inputs\": [ { \"match\": \"=A\" } ], \"inputs\": [ { \"match\": \"=B\" } ] } }",
+                     "{ \"audio\": { \"inputs\": [ { \"match\": \"=A\" } ], \"inp\\u0075ts\": [] } }",
+                     "{ \"audio\": { \"outputs\": [] }, \"audio\": { \"inputs\": [ { \"match\": \"=A\" } ] } }"] {
+            var d = draft(text)
+            XCTAssertNotNil(d.problem, text)
+            d.remove(.input, at: 0)
+            XCTAssertFalse(d.changed, text)
+            XCTAssertThrowsError(try ConfigPatch.checkAudioEditable(in: Data(text.utf8)), text)
+        }
+    }
+
+    func testAnUppercaseUsbIdIsTheSelectedChoiceOfTheAttachedDevice() {
+        let d = draft("{ \"audio\": { \"inputs\": [ { \"match\": \"=A\", \"when\": { \"usb\": [\" 0FD9:0070 \"] } } ] } }")
+        let current = AudioSetup.usbID(d.entries(.input)[0])
+        XCTAssertEqual(current, "0fd9:0070")
+        let choices = AudioSetup.usbChoices(attached: [AudioUsbDevice(id: "0fd9:0070", name: "Microphone")], current: current)
+        XCTAssertEqual(choices.map(\.id), ["0fd9:0070"], "selected from the list, no extra not-connected line")
+        XCTAssertTrue(d.rows(.input)[0].raw.contains(" 0FD9:0070 "), "the file's spelling stays until the picker changes it")
     }
 }

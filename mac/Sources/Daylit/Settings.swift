@@ -264,7 +264,7 @@ struct SettingsView: View {
     var layoutScreens: ScreenLayouts? = nil  // and made-up layouts
     var windowChoices: [(id: CGDirectDisplayID, name: String)]? = nil   // and made-up screens to show in a window
     var usbFixed: (inventory: UsbInventory, installed: Bool, verdict: UsbSaveVerdict)? = nil     // and a made-up USB inventory
-    var audioFixed: (world: AudioWorld, usb: [AudioUsbDevice])? = nil   // and made-up audio devices
+    var audioFixed: (world: AudioWorld, usb: [AudioUsbDevice], defaults: [AudioDirection: String])? = nil   // and made-up audio devices
     /// Read each time: turning iCloud Drive on or off moves the file while the window is open.
     var path: URL { file ?? Config.path }
     var height: CGFloat = 600
@@ -1205,7 +1205,7 @@ struct SettingsView: View {
         guard var p = plan() else { return }
         guard let r = settle(&p) else { return }
         if r.dropUsb { usb = UsbDraft(config: usbConfig) }
-        if r.dropAudio { audio = AudioDraft(file: p.newest.data) }   // "Use the File's": the lists are the file's as it is now
+        if !r.dropAudio.isEmpty { audio.useFile(r.dropAudio, from: p.newest.data) }   // "Use the File's": those lists are the file's as it is now, the other keeps its edits
         if usbDirty {
             usbWanted = true; usbStaged = nil
             if current == .usb { usbSaveTick += 1 } else { usbAutoSave = true; pane = .usb }
@@ -1216,13 +1216,13 @@ struct SettingsView: View {
 
     /// The conflicts of a plan: none, or all answered already (the user's answer covers exactly the conflicts it was given), or the banner
     /// asks. Returns the changes to write, or nil when the banner is up.
-    func settle(_ p: inout SavePlan) -> (changes: [ConfigChange], dropUsb: Bool, dropAudio: Bool)? {
-        if p.conflicts.isEmpty { fileConflict = nil; return (p.changes, false, false) }
+    func settle(_ p: inout SavePlan) -> (changes: [ConfigChange], dropUsb: Bool, dropAudio: [String])? {
+        if p.conflicts.isEmpty { fileConflict = nil; return (p.changes, false, []) }
         guard let a = answered, p.conflicts.allSatisfy({ c in a.conflicts.contains(c) }) else {
             answered = nil; fileConflict = .fields(p.conflicts); error = nil
             return nil
         }
-        return (ConfigPatch.resolve(p.changes, p.conflicts, keepMine: a.keepMine), !a.keepMine && p.conflicts.contains { $0.usb }, !a.keepMine && p.conflicts.contains { $0.audio })
+        return (ConfigPatch.resolve(p.changes, p.conflicts, keepMine: a.keepMine), !a.keepMine && p.conflicts.contains { $0.usb }, a.keepMine ? [] : p.conflicts.filter(\.audio).compactMap { $0.path.last })
     }
 
     /// The USB page compares its selection with the block in the file as it is now; the selection stays as edited.
@@ -1268,6 +1268,7 @@ struct SettingsView: View {
         if let why = p.newest.blockedReason { error = why + "; nothing was saved"; return }
         if let d = p.newest.data, SettingsRule.isBlank(d) { error = SettingsRule.emptyFileProblem; return }
         do {
+            if audioDirty { try ConfigPatch.checkAudioEditable(in: p.newest.data) }   // before applyChanges would re-serialize the file and drop its comments
             var out: Data? = nil
             if !changes.isEmpty { out = try ConfigPatch.applyChanges(changes, to: p.newest.data) }
             if let u = usbStaged { out = try ConfigPatch.setUsbSwitch(devices: u.devices, name: u.name, in: out ?? p.newest.data) }

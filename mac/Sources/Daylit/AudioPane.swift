@@ -10,9 +10,10 @@ import DaylitCore
 struct AudioPane: View {
     @Binding var draft: AudioDraft
     /// Snapshots pass a made-up world and USB devices; otherwise CoreAudio and IOKit are read, again every two seconds.
-    var fixed: (world: AudioWorld, usb: [AudioUsbDevice])? = nil
+    var fixed: (world: AudioWorld, usb: [AudioUsbDevice], defaults: [AudioDirection: String])? = nil
     @State private var world = AudioWorld()
     @State private var usb: [AudioUsbDevice] = []
+    @State private var defaults: [AudioDirection: String] = [:]   // the actual default device of each direction now
 
     static let intro = "Daylit can keep the default microphone and speakers on your first choice that is connected. Put the devices you prefer first. Without a list for a direction, Daylit never changes that default device."
     static let bluetooth = "Keep Bluetooth headphones under Speakers & headphones, not Microphones. Using their microphone switches them to the low-quality call mode, which makes playback worse too."
@@ -26,6 +27,13 @@ struct AudioPane: View {
             if let p = draft.problem {
                 Section { Label(p, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
             } else {
+                let problems = draft.problems()
+                if !problems.isEmpty {
+                    Section {
+                        Label("Daylit ignores the whole audio block until this is fixed in config.json:", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        ForEach(problems, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
+                    }
+                }
                 list(.input, title: "Microphones", empty: "No list: Daylit never changes the default microphone.")
                 list(.output, title: "Speakers & headphones", empty: "No list: Daylit never changes the default speakers.")
             }
@@ -47,17 +55,18 @@ struct AudioPane: View {
     @ViewBuilder func list(_ d: AudioDirection, title: String, empty: String) -> some View {
         let rows = draft.rows(d)
         let reports = AudioPriority.report(d, list: rows.map(\.entry), world: world)
-        let statuses = AudioSetup.statuses(reports)
+        // Nothing is applied while the block has a problem: no status is better than a false "Ready".
+        let statuses: [AudioRowStatus]? = draft.problems().isEmpty ? AudioSetup.statuses(reports, currentUID: defaults[d]) : nil
         Section {
             if rows.isEmpty { Text(empty).foregroundStyle(.secondary) }
             ForEach(rows.indices, id: \.self) { i in
-                row(d, i, rows: rows, report: reports[i], status: statuses[i])
+                row(d, i, rows: rows, report: reports[i], status: statuses?[i])
             }
             addMenu(d, title: title)
         } header: { Text(title) }
     }
 
-    func row(_ d: AudioDirection, _ i: Int, rows: [AudioRow], report: AudioEntryReport, status: AudioRowStatus) -> some View {
+    func row(_ d: AudioDirection, _ i: Int, rows: [AudioRow], report: AudioEntryReport, status: AudioRowStatus?) -> some View {
         let entry = rows[i].entry
         let title = AudioSetup.title(entry, index: i)
         let extras = AudioSetup.extras(entry)
@@ -66,7 +75,7 @@ struct AudioPane: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                     Text(report.device.map { "Now: \($0.name)" } ?? "Now: no matching device").font(.caption).foregroundStyle(.secondary)
-                    statusText(status)
+                    if let status { statusText(status) }
                 }
                 .accessibilityElement(children: .combine)
                 Spacer(minLength: 8)
@@ -92,6 +101,7 @@ struct AudioPane: View {
     @ViewBuilder func statusText(_ s: AudioRowStatus) -> some View {
         switch s {
         case .inUse: Text(s.text).font(.caption).foregroundStyle(.green)
+        case .pick: Text(s.text).font(.caption).foregroundStyle(.blue)
         case .ready: Text(s.text).font(.caption).foregroundStyle(.secondary)
         case .skipped: Text(s.text).font(.caption).foregroundStyle(.orange)
         }
@@ -120,10 +130,11 @@ struct AudioPane: View {
     // MARK: reading the system
 
     @MainActor func refreshLoop() async {
-        if let f = fixed { world = f.world; usb = f.usb; return }
+        if let f = fixed { world = f.world; usb = f.usb; defaults = f.defaults; return }
         while !Task.isCancelled {
             world = AudioController.shared.world()
             usb = AudioSystem.usbDevices()
+            for d in [AudioDirection.input, .output] { defaults[d] = AudioController.shared.defaultUID(d) }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
         }
     }

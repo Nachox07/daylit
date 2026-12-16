@@ -102,8 +102,8 @@ import DaylitCore
             ("settings-usb", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, usbFixed: (usbInventory, true, UsbSaveVerdict(reason: "not switching: port 2 of hub 1-1.3 also carries 1111:2222, which is not in usbSwitch.devices", foreign: UsbForeign(hub: "1-1.3", port: 2, id: "1111:2222", name: "Desk Lamp"))), height: 820, locator: Locator(), initialPane: .usb))),
             ("settings-usb-network", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, usbFixed: (usbInventory, true, UsbSaveVerdict(networkAdapters: [UsbNetworkAdapter(name: "Ethernet Adapter", id: "0b95:1790", hub: "1-2.3", port: 4)])), height: 820, locator: Locator(), initialPane: .usb))),
             ("settings-usb-missing", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, usbFixed: (usbInventory, false, .ok), locator: Locator(), initialPane: .usb))),
-            ("settings-audio", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, audioFixed: (audioWorld, audioUsb), height: 900, locator: Locator(), initialPane: .audio))),
-            ("settings-audio-empty", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: noAudioFile, audioFixed: (audioWorld, audioUsb), locator: Locator(), initialPane: .audio))),
+            ("settings-audio", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: settingsFile, audioFixed: (audioWorld, audioUsb, audioDefaults), height: 900, locator: Locator(), initialPane: .audio))),
+            ("settings-audio-empty", AnyView(SettingsView(m: model(settingsMons, source: .homeAssistant), close: {}, file: noAudioFile, audioFixed: (audioWorld, audioUsb, audioDefaults), locator: Locator(), initialPane: .audio))),
         ] + chartScenes()
     }
 
@@ -207,6 +207,7 @@ import DaylitCore
         outputs: [AudioDevice(name: "MacBook Pro Speakers", uid: "builtin-spk", transport: .builtIn),
                   AudioDevice(name: "Studio Display Speakers", uid: "display-spk", transport: .usb)],
         usb: ["05ac:1114", "0fd9:0070"], lidClosed: false, host: "Studio Mac")
+    static let audioDefaults: [AudioDirection: String] = [.input: "builtin-mic", .output: "builtin-spk"]
     static let audioUsb = [AudioUsbDevice(id: "0fd9:0070", name: "Microphone"), AudioUsbDevice(id: "05ac:1114", name: "Studio Display"),
                            AudioUsbDevice(id: "046d:085c", name: "Webcam")]
 
