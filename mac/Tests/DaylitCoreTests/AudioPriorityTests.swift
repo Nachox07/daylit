@@ -114,6 +114,32 @@ final class AudioPriorityTests: XCTestCase {
         XCTAssertEqual(pick(.input, [], world([Self.builtIn])), .noChange(reason: "no entry has an eligible device"))
     }
 
+    func testStayLineGivesEachEntrysReasonWhenNothingIsEligible() {
+        let w = world([Self.waveLink, Self.builtIn], lid: true)
+        let line = AudioPriority.stayLine(.input, current: "Wave Link MicrophoneFX", reports: AudioPriority.report(.input, list: Self.inputs, world: w))
+        XCTAssertEqual(line, "audio: input stays on Wave Link MicrophoneFX — nothing else is ready (Desk mic: none of 0fd9:0070 is attached; =MacBook Pro Microphone: built-in microphone is off while the lid is closed; AirPods: no live input device matches)")
+    }
+
+    func testStayLineIsNilWhenAnEntryIsEligible() {
+        let w = world([Self.waveLink, Self.builtIn], usb: [Self.wave3])
+        XCTAssertNil(AudioPriority.stayLine(.input, current: "Wave Link MicrophoneFX", reports: AudioPriority.report(.input, list: Self.inputs, world: w)))
+    }
+
+    func testStayLineIsNilForAnEmptyList() {
+        XCTAssertNil(AudioPriority.stayLine(.output, current: "AirPods Pro", reports: []))
+    }
+
+    func testStayLineChangesWhenTheReasonsChange() {
+        let a = AudioPriority.stayLine(.input, current: "X", reports: AudioPriority.report(.input, list: Self.inputs, world: world([], lid: true)))
+        let b = AudioPriority.stayLine(.input, current: "X", reports: AudioPriority.report(.input, list: Self.inputs, world: world([Self.builtIn], lid: true)))
+        XCTAssertNotNil(a); XCTAssertNotEqual(a, b)
+    }
+
+    func testStayLineWithoutADefaultSaysSo() {
+        let line = AudioPriority.stayLine(.output, current: nil, reports: AudioPriority.report(.output, list: Self.outputs, world: world()))
+        XCTAssertEqual(line?.hasPrefix("audio: no default output and nothing is ready ("), true)
+    }
+
     func testDecisionAfterItsOwnWriteChangesNothing() {
         let w = world([Self.builtIn, Self.airPodsIn])
         guard case .use(let d, _, _) = pick(w, current: "airpods-in") else { return XCTFail("expected a change") }
