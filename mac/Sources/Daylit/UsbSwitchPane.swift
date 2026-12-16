@@ -37,6 +37,18 @@ struct UsbSwitchPane: View {
     var fixedInstalled: Bool? = nil
     var fixedVerdict: UsbSaveVerdict? = nil
 
+    /// Written out so a snapshot's first render already has its fixtures (no waiting for `.task`); live panes start as before.
+    init(config: UsbSwitchConfig?, draft: Binding<UsbDraft>, monitors: [String], save: @escaping ([String], String) async -> Bool,
+         footer: Binding<UsbFooter?>, saveTick: Int, autoSave: Binding<Bool>, done: @escaping (Bool) -> Void = { _ in },
+         fixedInventory: UsbInventory? = nil, fixedInstalled: Bool? = nil, fixedVerdict: UsbSaveVerdict? = nil) {
+        self.config = config; self._draft = draft; self.monitors = monitors; self.save = save; self._footer = footer
+        self.saveTick = saveTick; self._autoSave = autoSave; self.done = done
+        self.fixedInventory = fixedInventory; self.fixedInstalled = fixedInstalled; self.fixedVerdict = fixedVerdict
+        self._phase = State(initialValue: fixedInventory.map { Phase.ready($0) } ?? .loading)
+        self._installed = State(initialValue: fixedInstalled ?? true)
+        self._verdict = State(initialValue: fixedVerdict)
+    }
+
     private enum Phase { case loading, ready(UsbInventory), failed(String, noHub: Bool) }
     private enum Confirm: Equatable {
         case network(String)
@@ -92,7 +104,7 @@ struct UsbSwitchPane: View {
                 }
             }
         }
-        .onChange(of: ticked) { _, _ in verdict = nil }   // never save on the answer to a different selection
+        .onChange(of: ticked) { _, _ in verdict = fixedVerdict }   // never save on the answer to a different selection
         .task(id: checkKey) { await recheck() }
         .onChange(of: footerState) { _, f in footer = f }
         .onChange(of: autoState) { _, _ in startPendingSave() }
