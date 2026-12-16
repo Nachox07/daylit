@@ -140,6 +140,7 @@ enum AudioSystem {
     private var defaultListener: AudioObjectPropertyListenerBlock?
     private var usbPort: IONotificationPortRef?
     private var usbIterators: [io_iterator_t] = []
+    private var managed = false   // the default listener is registered, so the lists may be acted on
     private var told = Set<String>()   // problems already logged, so a repeating one is logged once
 
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -163,7 +164,13 @@ enum AudioSystem {
         config = next
         guard next != nil else { uninstall(); scheduler.configure(nil, now: now); return }
         install()   // retries whatever could not be registered the last time
-        if changed { told = []; scheduler.configure(next, now: now); watchAlive(); arm() }
+        // Without the default listener a manual choice could not be told from Daylit's own: nothing is managed until it registers.
+        let on = defaultListener != nil
+        if changed || on != managed {
+            if changed { told = [] }
+            managed = on
+            scheduler.configure(on ? next : nil, now: now); watchAlive(); arm()
+        }
         startWatch()
     }
 
@@ -301,14 +308,15 @@ enum AudioSystem {
     // MARK: deciding
 
     private func tick() {
+        let seen = Dictionary(uniqueKeysWithValues: [AudioDirection.input, .output].map { ($0, defaultUID($0)) })
         let decisions = scheduler.due(now: now)
         if !scheduler.hasPending { settle?.invalidate(); settle = nil }
         guard !decisions.isEmpty else { return }
-        for (d, decision) in decisions { apply(d, decision) }
+        for (d, decision) in decisions { apply(d, decision, defaultAtStart: seen[d] ?? nil) }
         watchAlive()
     }
 
-    private func apply(_ d: AudioDirection, _ decision: AudioDecision) {
+    private func apply(_ d: AudioDirection, _ decision: AudioDecision, defaultAtStart: String?) {
         guard let list = config?.list(d) else { return }
         for r in AudioPriority.report(d, list: list, world: world()) where r.why.hasPrefix("ambiguous") {
             note("audio: \(d.rawValue) entry \(r.index + 1) \"\(r.label)\" skipped: \(r.why)")
@@ -319,8 +327,10 @@ enum AudioSystem {
         guard let target = all.first(where: { $0.device.uid == dev.uid }), AudioSystem.selectable(target.id, d) else { return }
         let current = AudioSystem.defaultID(d).flatMap { id in all.first { $0.id == id }?.device }
         if current?.uid == dev.uid { return }
-        scheduler.willWrite(d, uid: dev.uid, now: now)
+        // Someone else changed the default while this ran (its notification is queued behind us): that is their choice, do not overwrite it.
+        if defaultUID(d) != defaultAtStart { return }
         let status = AudioSystem.setDefault(d, target.id)
+        if status == noErr { scheduler.willWrite(d, uid: dev.uid, now: now) }   // the notification arrives after this turn
         if status == noErr { Log.write(AudioPriority.logLine(d, from: current?.name, to: dev, reason: reason)) }
         else { Log.write("audio: could not make \(dev.name) the default \(d.rawValue) (CoreAudio error \(status))") }
     }

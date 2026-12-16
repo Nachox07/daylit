@@ -177,6 +177,23 @@ final class AudioSchedulerTests: XCTestCase {
         XCTAssertEqual(chosen(s.due(now: t + 1)[.input]), "bi")
     }
 
+    func testAnUnrelatedEventBeforeTheFirstDecisionDoesNotMakeExistingDevicesNew() {
+        sys.w.inputs = [builtIn, waveLink]; sys.w.outputs = []
+        s.configure(audio, now: 0)
+        s.event(.usb, now: 0.3)                  // a keyboard, before the first decision
+        XCTAssertTrue(s.defaultChanged(.input, uid: "bi", now: 0.5), "a pick of a device that was already there is a manual choice")
+        XCTAssertNil(s.due(now: 3)[.input])
+    }
+
+    func testAWriteThatWasNotMarkedAsOwnIsAForeignChange() {
+        sys.w.inputs = [builtIn]; sys.w.outputs = [speakers]
+        var t = settled()
+        sys.w.outputs = [speakers, airPods, AudioDevice(name: "Other", uid: "o", transport: .usb)]
+        t += 5; s.event(.deviceList, now: t)
+        // a failed write is never marked, so its uid is not excused
+        XCTAssertTrue(s.defaultChanged(.output, uid: "spk", now: t + 0.5))
+    }
+
     func testTheLidIsWatchedOnlyWhenAListUsesIt() {
         s.configure(AudioConfig(outputs: [AudioEntry(match: "AirPods")]), now: 0)
         XCTAssertFalse(s.watchesLid); XCTAssertFalse(s.watchesHost)

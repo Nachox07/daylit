@@ -48,6 +48,8 @@ public final class AudioScheduler {
     public func configure(_ audio: AudioConfig?, now: TimeInterval) {
         lists = [:]; snapshot = [:]; pending = [:]; ownWrites = []
         for d in [AudioDirection.input, .output] { if let l = audio?.list(d), !l.isEmpty { lists[d] = l } }
+        // The snapshot starts with what is there now, so "appeared in this burst" is never every device that existed before the first decision.
+        if isOn { let w = provider.world(); for (d, l) in lists { snapshot[d] = Self.facts(d, l, w) } }
         event(.config, now: now)
     }
 
@@ -58,10 +60,10 @@ public final class AudioScheduler {
             if let world, AudioScheduler.facts(d, list, world) == snapshot[d] { continue }
             var p = pending[d] ?? Pending(first: now, last: now)
             p.last = now
-            if let world {
+            if let world, let known = snapshot[d]?.devices {
                 let prefix = d == .input ? "in:" : "out:"
-                let known = Set((snapshot[d]?.devices ?? []).filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) })
-                p.appeared.formUnion(world.devices(d).map(\.uid).filter { !known.contains($0) })
+                let before = Set(known.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) })
+                p.appeared.formUnion(world.devices(d).map(\.uid).filter { !before.contains($0) })
             }
             pending[d] = p
         }
