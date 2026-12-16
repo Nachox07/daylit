@@ -104,7 +104,7 @@ struct UsbSwitchPane: View {
                 }
             }
         }
-        .onChange(of: ticked) { _, _ in verdict = nil }   // never save on the answer to a different selection
+        .onChange(of: ticked) { _, _ in verdict = fixedVerdict }   // never save on the answer to a different selection
         .task(id: checkKey) { await recheck() }
         .onChange(of: footerState) { _, f in footer = f }
         .onChange(of: autoState) { _, _ in startPendingSave() }
