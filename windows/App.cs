@@ -389,7 +389,7 @@ sealed partial class Controller {
 
     // SystemEvents may raise on another thread: always hop to the UI thread.
     void OnPower(object? s, PowerModeChangedEventArgs e) => ui.BeginInvoke(() => {
-        if (e.Mode == PowerModes.Resume) { displaysSettling = true; settleGen++; ForgetHandSet(); push?.ReconnectSoon("wake", 3); _ = Later(5000, "wake", ForgetContrast); }   // DDC needs a moment after wake
+        if (e.Mode == PowerModes.Resume) { displaysSettling = true; settleGen++; Gamma.TopologyChanged(); ForgetHandSet(); push?.ReconnectSoon("wake", 3); _ = Later(5000, "wake", ForgetContrast); }   // DDC needs a moment after wake
         else if (e.Mode == PowerModes.StatusChange) {   // plugged in / unplugged
             bool was = timer.IsEnabled;
             StartTimers();
@@ -402,7 +402,7 @@ sealed partial class Controller {
     /// monitors by now, so warmth does nothing in that gap.
     volatile bool displaysSettling;
     int settleGen;   // counts display changes and wakes: only the refresh that started after the newest one ends the gap
-    void OnDisplays(object? s, EventArgs e) => ui.BeginInvoke(() => { displaysSettling = true; settleGen++; WatchScreensOff(extend: true); _ = Later(1500, "displays changed", ForgetContrast); });
+    void OnDisplays(object? s, EventArgs e) => ui.BeginInvoke(() => { displaysSettling = true; settleGen++; Gamma.TopologyChanged(); WatchScreensOff(extend: true); _ = Later(1500, "displays changed", ForgetContrast); });
     /// The configured contrast is written again on the next tick. Called when the delayed tick after a
     /// display change or wake runs, so a tick in between can't use up the write before DDC is ready.
     void ForgetContrast() { foreach (var m in Mons) { m.ContrastSet = null; m.FailedProfile = m.FailedPreset = null; m.RestoreFailed = false; m.ResetCaps(); } _ = ReapplyGamma(); }
@@ -478,13 +478,13 @@ sealed partial class Controller {
     /// says what is in HDR), then put the dimming back on the same device paths only, and bring the monitors up to date with that
     /// enumeration before warmth looks at them (the list from the last tick can be a display behind).
     async Task ReapplyGamma() {
-        int gen = settleGen;
+        int gen = settleGen, gammaGen = Gamma.Generation;
         try {
             var found = await Task.Run(Native.ActiveDisplays);
             var ext = found.Where(d => !d.Internal).ToList();
             Gamma.Reapply(ext);
             RefreshDisplays(found);
-        } finally { if (gen == settleGen) displaysSettling = false; }
+        } finally { if (gen == settleGen) { displaysSettling = false; Gamma.Settled(gammaGen); } }
         foreach (var m in Mons) m.WarmFailedAt = null;   // a display change or wake: another go
         if (!displaysSettling) ApplyWarmth(seconds: 0);
     }
@@ -1028,8 +1028,12 @@ sealed partial class Controller {
             return m;
         }).ToList();
         bool changed = next.Count != Mons.Count || next.Where((m, i) => !ReferenceEquals(m, Mons[i])).Any();
+        // A tick can see the change before the display-change event is delivered (it is queued to the UI thread): from here no colour table
+        // original is acquired until these monitors have been put right, and one being acquired on another thread gives up.
+        int topo = 0;
+        if (changed || moved) { Gamma.TopologyChanged(); topo = Gamma.Generation; }
         foreach (var gone in Mons.Where(m => !next.Contains(m))) Gamma.Detach(gone.D.Key, ext);   // an unplugged monitor's ramp must not stay for the next one on that name
-        if (changed || moved) Gamma.Reapply(ext);
+        if (changed || moved) { Gamma.Reapply(ext); Gamma.Settled(topo); }   // unless the event came meanwhile: that one settles itself
         Mons = next;
         if (changed || moved) { foreach (var m in next) m.WarmFailedAt = null; ApplyWarmth(seconds: 0); }   // a display change: another go
         SyncWarmTimer();
@@ -1302,6 +1306,7 @@ sealed partial class Controller {
         var seenAt = DateTime.UtcNow;
         var found = await Task.Run(Native.ActiveDisplays);
         RefreshDisplays(found);
+        Gamma.RetryPending(found.Where(d => !d.Internal).ToList(), DateTime.UtcNow);   // a restore that was blocked (a listing that was incomplete) is tried again, with a backoff
         await AfterDisplays(found, seenAt);
         var mons = Mons.ToArray();
         await ApplyContrast(mons);
