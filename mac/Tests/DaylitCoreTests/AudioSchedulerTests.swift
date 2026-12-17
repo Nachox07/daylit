@@ -79,11 +79,144 @@ final class AudioSchedulerTests: XCTestCase {
         XCTAssertEqual(s.due(now: t + 1).count, 2)
     }
 
+    let sony = AudioDevice(name: "WH-1000XM5", uid: "sony-in", transport: .bluetooth)
+
+    func testADefaultThatMovesToADeviceNotSeenYetStartsADecisionThatTheListWins() {
+        sys.w.inputs = [builtIn, waveLink]; sys.w.outputs = [airPods]; sys.w.usb = [wave3]
+        var t = settled()
+        sys.defaults = [.input: "wl", .output: "ap-out"]
+        t += 5; s.event(.deviceList, now: t)   // the headset is listed but not selectable yet: nothing differs
+        XCTAssertFalse(s.hasPending)
+        sys.w.inputs = [builtIn, waveLink, sony]
+        sys.defaults[.input] = "sony-in"
+        t += 0.3
+        XCTAssertFalse(s.defaultChanged(.input, uid: "sony-in", now: t))
+        XCTAssertTrue(s.hasPending)
+        XCTAssertTrue(s.due(now: t + 0.5).isEmpty)
+        XCTAssertEqual(chosen(s.due(now: t + 1)[.input]), "wl")
+    }
+
+    func testADefaultThatMovesToADeviceNotSeenYetKeepsAPendingDecisionFromAnotherEvent() {
+        sys.w.inputs = [builtIn, waveLink]; sys.w.outputs = [airPods]; sys.w.usb = [wave3]
+        var t = settled()
+        sys.defaults = [.input: "bi", .output: "ap-out"]
+        sys.w.inputs = [builtIn]; sys.w.usb = []
+        t += 5; s.event(.usb, now: t)   // the desk mic goes away: a pending decision whose appeared lacks the headset
+        XCTAssertTrue(s.hasPending)
+        sys.w.inputs = [builtIn, waveLink]; sys.w.usb = [wave3]
+        sys.w.inputs.append(sony)
+        sys.defaults[.input] = "sony-in"
+        XCTAssertFalse(s.defaultChanged(.input, uid: "sony-in", now: t + 0.2))
+        XCTAssertTrue(s.hasPending)
+        XCTAssertEqual(chosen(s.due(now: t + 1.5)[.input]), "wl")
+    }
+
+    func testADefaultThatDidNotChangeDoesNotCancelThatDirectionsDecision() {
+        sys.w.inputs = [builtIn, waveLink]; sys.w.outputs = [airPods]
+        sys.defaults = [.input: "bi", .output: "ap-out"]
+        var t = settled()
+        sys.w.usb = [wave3]
+        t += 5; s.event(.usb, now: t)
+        XCTAssertFalse(s.defaultChanged(.input, uid: "bi", now: t + 0.1))   // only the output changed: both are reported
+        XCTAssertTrue(s.hasPending)
+        XCTAssertEqual(chosen(s.due(now: t + 1)[.input]), "wl")
+    }
+
+    func testAHandPickOfADeviceThatAppearedSilentlyLongBeforeStaysManual() {
+        sys.w.inputs = [builtIn, waveLink]; sys.w.outputs = [airPods]; sys.w.usb = [wave3]
+        sys.defaults = [.input: "wl", .output: "ap-out"]
+        var t = settled()
+        sys.w.inputs = [builtIn, waveLink, sony]
+        t += 5; s.refresh(now: t)   // the app's periodic look sees it
+        t += 60
+        sys.defaults[.input] = "sony-in"
+        XCTAssertFalse(s.defaultChanged(.input, uid: "sony-in", now: t))
+        XCTAssertFalse(s.hasPending)
+        XCTAssertTrue(s.due(now: t + 2).isEmpty)
+    }
+
+    func testAHandPickOfAnOutputThatAppearedSilentlyInTheOtherDirectionStays() {
+        sys.w.inputs = [builtIn, waveLink]; sys.w.outputs = [airPods]; sys.w.usb = [wave3]
+        sys.defaults = [.input: "wl", .output: "ap-out"]
+        var t = settled()
+        sys.w.outputs = [airPods, speakers]
+        t += 5; s.refresh(now: t)
+        t += 60
+        sys.defaults[.output] = "spk"
+        XCTAssertFalse(s.defaultChanged(.output, uid: "spk", now: t))
+        t += 5; s.event(.usb, now: t)
+        XCTAssertTrue(s.due(now: t + 2).isEmpty)
+    }
+
+    func testADefaultNotificationBeforeTheDeviceListOneAfterALongIdleIsCorrected() {
+        sys.w.inputs = [builtIn, waveLink]; sys.w.outputs = [airPods]; sys.w.usb = [wave3]
+        sys.defaults = [.input: "wl", .output: "ap-out"]
+        var t = settled()
+        t += 300
+        sys.w.inputs = [builtIn, waveLink, sony]
+        sys.defaults[.input] = "sony-in"
+        XCTAssertFalse(s.defaultChanged(.input, uid: "sony-in", now: t))
+        t += 0.2; s.event(.deviceList, now: t)
+        XCTAssertEqual(chosen(s.due(now: t + 1.2)[.input]), "wl")
+    }
+
+    func testAManualPickOfAKnownDeviceSurvivesALaterUnrelatedUsbEvent() {
+        sys.w.inputs = [builtIn, waveLink]; sys.w.outputs = [airPods]; sys.w.usb = [wave3]
+        sys.defaults = [.input: "wl", .output: "ap-out"]
+        var t = settled()
+        sys.w.inputs = [builtIn, waveLink, sony]
+        t += 5; s.refresh(now: t)
+        t += 30
+        sys.defaults[.input] = "sony-in"
+        XCTAssertFalse(s.defaultChanged(.input, uid: "sony-in", now: t))
+        t += 5; sys.w.usb = [wave3, "05ac:024f"]; s.event(.usb, now: t)
+        XCTAssertTrue(s.due(now: t + 2).isEmpty)
+    }
+
+    func testAnInterveningDefaultChangeBetweenOwnWriteAndAcknowledgementDoesNotCancelALaterDecision() {
+        sys.w.inputs = [builtIn, waveLink]; sys.w.outputs = [airPods, speakers]; sys.w.usb = [wave3]
+        sys.defaults = [.input: "bi", .output: "ap-out"]
+        var t = settled()
+        s.willWrite(.input, uid: "wl", now: t)
+        sys.defaults[.input] = "wl"
+        sys.defaults[.output] = "spk"
+        t += 0.1
+        s.defaultChanged(.input, uid: "wl", now: t); s.defaultChanged(.output, uid: "spk", now: t)   // a foreign notification carries both
+        t += 1; sys.w.usb = []; sys.w.inputs = [builtIn]; s.event(.usb, now: t)
+        XCTAssertFalse(s.defaultChanged(.input, uid: "wl", now: t + 0.1))   // the acknowledgement of Daylit's own write
+        XCTAssertTrue(s.hasPending)
+    }
+
+    func testADeviceThatDisconnectsAndReconnectsInOneBurstIsCorrected() {
+        sys.w.inputs = [builtIn, waveLink, sony]; sys.w.outputs = [airPods]; sys.w.usb = [wave3]
+        sys.defaults = [.input: "wl", .output: "ap-out"]
+        var t = settled()
+        sys.w.inputs = [builtIn, waveLink]
+        t += 5; s.event(.deviceList, now: t)
+        sys.w.inputs = [builtIn, waveLink, sony]
+        t += 0.5; s.event(.deviceList, now: t)
+        sys.defaults[.input] = "sony-in"
+        XCTAssertFalse(s.defaultChanged(.input, uid: "sony-in", now: t + 0.1))
+        XCTAssertEqual(chosen(s.due(now: t + 1.5)[.input]), "wl")
+    }
+
+    func testADefaultChangedByHandToAKnownDeviceStaysAManualChoice() {
+        sys.w.inputs = [builtIn, waveLink, sony]; sys.w.outputs = [airPods]; sys.w.usb = [wave3]
+        var t = settled()
+        sys.defaults = [.input: "wl", .output: "ap-out"]
+        t += 5
+        sys.defaults[.input] = "sony-in"
+        XCTAssertFalse(s.defaultChanged(.input, uid: "sony-in", now: t))
+        XCTAssertFalse(s.hasPending)
+        XCTAssertTrue(s.due(now: t + 2).isEmpty)
+    }
+
     func testAManualChangeWhilePendingCancelsThatDecision() {
-        sys.w.inputs = [builtIn]; sys.w.outputs = [speakers]
+        let zoom = AudioDevice(name: "Zoom", uid: "zoom", transport: .usb)
+        sys.w.inputs = [builtIn]; sys.w.outputs = [speakers, zoom]
         var t = settled()
         sys.defaults = [.input: "bi", .output: "spk"]
-        sys.w.outputs = [speakers, airPods]
+        sys.w.outputs = [speakers, zoom, airPods]
         t += 5; s.event(.deviceList, now: t)
         sys.defaults[.output] = "zoom"
         XCTAssertTrue(s.defaultChanged(.output, uid: "zoom", now: t + 0.1))   // a device that was already there: a choice
@@ -155,10 +288,11 @@ final class AudioSchedulerTests: XCTestCase {
     }
 
     func testACancelledDecisionIsNotBroughtBackByAnUnrelatedEvent() {
-        sys.w.inputs = [builtIn]; sys.w.outputs = [speakers]
+        let zoom = AudioDevice(name: "Zoom", uid: "zoom", transport: .usb)
+        sys.w.inputs = [builtIn]; sys.w.outputs = [speakers, zoom]
         var t = settled()
         sys.defaults = [.input: "bi", .output: "spk"]
-        sys.w.outputs = [speakers, AudioDevice(name: "Other", uid: "o", transport: .usb)]   // a device came...
+        sys.w.outputs = [speakers, zoom, AudioDevice(name: "Other", uid: "o", transport: .usb)]   // a device came...
         t += 5; s.event(.deviceList, now: t)
         sys.defaults[.output] = "spk"
         XCTAssertTrue(s.defaultChanged(.output, uid: "zoom", now: t + 1))                    // ...and the user chose by hand

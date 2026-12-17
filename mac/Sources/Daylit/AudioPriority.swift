@@ -283,6 +283,7 @@ enum AudioSystem {
     }
 
     private func checkWatched() {
+        scheduler.refresh(now: now)   // a device that became selectable without a notification gets its first-seen time
         if scheduler.watchesLid { let l = ScreenOff.lidClosed(); if l != lid { lid = l; event(.lid) } }
         if scheduler.watchesHost { let h = AudioSystem.hostName(); if h != host { host = h; event(.host) } }
     }
@@ -297,6 +298,7 @@ enum AudioSystem {
     private func defaultsMaybeChanged() {
         for d in [AudioDirection.input, .output] { scheduler.defaultChanged(d, uid: defaultUID(d), now: now) }
         watchAlive()
+        arm()
     }
 
     /// A default that dies (unplugged, powered off) may not leave the device list at once: listen to the current default of each
