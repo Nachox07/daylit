@@ -45,6 +45,7 @@ static class Gamma {
     static readonly Dictionary<string, (double r, double g, double b)> tintWanted = new();   // the warmth asked for
     static readonly Dictionary<string, (double r, double g, double b)> tintIn = new();       // the warmth installed: less than asked when Windows refused a ramp that dark
     static readonly Dictionary<string, string> at = new();          // the GDI name each ramp of ours was last installed on: evidence for cleaning up, never where a ramp is sent
+    static readonly List<(string Key, string Gdi)> leaked = new();   // a ramp of ours that may have reached the monitor that held this name when the names moved mid-write: evidence for ResetStale
     static readonly Dictionary<string, ushort[]> pending = new();   // originals still to put back: a crashed run's, an unplugged monitor's, or one a blocked restore left
 
     // MARK: topology settling
@@ -54,13 +55,15 @@ static class Gamma {
     // gap may be another monitor's ramp. An acquisition also gives up when a change arrived while it ran.
     static int generation;
     static bool settling;
+    static DateTime settlingSince;
+    static readonly TimeSpan SettlingLimit = TimeSpan.FromSeconds(30);   // a change whose event never comes must not close the gate for good
     /// A display change or a wake happened.
-    public static void TopologyChanged() { lock (settleLock) { generation++; settling = true; } }
+    public static void TopologyChanged() { lock (settleLock) { generation++; settling = true; settlingSince = DateTime.UtcNow; } }
     /// The monitors were listed again after the change numbered `gen` (Generation, read before the listing): settled unless another came since.
     public static void Settled(int gen) { lock (settleLock) { if (gen == generation) settling = false; } }
     public static int Generation { get { lock (settleLock) return generation; } }
     static readonly object settleLock = new();
-    static bool Settling { get { lock (settleLock) return settling; } }
+    static bool Settling { get { lock (settleLock) return settling && DateTime.UtcNow - settlingSince < SettlingLimit; } }
 
     // MARK: finding the monitor behind a name
 
@@ -186,7 +189,14 @@ static class Gamma {
         using var o = Open(key, out var why);
         if (o == null) { blocked = Blocked(why); return Put.Error; }
         var p = o.Set(ramp, out var back);
-        if (p == Put.Ok && !o.Confirm()) { Log.Write($"gamma: the name of {Short(key)} changed hands during the write; the ramp may not be where it was meant"); blocked = true; return Put.Error; }
+        if (p == Put.Ok && !o.Confirm()) {
+            // The name moved while the handle was in use: if the handle followed it, the ramp reached the other monitor. Keep the evidence (what
+            // was written, on which name) so that ResetStale can take it off, and treat the topology as changed so that nothing is acquired
+            // from that monitor until it has been listed again.
+            if (back != null) lastRead[o.D.Gdi] = back;
+            leaked.Add((key, o.D.Gdi)); TopologyChanged();
+            Log.Write($"gamma: the name of {Short(key)} changed hands during the write; the ramp may not be where it was meant"); blocked = true; return Put.Error;
+        }
         if (p == Put.Ok && back != null) lastRead[o.D.Gdi] = back;
         return p;
     }
@@ -294,7 +304,7 @@ static class Gamma {
         }
     }
     /// Forgets everything (tests only).
-    internal static void Clear() { lock (gate) { saved.Clear(); applied.Clear(); tintWanted.Clear(); tintIn.Clear(); at.Clear(); pending.Clear(); stopped.Clear(); foreignAt.Clear(); lastRead.Clear(); lastWhy.Clear(); backupOk = true; lock (settleLock) { settling = false; generation = 0; } } }
+    internal static void Clear() { lock (gate) { saved.Clear(); applied.Clear(); tintWanted.Clear(); tintIn.Clear(); at.Clear(); pending.Clear(); stopped.Clear(); foreignAt.Clear(); lastRead.Clear(); lastWhy.Clear(); leaked.Clear(); retryAt = default; retryGap = RetryFirst; backupOk = true; lock (settleLock) { settling = false; generation = 0; } } }
     /// The originals as held (tests only): by monitor key, the saved and the waiting ones.
     internal static Dictionary<string, ushort[]> Originals() { lock (gate) { var all = new Dictionary<string, ushort[]>(pending); foreach (var (k, v) in saved) all[k] = v; return all; } }
     internal static bool IsPending(string key) { lock (gate) return pending.ContainsKey(key); }
@@ -327,7 +337,9 @@ static class Gamma {
     public static void Reapply(IReadOnlyList<Display> current) {
         lock (gate) {
             stopped.Clear();   // a display change: another go
-            foreach (var (key, gdi) in at.ToList()) ResetStale(key, gdi, current);
+            var evidence = at.Select(x => (x.Key, x.Value)).Concat(leaked).ToList();
+            leaked.Clear();
+            foreach (var (key, gdi) in evidence) ResetStale(key, gdi, current);
             foreach (var key in saved.Keys.ToList()) {
                 var d = current.FirstOrDefault(x => x.Key == key);
                 if (d == null) { Detach(key, current); continue; }
@@ -339,6 +351,25 @@ static class Gamma {
             }
             foreach (var (key, orig) in pending.ToList())
                 if (current.FirstOrDefault(x => x.Key == key) is Display d && !d.Hdr && Install(key, orig) == Put.Ok) { pending.Remove(key); Persist(); }
+        }
+    }
+
+    static readonly TimeSpan RetryFirst = TimeSpan.FromSeconds(10), RetryMax = TimeSpan.FromMinutes(5);
+    static DateTime retryAt; static TimeSpan retryGap = RetryFirst;
+    /// Originals waiting for their monitor (a restore that was blocked, a crashed run's) are tried again on an ordinary tick, not only after a
+    /// display change: a listing that was incomplete once must not leave a monitor dimmed until the next dock. A monitor that is not listed
+    /// is not a failure (it is waited for); one that is listed and refuses doubles the wait, up to five minutes, and is logged once (Note).
+    public static void RetryPending(IReadOnlyList<Display> current, DateTime now) {
+        lock (gate) {
+            if (pending.Count == 0 || now < retryAt || Settling) return;
+            bool failed = false;
+            foreach (var (key, orig) in pending.ToList()) {
+                if (saved.ContainsKey(key)) continue;   // a write is using it
+                if (current.FirstOrDefault(x => x.Key == key) is not Display d || d.Hdr) continue;
+                if (Install(key, orig) == Put.Ok) { pending.Remove(key); Persist(); } else failed = true;
+            }
+            retryGap = failed ? TimeSpan.FromTicks(Math.Min(retryGap.Ticks * 2, RetryMax.Ticks)) : RetryFirst;
+            retryAt = now + retryGap;
         }
     }
 

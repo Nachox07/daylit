@@ -1028,8 +1028,12 @@ sealed partial class Controller {
             return m;
         }).ToList();
         bool changed = next.Count != Mons.Count || next.Where((m, i) => !ReferenceEquals(m, Mons[i])).Any();
+        // A tick can see the change before the display-change event is delivered (it is queued to the UI thread): from here no colour table
+        // original is acquired until these monitors have been put right, and one being acquired on another thread gives up.
+        int topo = 0;
+        if (changed || moved) { Gamma.TopologyChanged(); topo = Gamma.Generation; }
         foreach (var gone in Mons.Where(m => !next.Contains(m))) Gamma.Detach(gone.D.Key, ext);   // an unplugged monitor's ramp must not stay for the next one on that name
-        if (changed || moved) Gamma.Reapply(ext);
+        if (changed || moved) { Gamma.Reapply(ext); Gamma.Settled(topo); }   // unless the event came meanwhile: that one settles itself
         Mons = next;
         if (changed || moved) { foreach (var m in next) m.WarmFailedAt = null; ApplyWarmth(seconds: 0); }   // a display change: another go
         SyncWarmTimer();
@@ -1302,6 +1306,7 @@ sealed partial class Controller {
         var seenAt = DateTime.UtcNow;
         var found = await Task.Run(Native.ActiveDisplays);
         RefreshDisplays(found);
+        Gamma.RetryPending(found.Where(d => !d.Internal).ToList(), DateTime.UtcNow);   // a restore that was blocked (a listing that was incomplete) is tried again, with a backoff
         await AfterDisplays(found, seenAt);
         var mons = Mons.ToArray();
         await ApplyContrast(mons);

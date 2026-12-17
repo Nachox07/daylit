@@ -327,6 +327,57 @@ namespace Daylit.Tests {
             Assert.True(Same(RampA, io.Held["A"]));
         }
 
+        // MARK: retrying a blocked restore, a write whose name moved
+
+        [Fact] public void ABlockedRestoreIsTriedAgainOnLaterTicksWithABackoffAndThenPutBack() {
+            var a = Cap("A", D2);
+            Gamma.Apply(a, 0.7);
+            io.Complete = false;
+            Assert.False(Gamma.Restore(a));                          // the listing was incomplete: the original waits
+            var shown = Listing(); var t0 = new DateTime(2026, 12, 17, 12, 0, 0, DateTimeKind.Utc);
+            int lists = 0; io.Reset(); io.Probe = (e, c) => { if (e == "list") lists++; };
+            Gamma.RetryPending(shown, t0);                           // still incomplete: refused, waits longer
+            Assert.True(lists > 0); Assert.Empty(io.Sets);
+            int after = lists;
+            Gamma.RetryPending(shown, t0.AddSeconds(5));             // inside the wait: nothing is even listed
+            Assert.Equal(after, lists);
+            io.Complete = true;
+            Gamma.RetryPending(shown, t0.AddSeconds(15));            // inside the doubled wait (20 s)
+            Assert.Empty(io.Sets);
+            Gamma.RetryPending(shown, t0.AddSeconds(25));
+            Assert.True(Same(RampA, io.Held["A"]));                  // put back by an ordinary tick
+            Assert.False(Gamma.IsPending("A"));
+            Assert.False(Gamma.Installed(a));                        // and not dimmed again
+            Assert.False(File.Exists(file));
+        }
+
+        [Fact] public void ARampLeftByACrashThatCouldNotBePutBackIsRetriedOnTicks() {
+            io.Held["A"] = RampA.Select(v => (ushort)(v * 0.7)).ToArray();
+            File.WriteAllText(file, System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, ushort[]> { ["A"] = RampA }));
+            io.Complete = false;
+            Gamma.RecoverAfterCrash();
+            Assert.True(Gamma.IsPending("A"));
+            io.Complete = true;
+            Gamma.RetryPending(Listing(), DateTime.UtcNow.AddMinutes(1));
+            Assert.True(Same(RampA, io.Held["A"]));
+        }
+
+        [Fact] public void AWriteWhoseNameMovedUnderAFollowingHandleIsTakenOffTheOtherMonitorAndNothingIsAdoptedFromItMeanwhile() {
+            io.Semantics = Sem.Follows;
+            var a = Cap("A", D2);
+            Gamma.Apply(a, 0.5); io.Reset();                         // A is dimmed on DISPLAY2
+            io.Probe = (e, c) => { if (e == "set" && c == 1) { io.Probe = null; io.Swap("A", "B"); } };
+            Gamma.Apply(a, 0.7);                                     // the handle follows DISPLAY2 to B: B gets A's dimmed ramp
+            Assert.Contains(io.Sets, s => s.Key == "B");
+            Assert.False(Same(RampB, io.Held["B"]));
+            Assert.NotEqual(Gamma.Put.Ok, Gamma.Apply(Cap("B", D2), 0.7));   // the topology counts as changed: B's ramp is not taken as B's original
+            Assert.DoesNotContain("B", Gamma.Originals().Keys);
+            Gamma.Reapply(Listing());                                // the evidence says whose ramp it was: taken off B
+            var linear = new ushort[768]; for (int c = 0; c < 3; c++) for (int i = 0; i < 256; i++) linear[c * 256 + i] = (ushort)(i * 257);
+            Assert.True(Same(linear, io.Held["B"]));
+            Assert.True(Same(RampA, io.Held["A"]));                  // A itself was put back on its new name
+        }
+
         // MARK: stale cleanup, made-up keys
 
         [Fact] public void AStaleRampIsNotResetWhenWhoOwnsTheNameCannotBeSaid() {
