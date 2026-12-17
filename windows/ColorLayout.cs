@@ -162,9 +162,11 @@ static class ColorRestorer {
             if (!mine && ColorRule.Same(file, now.Name)) { u.Added.Remove(file); continue; }   // the user's own default now: keep it
             if (os.Associated() is not { } before) { problem ??= new(RestoreKind.RetryLater, $"Windows did not say whether \"{file}\" is associated"); continue; }
             if (!before.Contains(file, StringComparer.OrdinalIgnoreCase)) { u.Added.Remove(file); continue; }   // already absent is as good as removed
-            if (!os.Disassociate(file)) { problem ??= new(RestoreKind.Failed, $"Windows would not remove the association with \"{file}\""); continue; }
-            if (os.Associated() is not { } left) { problem ??= new(RestoreKind.RetryLater, $"Windows did not say whether \"{file}\" is still associated"); continue; }
-            if (left.Contains(file, StringComparer.OrdinalIgnoreCase)) problem ??= new(RestoreKind.Failed, $"\"{file}\" was still associated afterwards");
+            // The call's answer is not trusted alone: Windows has answered "no" while the association was in fact gone (seen on a real PC,
+            // with the profile still the user's default). What counts is the list read back: gone is done; still there is the failure.
+            bool refused = !os.Disassociate(file);
+            if (os.Associated() is not { } left) { problem ??= refused ? new(RestoreKind.Failed, $"Windows would not remove the association with \"{file}\"") : new(RestoreKind.RetryLater, $"Windows did not say whether \"{file}\" is still associated"); continue; }
+            if (left.Contains(file, StringComparer.OrdinalIgnoreCase)) problem ??= new(RestoreKind.Failed, refused ? $"Windows would not remove the association with \"{file}\"" : $"\"{file}\" was still associated afterwards");
             else u.Added.Remove(file);
         }
         if (mine && problem == null) {   // Daylit's profile is off the monitor: remember what shows now, to tell a later change by the user from it

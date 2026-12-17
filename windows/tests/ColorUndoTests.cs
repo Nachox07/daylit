@@ -45,13 +45,13 @@ public class ColorUndoTests {
     sealed class FakeOs : IColorOs {
         public string? Default; public bool Readable = true, PerUser = true, PerUserAnswers = true;
         public List<string> Assoc = new(); public int? Preset; public bool PresetAnswers = true;
-        public bool DisassociateStuck, PerUserStuck, PresetStuck, RefuseDefault, RefuseDisassociate, AssociatedAnswers = true;
+        public bool DisassociateStuck, PerUserStuck, PresetStuck, RefuseDefault, RefuseDisassociate, SaysNoButRemoves, AssociatedAnswers = true;
         public List<string> Calls = new();
         public (bool Readable, string? Name) CurrentDefault() => (Readable, Default);
         public bool? PerUserOn() => PerUserAnswers ? PerUser : null;
         public bool SetDefault(string file) { Calls.Add("default " + file); if (RefuseDefault) return false; Default = file; return true; }
         public List<string>? Associated() => AssociatedAnswers ? [.. Assoc] : null;
-        public bool Disassociate(string file) { Calls.Add("disassociate " + file); if (RefuseDisassociate) return false; if (!DisassociateStuck) Assoc.Remove(file); return true; }
+        public bool Disassociate(string file) { Calls.Add("disassociate " + file); if (RefuseDisassociate) return false; if (!DisassociateStuck) Assoc.Remove(file); return !SaysNoButRemoves; }
         public bool SetPerUser(bool on) { Calls.Add("peruser " + on); if (!PerUserStuck) PerUser = on; return true; }
         public int? ReadPreset() => PresetAnswers ? Preset : null;
         public bool WritePreset(int v) { Calls.Add("preset " + v); if (!PresetStuck) Preset = v; return true; }
@@ -75,6 +75,20 @@ public class ColorUndoTests {
         Assert.NotNull(ColorRestorer.Run(u, os));
         Assert.Equal(["mine.icm"], u.Added);   // not consumed: tried again later
         Assert.False(u.IsEmpty);
+    }
+
+    [Fact] public void RestoreCountsAnAssociationAsRemovedWhenWindowsSaidNoButItIsGone() {
+        var u = Rec(); var os = Os(); os.SaysNoButRemoves = true;
+        Assert.Null(ColorRestorer.Run(u, os));
+        Assert.Empty(u.Added);
+        Assert.True(u.IsEmpty);
+        Assert.Equal(["orig.icm"], os.Assoc);
+    }
+
+    [Fact] public void RestoreStillReportsAnAssociationWindowsWouldNotRemove() {
+        var u = Rec(); var os = Os(); os.RefuseDisassociate = true;
+        Assert.Contains("would not remove the association", ColorRestorer.Run(u, os));
+        Assert.Equal(["mine.icm"], u.Added);
     }
 
     [Fact] public void RestoreKeepsTheRecordWhenTheMonitorCannotBeRead() {
