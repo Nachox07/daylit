@@ -111,6 +111,43 @@ final class AudioSchedulerTests: XCTestCase {
         XCTAssertEqual(chosen(s.due(now: t + 1.5)[.input]), "wl")
     }
 
+    func testADefaultThatDidNotChangeDoesNotCancelThatDirectionsDecision() {
+        sys.w.inputs = [builtIn, waveLink]; sys.w.outputs = [airPods]
+        sys.defaults = [.input: "bi", .output: "ap-out"]
+        var t = settled()
+        sys.w.usb = [wave3]
+        t += 5; s.event(.usb, now: t)
+        XCTAssertFalse(s.defaultChanged(.input, uid: "bi", now: t + 0.1))   // only the output changed: both are reported
+        XCTAssertTrue(s.hasPending)
+        XCTAssertEqual(chosen(s.due(now: t + 1)[.input]), "wl")
+    }
+
+    func testAHandPickOfADeviceThatAppearedSilentlyLongAfterTheLastEventStaysManual() {
+        sys.w.inputs = [builtIn, waveLink]; sys.w.outputs = [airPods]; sys.w.usb = [wave3]
+        sys.defaults = [.input: "wl", .output: "ap-out"]
+        var t = settled()
+        t += 5; s.event(.deviceList, now: t)
+        sys.w.inputs = [builtIn, waveLink, sony]
+        t += 60
+        sys.defaults[.input] = "sony-in"
+        XCTAssertFalse(s.defaultChanged(.input, uid: "sony-in", now: t))
+        XCTAssertFalse(s.hasPending)
+        XCTAssertTrue(s.due(now: t + 2).isEmpty)
+    }
+
+    func testADeviceThatDisconnectsAndReconnectsInOneBurstIsCorrected() {
+        sys.w.inputs = [builtIn, waveLink, sony]; sys.w.outputs = [airPods]; sys.w.usb = [wave3]
+        sys.defaults = [.input: "wl", .output: "ap-out"]
+        var t = settled()
+        sys.w.inputs = [builtIn, waveLink]
+        t += 5; s.event(.deviceList, now: t)
+        sys.w.inputs = [builtIn, waveLink, sony]
+        t += 0.5; s.event(.deviceList, now: t)
+        sys.defaults[.input] = "sony-in"
+        XCTAssertFalse(s.defaultChanged(.input, uid: "sony-in", now: t + 0.1))
+        XCTAssertEqual(chosen(s.due(now: t + 1.5)[.input]), "wl")
+    }
+
     func testADefaultChangedByHandToAKnownDeviceStaysAManualChoice() {
         sys.w.inputs = [builtIn, waveLink, sony]; sys.w.outputs = [airPods]; sys.w.usb = [wave3]
         var t = settled()
