@@ -7,6 +7,10 @@
 // - A default that changes during the wait, and not by Daylit's own write, is a manual choice: that list's pending decision is dropped and
 //   its snapshot brought up to date, so a later unrelated event does not bring it back. The exception is a device that appeared in this
 //   burst: macOS selecting a newly connected device is not a choice, and Daylit's list should win.
+// - The same holds for a default that changes to a device Daylit had not seen at its last decision of that direction, even when no device
+//   list event showed it (a Bluetooth headset is listed before it can be selected, and the default moves the moment it can): that starts
+//   or extends the direction's pending decision and counts the device as appeared. A default that moves to a device already known stays
+//   a manual choice.
 import Foundation
 
 /// The facts one list's decision depends on.
@@ -77,7 +81,18 @@ public final class AudioScheduler {
     public func defaultChanged(_ d: AudioDirection, uid: String?, now: TimeInterval) -> Bool {
         ownWrites.removeAll { now - $0.at > Self.ownWriteWindow }
         if let i = ownWrites.firstIndex(where: { $0.d == d && $0.uid == uid }) { ownWrites.remove(at: i); return false }
-        guard let p = pending[d], let list = lists[d] else { return false }
+        guard let list = lists[d] else { return false }
+        if let uid, let known = snapshot[d]?.devices {
+            let prefix = d == .input ? "in:" : "out:"
+            if !known.contains(prefix + uid), pending[d]?.appeared.contains(uid) != true {
+                var p = pending[d] ?? Pending(first: now, last: now)
+                p.last = now
+                p.appeared.insert(uid)
+                pending[d] = p
+                return false
+            }
+        }
+        guard let p = pending[d] else { return false }
         if let uid, p.appeared.contains(uid) { return false }
         pending[d] = nil
         snapshot[d] = Self.facts(d, list, provider.world())

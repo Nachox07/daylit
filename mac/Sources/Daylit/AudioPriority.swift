@@ -297,6 +297,7 @@ enum AudioSystem {
     private func defaultsMaybeChanged() {
         for d in [AudioDirection.input, .output] { scheduler.defaultChanged(d, uid: defaultUID(d), now: now) }
         watchAlive()
+        arm()
     }
 
     /// A default that dies (unplugged, powered off) may not leave the device list at once: listen to the current default of each
