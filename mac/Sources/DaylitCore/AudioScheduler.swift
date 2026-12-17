@@ -7,12 +7,12 @@
 // - A default that changes during the wait, and not by Daylit's own write, is a manual choice: that list's pending decision is dropped and
 //   its snapshot brought up to date, so a later unrelated event does not bring it back. The exception is a device that appeared in this
 //   burst: macOS selecting a newly connected device is not a choice, and Daylit's list should win.
-// - The same holds for a default that changes, within 10 s of the last event, to a device the last world read (any event, not only a
-//   decision) did not show: a Bluetooth headset is listed before it can be selected, and the default moves the moment it can. That starts
-//   or extends the direction's pending decision and counts the device as appeared. A device seen at the last read, or a change long after
-//   the last event, stays a manual choice.
-// - The app reports both directions on any default notification: a direction whose default is the one last seen did not change, and is
-//   ignored (it must not cancel that direction's pending decision).
+// - The scheduler notes when it first saw each device (every world read: events, decisions, default changes and the app's periodic
+//   `refresh`). A default that changes to a device first seen within 10 s (or not listed yet) is macOS selecting a newly available device,
+//   not a choice: a Bluetooth headset is listed before it can be selected, and the default may move before or after the device-list
+//   notification. That starts or extends the direction's pending decision. Any other change is manual: the pending decision is dropped and
+//   the snapshot brought up to date, pending or not, so a later unrelated event does not undo the choice.
+// - The app reports both directions on any default notification: a direction whose default is the one last reported did not change.
 import Foundation
 
 /// The facts one list's decision depends on.
@@ -33,7 +33,7 @@ public final class AudioScheduler {
     public static let quiet: TimeInterval = 1
     public static let deadline: TimeInterval = 8
     static let ownWriteWindow: TimeInterval = 5
-    /// How long after an event a default moving to a device the last read did not show still counts as the system reacting to it.
+    /// How long a device counts as newly available after it was first seen.
     static let newDeviceWindow: TimeInterval = 10
 
     struct Pending { var first: TimeInterval; var last: TimeInterval; var appeared: Set<String> = [] }
@@ -42,9 +42,8 @@ public final class AudioScheduler {
     public private(set) var lists: [AudioDirection: [AudioEntry]] = [:]
     private var snapshot: [AudioDirection: AudioFacts] = [:]
     private var pending: [AudioDirection: Pending] = [:]
-    private var observed: [AudioDirection: Set<String>] = [:]   // the device UIDs of the most recent world read, per direction
-    private var lastEvent: TimeInterval?
-    private var seenDefault: [AudioDirection: String?] = [:]
+    private var firstSeen: [AudioDirection: [String: TimeInterval]] = [:]   // when each device of each direction was first seen
+    private var lastReported: [AudioDirection: String?] = [:]
     private var ownWrites: [(d: AudioDirection, uid: String, at: TimeInterval)] = []
 
     public init(provider: AudioProviding) { self.provider = provider }
@@ -57,64 +56,75 @@ public final class AudioScheduler {
 
     /// A new config: everything pending is forgotten, the snapshots too, and both lists look again.
     public func configure(_ audio: AudioConfig?, now: TimeInterval) {
-        lists = [:]; snapshot = [:]; pending = [:]; ownWrites = []; observed = [:]; seenDefault = [:]; lastEvent = nil
+        lists = [:]; snapshot = [:]; pending = [:]; ownWrites = []; firstSeen = [:]; lastReported = [:]
         for d in [AudioDirection.input, .output] { if let l = audio?.list(d), !l.isEmpty { lists[d] = l } }
         // The snapshot starts with what is there now, so "appeared in this burst" is never every device that existed before the first decision.
         if isOn {
             let w = provider.world()
-            for (d, l) in lists { snapshot[d] = Self.facts(d, l, w); observed[d] = Self.uids(d, w); seenDefault[d] = provider.defaultUID(d) }
+            for (d, l) in lists { snapshot[d] = Self.facts(d, l, w); lastReported[d] = provider.defaultUID(d) }
+            _ = read(w, now: -.infinity)   // what is there at the start is not new
         }
         event(.config, now: now)
     }
 
     public func event(_ e: AudioEvent, now: TimeInterval) {
         guard isOn else { return }
-        if e != .lid && e != .host { lastEvent = now }
         let w = provider.world()
+        let new = read(w, now: now)
         for (d, list) in lists {
-            let now_ = Self.uids(d, w)
-            let appearedNow = now_.subtracting(observed[d] ?? [])
-            observed[d] = now_
-            if e == .wake { seenDefault[d] = provider.defaultUID(d) }
+            if e == .wake { lastReported[d] = provider.defaultUID(d) }
             if !e.forces, Self.facts(d, list, w) == snapshot[d] {
                 // Nothing differs from the last decision, but a device that came back while a decision waits must still count as appeared.
-                if var p = pending[d], !appearedNow.isEmpty { p.last = now; p.appeared.formUnion(appearedNow); pending[d] = p }
+                if var p = pending[d], !new[d, default: []].isEmpty { p.last = now; p.appeared.formUnion(new[d, default: []]); pending[d] = p }
                 continue
             }
             var p = pending[d] ?? Pending(first: now, last: now)
             p.last = now
-            p.appeared.formUnion(appearedNow)
+            p.appeared.formUnion(new[d, default: []])
             pending[d] = p
         }
+    }
+
+    /// Looks at the devices without deciding anything (the app's periodic check), so one that became selectable silently gets its first-seen time.
+    public func refresh(now: TimeInterval) { if isOn { _ = read(provider.world(), now: now) } }
+
+    /// Notes the first-seen time of the devices of both directions and forgets those that are gone. Returns the ones first seen now.
+    private func read(_ w: AudioWorld, now: TimeInterval) -> [AudioDirection: Set<String>] {
+        var new: [AudioDirection: Set<String>] = [:]
+        for d in [AudioDirection.input, .output] {
+            let here = Self.uids(d, w), before = firstSeen[d] ?? [:]
+            new[d] = here.subtracting(before.keys)
+            firstSeen[d] = Dictionary(uniqueKeysWithValues: here.map { ($0, before[$0] ?? now) })
+        }
+        return new
     }
 
     private static func uids(_ d: AudioDirection, _ w: AudioWorld) -> Set<String> { Set(w.devices(d).map(\.uid)) }
 
     /// Daylit is about to write this default: its own notification is not a manual choice.
-    public func willWrite(_ d: AudioDirection, uid: String, now: TimeInterval) { ownWrites.append((d, uid, now)); seenDefault[d] = uid }
+    public func willWrite(_ d: AudioDirection, uid: String, now: TimeInterval) { ownWrites.append((d, uid, now)) }
 
     /// A default changed (the app's listener). Returns whether it was a manual choice that dropped a pending decision.
     @discardableResult
     public func defaultChanged(_ d: AudioDirection, uid: String?, now: TimeInterval) -> Bool {
+        if let last = lastReported[d], last == uid { return false }   // this direction did not change: the app reports both on any notification
+        lastReported[d] = uid
         ownWrites.removeAll { now - $0.at > Self.ownWriteWindow }
         if let i = ownWrites.firstIndex(where: { $0.d == d && $0.uid == uid }) { ownWrites.remove(at: i); return false }
         guard let list = lists[d] else { return false }
-        if let last = seenDefault[d], last == uid { return false }   // this direction did not change: the app reports both on any notification
-        seenDefault[d] = uid
-        if let uid, pending[d]?.appeared.contains(uid) == true { return false }
-        if let uid, let t = lastEvent, now - t <= Self.newDeviceWindow, !(observed[d] ?? []).contains(uid) {
+        let world = provider.world()
+        let new = read(world, now: now)
+        if let uid, pending[d]?.appeared.contains(uid) == true || new[d, default: []].contains(uid) || now - (firstSeen[d]?[uid] ?? now) <= Self.newDeviceWindow {
             var p = pending[d] ?? Pending(first: now, last: now)
-            p.last = now
+            if !p.appeared.contains(uid) { p.last = now }
             p.appeared.insert(uid)
             pending[d] = p
             return false
         }
-        let world = provider.world()
-        observed[d] = Self.uids(d, world)
-        guard pending[d] != nil else { return false }
+        let dropped = pending[d] != nil
         pending[d] = nil
         snapshot[d] = Self.facts(d, list, world)
-        return true
+        return dropped
     }
 
     /// The decisions that are due now. The caller applies each `.use` and calls `willWrite` first.
@@ -123,11 +133,11 @@ public final class AudioScheduler {
         let ready = pending.filter { _, p in now - p.first >= Self.deadline || now - p.last >= Self.quiet }.keys
         guard !ready.isEmpty else { return out }
         let world = provider.world()
+        _ = read(world, now: now)
         for d in ready {
             guard let list = lists[d] else { pending[d] = nil; continue }
             pending[d] = nil
             snapshot[d] = Self.facts(d, list, world)
-            observed[d] = Self.uids(d, world)
             out[d] = AudioPriority.decide(d, list: list, world: world, currentUID: provider.defaultUID(d))
         }
         return out
