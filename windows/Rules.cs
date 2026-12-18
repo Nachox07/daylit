@@ -1427,3 +1427,30 @@ static class TokenDestinationRule {
         return now - at >= SnoozeSeconds || now < at;
     }
 }
+
+/// Which exe "Start with Windows" launches. The toggle used to pin whichever exe was running when it was turned on,
+/// so a test build's path outlived the install; the installed copy now claims the entry back.
+static class StartupEntry {
+    /// Where build.ps1 and the release zip install Daylit.
+    public static string InstalledPath(string localAppData) => System.IO.Path.Combine(localAppData, "Programs", "Daylit", "Daylit.exe");
+
+    /// The exe path inside a Run value: the quoted part, or the whole text when it has no quotes.
+    public static string PathOf(string value) {
+        var v = value.Trim();
+        if (v.StartsWith('"')) { var end = v.IndexOf('"', 1); return end < 0 ? v[1..] : v[1..end]; }
+        return v;
+    }
+
+    static string Norm(string p) => System.IO.Path.GetFullPath(p.Trim().Trim('"')).TrimEnd('\\', '/');
+
+    /// The Run value to write, or null to leave it alone. Only the installed copy repoints an existing entry
+    /// that names another exe (a dev build run from elsewhere never does); no entry means the user has it off.
+    public static string? Repoint(string? current, string thisExe, string installed) {
+        if (string.IsNullOrWhiteSpace(current) || string.IsNullOrWhiteSpace(thisExe)) return null;
+        var me = Norm(thisExe);
+        if (!string.Equals(me, Norm(installed), StringComparison.OrdinalIgnoreCase)) return null;
+        if (string.Equals(Norm(PathOf(current)), me, StringComparison.OrdinalIgnoreCase)) return null;
+        return $"\"{thisExe}\"";
+    }
+}
+
