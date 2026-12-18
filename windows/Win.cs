@@ -65,6 +65,19 @@ static class Win {
         }
     }
 
+    /// Runs once at startup: an installed copy takes over a "Start with Windows" entry that names another exe (see StartupEntry).
+    public static void RepointStartup() {
+        try {
+            if (Environment.ProcessPath is not string me) return;
+            using var k = Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
+            var old = k?.GetValue("Daylit") as string;
+            var value = StartupEntry.Repoint(old, me, StartupEntry.InstalledPath(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)));
+            if (k == null || value == null) return;
+            k.SetValue("Daylit", value);
+            Log.Write($"startup: start-with-Windows now points at {me} (was {StartupEntry.PathOf(old!)})");
+        } catch (Exception e) { Log.Write("startup: could not check the start-with-Windows entry: " + e.Message); }
+    }
+
     /// Windows 11 22H2+ draws system backdrops (acrylic/Mica) behind a window.
     /// Windows 11 22H2+ with "Transparency effects" on (Settings → Personalization → Colors).
     public static bool HasBackdrop => Environment.OSVersion.Version.Build >= 22621

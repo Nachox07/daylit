@@ -37,6 +37,7 @@ static class Program {
         TaskScheduler.UnobservedTaskException += (_, e) => { Log.Write("task: " + e.Exception); e.SetObserved(); };
         var v = typeof(Controller).Assembly.GetName().Version?.ToString(3);
         Log.Write($"start: Daylit {(v is null or "0.0.0" ? "dev" : v)}");
+        Win.RepointStartup();
         var controller = new Controller(app);
         // The installer uses the same cleanup as Quit in the tray menu.
         var quitWait = ThreadPool.RegisterWaitForSingleObject(quit, (_, _) => app.Dispatcher.BeginInvoke(() => controller.QuitForUpdate()),

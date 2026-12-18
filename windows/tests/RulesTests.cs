@@ -1368,3 +1368,44 @@ public class SdrWhiteTests {
         Assert.False(SdrWhite.IsHdr(null, 0));
     }
 }
+
+public class StartupEntryTests {
+    const string Installed = @"C:\Users\n\AppData\Local\Programs\Daylit\Daylit.exe";
+    const string Temp = @"C:\Users\n\AppData\Local\Temp\daylitall\Daylit.exe";
+
+    [Fact]
+    public void InstalledCopyTakesOverAnEntryPointingAtATestBuild() =>
+        Assert.Equal($"\"{Installed}\"", StartupEntry.Repoint($"\"{Temp}\"", Installed, Installed));
+
+    [Fact]
+    public void ADevBuildRunFromElsewhereNeverRepoints() {
+        Assert.Null(StartupEntry.Repoint($"\"{Installed}\"", Temp, Installed));
+        Assert.Null(StartupEntry.Repoint($"\"{Temp}\"", @"C:\src\out\Daylit.exe", Installed));
+    }
+
+    [Fact]
+    public void NoEntryMeansStartWithWindowsIsOff() {
+        Assert.Null(StartupEntry.Repoint(null, Installed, Installed));
+        Assert.Null(StartupEntry.Repoint("", Installed, Installed));
+    }
+
+    [Theory]
+    [InlineData("\"C:\\Users\\n\\AppData\\Local\\Programs\\Daylit\\Daylit.exe\"")]
+    [InlineData("C:\\users\\N\\appdata\\local\\programs\\daylit\\daylit.exe")]
+    public void AnEntryAlreadyOnTheInstalledCopyIsLeftAlone(string current) => Assert.Null(StartupEntry.Repoint(current, Installed, Installed));
+
+    [Fact]
+    public void TheInstalledPathIsComparedIgnoringCase() =>
+        Assert.Null(StartupEntry.Repoint($"\"{Installed}\"", Installed.ToUpperInvariant(), Installed));
+
+    [Fact]
+    public void PathOfStripsQuotesAndArguments() {
+        Assert.Equal(Temp, StartupEntry.PathOf($"\"{Temp}\" --quiet"));
+        Assert.Equal(Temp, StartupEntry.PathOf(Temp));
+    }
+
+    [Fact]
+    public void InstalledPathIsUnderLocalAppDataPrograms() =>
+        Assert.EndsWith(System.IO.Path.Combine("Programs", "Daylit", "Daylit.exe"), StartupEntry.InstalledPath("base"));
+}
+
