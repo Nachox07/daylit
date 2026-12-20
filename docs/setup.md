@@ -38,6 +38,7 @@ This page covers everything else: automatic mode, Home Assistant, permissions an
    **Token…** shows its name and can replace it. To delete it, use **Keychain Access** → **login** on macOS.
    Delete the generic password `daylit-home-assistant` (usually account `homeassistant`). On Windows, open
    **Credential Manager** → **Windows Credentials** → **Generic Credentials** and remove `daylit-home-assistant`.
+   Also delete `token-daylit-home-assistant.bin` in `%LOCALAPPDATA%\Daylit` (the encrypted backup copy Daylit keeps on Windows); otherwise the token comes back.
    If you set `homeAssistant.tokenName`, use that name. You can delete the item with its password hidden.
    [Microsoft's Credential Manager guide](https://support.microsoft.com/en-us/windows/security/credential-manager-in-windows)
 6. Keep your config, saved layouts and brightness corrections unless you want to erase them.
@@ -270,7 +271,7 @@ app (`-psn_…`, `-NS…` and `-Apple…` pairs) are ignored, so a normal launch
      `security add-generic-password -s daylit-home-assistant -a homeassistant -w` (it prompts).
      The next time Daylit reads it, it copies the token into a keychain item only Daylit can read
      (macOS may ask once, naming `security`).
-   - Windows: the app asks on first start and saves it in Credential Manager. Settings → Home Assistant → *Token…* changes it.
+   - Windows: the app asks on first start and saves it in Credential Manager, plus an encrypted backup copy in `%LOCALAPPDATA%\Daylit`. Settings → Home Assistant → *Token…* changes it.
    Settings → *Home Assistant* shows whether a token is stored ("Token: stored"), never the token.
 4. In the config, set `homeAssistant.url` and, per monitor, a `homeAssistant` block:
 

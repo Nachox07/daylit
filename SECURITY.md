@@ -6,4 +6,5 @@ not in a public issue. Include the version, OS and steps to reproduce. Never inc
 Assistant token.
 
 Daylit stores the Home Assistant token in the macOS keychain or Windows Credential Manager, never in
-the config file. See [docs/setup.md](docs/setup.md) for the security notes.
+the config file. On Windows, Daylit also keeps a copy encrypted for the user's Windows account
+(DPAPI) in `%LOCALAPPDATA%\Daylit\token-<name>.bin`, to restore it if Credential Manager loses it. See [docs/setup.md](docs/setup.md) for the security notes.

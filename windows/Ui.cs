@@ -736,7 +736,7 @@ static class TokenDialog {
                 Margin = new Thickness(24), MaxWidth = 460,
                 Children = {
                     new TextBlock { Text = "Paste a Home Assistant long-lived access token (your profile → Security).", TextWrapping = TextWrapping.Wrap },
-                    new TextBlock { Text = $"It is stored in Windows Credential Manager as \"{target}\", never in config.json.", TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.75, Margin = new Thickness(0, 6, 0, 0) },
+                    new TextBlock { Text = $"It is stored in Windows Credential Manager as \"{target}\", never in config.json. A copy encrypted for your Windows account is kept in Daylit's folder (%LOCALAPPDATA%\\Daylit) in case Windows loses it.", TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.75, Margin = new Thickness(0, 6, 0, 0) },
                     new TextBlock { Text = destination == null ? "" : $"Saving lets this computer send it to {destination}.", Visibility = destination == null ? Visibility.Collapsed : Visibility.Visible,
                                     TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 6, 0, 0) },
                     box,

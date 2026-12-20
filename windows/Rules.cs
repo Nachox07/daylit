@@ -1359,6 +1359,25 @@ static class TokenApprovalStore {
     }
 }
 
+/// What to do about a token Credential Manager may have lost (the Windows-only backup in Sources.cs feeds this).
+/// `cred` is Cred's raw read: null = no entry, "" = stored but unreadable, else the token. `backup` is the decrypted backup, or null.
+static class TokenBackupRule {
+    public readonly record struct Outcome(string? Token, bool Restore);
+    /// Only a missing entry is restored from the backup; an unreadable one ("") is never written over.
+    public static Outcome Decide(string? cred, string? backup) =>
+        cred != null ? new Outcome(cred, false)
+        : string.IsNullOrWhiteSpace(backup) ? new Outcome(null, false)
+        : new Outcome(backup.Trim(), true);
+    /// A usable token in Credential Manager with no backup file yet (saved by an older build) gets one; nothing else does.
+    public static bool ShouldBackUp(string? cred, bool backupExists) => !string.IsNullOrWhiteSpace(cred) && !backupExists;
+    /// The backup file name for a token name: letters, digits, '-' and '_' stay, anything else becomes '_' (so the name can never leave the folder).
+    public static string FileName(string tokenName) {
+        var sb = new System.Text.StringBuilder("token-");
+        foreach (var ch in tokenName) sb.Append(char.IsAsciiLetterOrDigit(ch) || ch == '-' || ch == '_' ? ch : '_');
+        return sb.Append(".bin").ToString();
+    }
+}
+
 /// The pure decisions about where the token may go (the twin of DaylitCore's TokenDestinationRule).
 static class TokenDestinationRule {
     public enum Decision {

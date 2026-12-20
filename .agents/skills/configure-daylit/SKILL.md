@@ -82,7 +82,7 @@ first start (Settings → Home Assistant → *Token…* to change it); on macOS 
    Daylit is already gone. On macOS, use **Keychain Access** → **login** and delete the generic
    password `daylit-home-assistant` (usually account `homeassistant`). On Windows, use
    **Credential Manager** → **Windows Credentials** → **Generic Credentials** and remove
-   `daylit-home-assistant`. Use `homeAssistant.tokenName` if the user set a custom name. Never
+   `daylit-home-assistant`, and delete `token-daylit-home-assistant.bin` in `%LOCALAPPDATA%\Daylit` (the encrypted backup; without this the token is restored). Use `homeAssistant.tokenName` if the user set a custom name. Never
    read, print, paste or otherwise handle the token.
 7. **Remove the app.** For a Homebrew install, use `brew uninstall --cask daylit`. Leave out
    `--zap` unless the user wants their local config deleted. For other Mac installs, remove
