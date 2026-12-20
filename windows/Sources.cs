@@ -198,6 +198,7 @@ static class HAClient {
 }
 
 /// The Home Assistant token lives in Windows Credential Manager, never in config.json.
+/// A DPAPI-encrypted backup copy sits in Daylit's folder: a background (S4U) logon before the user signs in can make Windows write the credential set back without the user-protected entries.
 static class Cred {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct CREDENTIAL { public uint Flags, Type; public string TargetName; public string? Comment; public long LastWritten;
@@ -206,7 +207,17 @@ static class Cred {
     [DllImport("advapi32", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CredWriteW(ref CREDENTIAL c, uint flags);
     [DllImport("advapi32")] static extern void CredFree(IntPtr p);
 
+    /// The token; when Credential Manager has lost it and the backup decrypts, the backup is used and written back.
     public static string? Read(string target) {
+        var raw = ReadRaw(target);
+        var o = TokenBackupRule.Decide(raw, raw == null ? Backup.Load(target) : null);   // the backup is only opened when the entry is missing
+        if (o.Restore && o.Token != null) {
+            if (WriteRaw(target, "homeassistant", o.Token)) Log.Write("token: Credential Manager had lost it; restored from Daylit's encrypted backup");
+            else Log.Write("token: Credential Manager had lost it; using Daylit's encrypted backup (could not write it back)");
+        }
+        return o.Token;
+    }
+    static string? ReadRaw(string target) {
         if (!CredReadW(target, 1 /* GENERIC */, 0, out var p))
             // Only "not found" means nothing is stored; any other failure returns "" (stored but unreadable), which push retries on backoff.
             return Marshal.GetLastWin32Error() == 1168 /* ERROR_NOT_FOUND */ ? null : "";
@@ -219,16 +230,47 @@ static class Cred {
     public static string? ReadUsable(string target) => Read(target) is { Length: > 0 } t ? t : null;
     /// Whether one is stored; the secret is never converted to a string.
     public static bool Stored(string target) {
-        if (!CredReadW(target, 1 /* GENERIC */, 0, out var p)) return false;
-        try { return Marshal.PtrToStructure<CREDENTIAL>(p).BlobSize > 0; } finally { CredFree(p); }
+        if (CredReadW(target, 1 /* GENERIC */, 0, out var p)) {
+            try { if (Marshal.PtrToStructure<CREDENTIAL>(p).BlobSize > 0) return true; } finally { CredFree(p); }
+        }
+        // Nothing usable stored: Read restores a lost entry from the backup, and only then does it count as stored.
+        return Read(target) is { Length: > 0 };
     }
     /// False when Windows refused to store it (the caller must not treat the token as saved).
     public static bool Write(string target, string user, string secret) {
+        if (!WriteRaw(target, user, secret)) return false;
+        Backup.Save(target, secret);
+        return true;
+    }
+    static bool WriteRaw(string target, string user, string secret) {
         var b = Encoding.Unicode.GetBytes(secret); var h = Marshal.AllocHGlobal(b.Length);
         try {
             Marshal.Copy(b, 0, h, b.Length);
             var c = new CREDENTIAL { Type = 1, TargetName = target, UserName = user, BlobSize = (uint)b.Length, Blob = h, Persist = 2 /* LOCAL_MACHINE */ };
             return CredWriteW(ref c, 0);
         } finally { Marshal.FreeHGlobal(h); }
+    }
+
+    /// The encrypted copy: %LOCALAPPDATA%\Daylit\token-<name>.bin, DPAPI for the current user with a fixed app entropy. The token is never logged.
+    static class Backup {
+        static readonly byte[] Entropy = Encoding.UTF8.GetBytes("Daylit token backup v1");
+        static string PathFor(string target) => System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Daylit", TokenBackupRule.FileName(target));
+        public static void Save(string target, string secret) {
+            try {
+                var path = PathFor(target);
+                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+                var enc = System.Security.Cryptography.ProtectedData.Protect(Encoding.UTF8.GetBytes(secret), Entropy, System.Security.Cryptography.DataProtectionScope.CurrentUser);
+                var tmp = path + ".tmp";
+                System.IO.File.WriteAllBytes(tmp, enc);
+                System.IO.File.Move(tmp, path, true);
+            } catch (Exception e) { Log.Write($"token: could not write the encrypted backup ({e.GetType().Name})"); }
+        }
+        public static string? Load(string target) {
+            try {
+                var path = PathFor(target);
+                if (!System.IO.File.Exists(path)) return null;
+                return Encoding.UTF8.GetString(System.Security.Cryptography.ProtectedData.Unprotect(System.IO.File.ReadAllBytes(path), Entropy, System.Security.Cryptography.DataProtectionScope.CurrentUser));
+            } catch (Exception e) { Log.Write($"token: could not read the encrypted backup ({e.GetType().Name})"); return null; }
+        }
     }
 }
