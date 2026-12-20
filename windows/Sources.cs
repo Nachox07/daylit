@@ -253,6 +253,7 @@ static class Cred {
 
     /// The encrypted copy: %LOCALAPPDATA%\Daylit\token-<name>.bin, DPAPI for the current user with a fixed app entropy. The token is never logged.
     static class Backup {
+        static bool loadFailLogged;   // logged once per run, never with error data
         static readonly byte[] Entropy = Encoding.UTF8.GetBytes("Daylit token backup v1");
         static string PathFor(string target) => System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Daylit", TokenBackupRule.FileName(target));
         public static void Save(string target, string secret) {
@@ -263,14 +264,14 @@ static class Cred {
                 var tmp = path + ".tmp";
                 System.IO.File.WriteAllBytes(tmp, enc);
                 System.IO.File.Move(tmp, path, true);
-            } catch (Exception e) { Log.Write($"token: could not write the encrypted backup ({e.GetType().Name})"); }
+            } catch { Log.Write("token: could not write the encrypted backup"); }
         }
         public static string? Load(string target) {
             try {
                 var path = PathFor(target);
                 if (!System.IO.File.Exists(path)) return null;
                 return Encoding.UTF8.GetString(System.Security.Cryptography.ProtectedData.Unprotect(System.IO.File.ReadAllBytes(path), Entropy, System.Security.Cryptography.DataProtectionScope.CurrentUser));
-            } catch (Exception e) { Log.Write($"token: could not read the encrypted backup ({e.GetType().Name})"); return null; }
+            } catch { if (!loadFailLogged) { loadFailLogged = true; Log.Write("token: the encrypted backup could not be read (another account or machine?); asking for the token"); } return null; }
         }
     }
 }
