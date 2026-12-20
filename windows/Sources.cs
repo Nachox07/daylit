@@ -210,9 +210,15 @@ static class Cred {
     /// The token; when Credential Manager has lost it and the backup decrypts, the backup is used and written back.
     public static string? Read(string target) {
         var raw = ReadRaw(target);
+        // A token saved by an older build has no backup yet: make one, once per target per run (the push getter calls Read often).
+        if (!string.IsNullOrWhiteSpace(raw)) {
+            bool first; lock (Backup.Gate) first = Backup.Checked.Add(target);
+            if (first && TokenBackupRule.ShouldBackUp(raw, Backup.Exists(target))) Backup.Save(target, raw);
+        }
         var o = TokenBackupRule.Decide(raw, raw == null ? Backup.Load(target) : null);   // the backup is only opened when the entry is missing
         if (o.Restore && o.Token != null) {
-            if (WriteRaw(target, "homeassistant", o.Token)) Log.Write("token: Credential Manager had lost it; restored from Daylit's encrypted backup");
+            bool ok; lock (Backup.Gate) ok = WriteRaw(target, "homeassistant", o.Token);
+            if (ok) Log.Write("token: Credential Manager had lost it; restored from Daylit's encrypted backup");
             else Log.Write("token: Credential Manager had lost it; using Daylit's encrypted backup (could not write it back)");
         }
         return o.Token;
@@ -253,11 +259,14 @@ static class Cred {
 
     /// The encrypted copy: %LOCALAPPDATA%\Daylit\token-<name>.bin, DPAPI for the current user with a fixed app entropy. The token is never logged.
     static class Backup {
+        public static readonly object Gate = new();   // UI and push threads both read the token: Save, Load and the restore write-back take turns
+        public static readonly HashSet<string> Checked = new();   // targets already checked for a missing backup this run (under Gate)
         static bool loadFailLogged;   // logged once per run, never with error data
         static readonly byte[] Entropy = Encoding.UTF8.GetBytes("Daylit token backup v1");
         static string PathFor(string target) => System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Daylit", TokenBackupRule.FileName(target));
+        public static bool Exists(string target) { try { return System.IO.File.Exists(PathFor(target)); } catch { return false; } }
         public static void Save(string target, string secret) {
-            try {
+            lock (Gate) try {
                 var path = PathFor(target);
                 System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
                 var enc = System.Security.Cryptography.ProtectedData.Protect(Encoding.UTF8.GetBytes(secret), Entropy, System.Security.Cryptography.DataProtectionScope.CurrentUser);
@@ -267,7 +276,7 @@ static class Cred {
             } catch { Log.Write("token: could not write the encrypted backup"); }
         }
         public static string? Load(string target) {
-            try {
+            lock (Gate) try {
                 var path = PathFor(target);
                 if (!System.IO.File.Exists(path)) return null;
                 return Encoding.UTF8.GetString(System.Security.Cryptography.ProtectedData.Unprotect(System.IO.File.ReadAllBytes(path), Entropy, System.Security.Cryptography.DataProtectionScope.CurrentUser));

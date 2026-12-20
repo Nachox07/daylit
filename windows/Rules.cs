@@ -1368,6 +1368,8 @@ static class TokenBackupRule {
         cred != null ? new Outcome(cred, false)
         : string.IsNullOrWhiteSpace(backup) ? new Outcome(null, false)
         : new Outcome(backup.Trim(), true);
+    /// A usable token in Credential Manager with no backup file yet (saved by an older build) gets one; nothing else does.
+    public static bool ShouldBackUp(string? cred, bool backupExists) => !string.IsNullOrWhiteSpace(cred) && !backupExists;
     /// The backup file name for a token name: letters, digits, '-' and '_' stay, anything else becomes '_' (so the name can never leave the folder).
     public static string FileName(string tokenName) {
         var sb = new System.Text.StringBuilder("token-");

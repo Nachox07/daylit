@@ -33,4 +33,14 @@ public class TokenBackupTests {
     public void TheBackupFileNameCannotLeaveTheFolder(string name, string file) {
         Assert.Equal(file, TokenBackupRule.FileName(name));
     }
+
+    [Theory]
+    [InlineData("tok", false, true)]    // saved by an older build: make the backup
+    [InlineData("tok", true, false)]    // already backed up
+    [InlineData(null, false, false)]    // nothing in Credential Manager
+    [InlineData("", false, false)]      // stored but unreadable
+    [InlineData("", true, false)]
+    public void OnlyAUsableTokenWithoutABackupGetsOne(string? cred, bool backupExists, bool expected) {
+        Assert.Equal(expected, TokenBackupRule.ShouldBackUp(cred, backupExists));
+    }
 }
