@@ -36,6 +36,7 @@ public class ParityTests {
         ["numeric-inputs.json"] = NumericInputs,
         ["cli-args.json"] = CliArgsCases,
         ["audio.json"] = AudioCases,
+        ["audio-setup.json"] = AudioSetupCases,
     };
 
     /// Catch fixtures that are missing or have no runner.
@@ -330,6 +331,57 @@ public class ParityTests {
                 return pick.Device is { } dev ? new JsonObject { ["use"] = dev.Uid, ["entry"] = pick.Entry, ["reason"] = pick.Reason }
                                               : new JsonObject { ["noChange"] = pick.Reason };
             case "stayLine": return AudioPriority.StayLine(d, OptStr(i["current"]), AudioPriority.Report(d, list, world));
+            default: throw new UnknownFunction(fn);
+        }
+    }
+
+    static JsonNode? AudioSetupCases(string fn, JsonObject i) {
+        static AudioDirection Direction(JsonNode? n) => Str(n) == "input" ? AudioDirection.Input : AudioDirection.Output;
+        static AudioDevice Device(JsonNode? n) => new(Str(n!["name"]), Str(n["uid"]), Enum.Parse<AudioTransport>(Str(n["transport"]), ignoreCase: true));
+        static AudioEntry[] List(JsonNode? n) => AudioConfig.Parse(JsonSerializer.SerializeToElement(new JsonObject { ["inputs"] = n!.DeepClone() })).List(AudioDirection.Input);
+        static JsonArray Texts(IEnumerable<string> l) => new(l.Select(x => (JsonNode)x).ToArray());
+        switch (fn) {
+            case "statuses": {
+                var w = i["world"]!.AsObject();
+                var world = new AudioWorld {
+                    Inputs = w["inputs"]!.AsArray().Select(Device).ToList(), Outputs = w["outputs"]!.AsArray().Select(Device).ToList(),
+                    Usb = w["usb"]!.AsArray().Select(Str).ToList(), LidClosed = Bool(w["lidClosed"]), Host = Str(w["host"]),
+                };
+                var reports = AudioPriority.Report(Direction(i["direction"]), List(i["list"]), world);
+                return Texts(AudioSetup.Statuses(reports, OptStr(i["current"])).Select(s => s.Text));
+            }
+            case "rows": {
+                var draft = new AudioDraft(Str(i["file"]));
+                return new JsonObject {
+                    ["rows"] = new JsonArray(draft.Rows(Direction(i["direction"])).Select((r, n) => (JsonNode)new JsonObject {
+                        ["title"] = AudioSetup.Title(r.Entry, n), ["extras"] = Texts(AudioSetup.Extras(r)),
+                        ["usbEditable"] = AudioSetup.UsbEditable(r), ["usb"] = AudioSetup.UsbId(r.Entry) }).ToArray()),
+                    ["problem"] = draft.Problem != null, ["problems"] = draft.Problems().Count,
+                };
+            }
+            case "usbChoices": {
+                var attached = i["attached"]!.AsArray().Select(d => new AudioUsbDevice(Str(d!["id"]), Str(d["name"]))).ToList();
+                return new JsonArray(AudioSetup.UsbChoices(attached, OptStr(i["current"])).Select(c => (JsonNode)new JsonObject { ["id"] = c.Id, ["title"] = c.Title }).ToArray());
+            }
+            case "addable":
+                return Texts(AudioSetup.Addable(i["devices"]!.AsArray().Select(Device).ToList(), List(i["list"])).Select(d => d.Uid));
+            case "save": {
+                var draft = new AudioDraft(Str(i["file"]));
+                foreach (var op in i["ops"]!.AsArray()) {
+                    var d = Direction(op!["direction"]);
+                    switch (Str(op["op"])) {
+                        case "add": draft.Add(d, Str(op["name"])); break;
+                        case "remove": draft.Remove(d, Int(op["index"])); break;
+                        case "move": draft.Move(d, Int(op["index"]), Int(op["by"])); break;
+                        case "usb": draft.SetUsb(d, Int(op["index"]), OptStr(op["id"])); break;
+                        default: throw new UnknownFunction(Str(op["op"]));
+                    }
+                }
+                if (!draft.AnyChanged) return Str(i["file"]);
+                try { return ConfigPatch.SetAudio(draft, Str(i["file"])); } catch (InvalidDataException) { return new JsonObject { ["refused"] = true }; }
+            }
+            case "conflicts":
+                return Texts(ConfigPatch.Conflicts([], Str(i["base"]), Str(i["current"]), usbDirty: false, i["keys"]!.AsArray().Select(Str).ToList()).Select(c => c.Label));
             default: throw new UnknownFunction(fn);
         }
     }
