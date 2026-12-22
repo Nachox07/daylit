@@ -151,7 +151,8 @@ Home Assistant helper). Then:
 Example, day 95, blind closed 62, night 60, lights on 80: a cloudy morning (daylight counted at half) with
 the blind 40% open gives 68, 58% open 71, the blind open with daylight at 55% gives 79, and a dark evening
 with the lights on gives 80. Without *Lights on* nothing changes. With Home Assistant down, a monitor with
-*Lights on* keeps the last lights state Home Assistant gave (others count the lights as off, as before).
+*Lights on* keeps the last lights state Home Assistant gave (others count the lights as off, as before); see
+[When Home Assistant is away or restarting](#when-home-assistant-is-away-or-restarting).
 [Suggestions](#suggested-levels) learn *Lights on* from your changes with the lights on, and changing
 *Lights on* makes that monitor's older suggestion samples stale, so its evidence starts afresh.
 
@@ -307,6 +308,22 @@ network, where the token would cross the internet unencrypted.
 
 Entity ids must be plain `domain.object_id` (lowercase letters, digits, `_`). Anything else is
 reported as a config problem and Home Assistant is not contacted until it is fixed.
+
+### When Home Assistant is away or restarting
+
+- **No answer.** The levels and the screens stay as they are. After `timing.haFallbackSeconds` (60) the sun takes
+  over, with a `location`; Daylit sets one check for that moment, so it does not wait for the next poll (5 minutes
+  with push updates connected), and checks at once after a sleep that went past it. The sun uses the last levels,
+  blind position and Automatic state Home Assistant gave. The saved Automatic state belongs to that server address
+  and switch: another Home Assistant with the same switch name does not inherit it.
+- **Helpers not there yet.** While Home Assistant starts, a level helper (*day*, *blind closed*, *night*,
+  *lights on*) that is missing or unavailable keeps the last value the same server and helper gave since Daylit
+  started. With none seen, the monitor's own number is used.
+- **Room lights.** Unavailable can also mean a bulb switched off at the wall, so the last state is kept for only
+  5 minutes, then the lights count as off.
+- **Sensors.** Home Assistant forgets the states Daylit posted when it restarts, so Daylit sends them again after
+  an outage, and after the push connection drops, or the computer wakes or changes network, and reconnects. With
+  push updates off, a restart shorter than one poll is not noticed: the sensor comes back with the next change.
 
 ### Clouds: a daylight sensor
 

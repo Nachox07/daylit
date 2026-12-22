@@ -739,6 +739,32 @@ final class ParityTests: XCTestCase {
         case "pendingKey": return HACacheRule.pendingKey(url: optStr(i["url"]), entity: optStr(i["entity"])).map { $0 as Any } ?? NSNull()
         case "levelsKey": return HACacheRule.levelsKey(day: optStr(i["day"]), blindDown: optStr(i["blindDown"]), night: optStr(i["night"]),
                                                        nightLights: optStr(i["nightLights"])).map { $0 as Any } ?? NSNull()
+        case "levels":
+            var memory = HALevelMemory()
+            return (i["steps"] as? [[String: Any]] ?? []).map { s in
+                memory.apply(row: nums(s["row"]), url: optStr(s["url"]),
+                             entities: ["day", "blindDown", "night", "nightLights"].map { optStr(s[$0]) })
+            }
+        case "lights":
+            var memory = HALightsMemory()
+            return (i["steps"] as? [[String: Any]] ?? []).map { s -> Any in
+                let url = optStr(s["url"]), entity = optStr(s["entity"]), at = num(s["at"])
+                if bool(s["ask"]) { return memory.held(url: url, entity: entity, now: at).map { $0 as Any } ?? NSNull() }
+                let r = memory.apply(url: url, entity: entity, reported: HARoom(lights: bool(s["lights"]), bri: num(s["bri"]), sat: num(s["sat"])),
+                                     gone: bool(s["gone"]), now: at)
+                return ["lights": r.lights, "bri": r.bri, "sat": r.sat,
+                        "expires": memory.expiry(url: url, entity: entity).map { $0 as Any } ?? NSNull()] as [String: Any]
+            }
+        case "lastAuto":
+            let r = HACacheRule.lastAuto(value: isNull(i["value"]) ? nil : bool(i["value"]), savedKey: optStr(i["savedKey"]),
+                                         url: optStr(i["url"]), entity: optStr(i["entity"]))
+            return ["value": r.value.map { $0 as Any } ?? NSNull(), "migrate": r.migrate] as [String: Any]
+        case "fallbackDeadline":
+            return HACacheRule.fallbackDeadline(downSince: optNum(i["downSince"]), after: num(i["after"]),
+                                                hasLocation: bool(i["hasLocation"])).map { $0 as Any } ?? NSNull()
+        case "checkDelay":
+            return HACacheRule.checkDelay(deadlines: (i["deadlines"] as? [Any] ?? []).map { optNum($0) },
+                                          decidedAt: num(i["decidedAt"]), now: num(i["now"])).map { $0 as Any } ?? NSNull()
         default: throw UnknownFunction(fn: fn)
         }
     }
