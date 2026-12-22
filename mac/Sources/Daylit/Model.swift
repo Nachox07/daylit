@@ -124,7 +124,7 @@ import DaylitCore
     var timer: Timer?
     var screenDebounce: DispatchWorkItem?
     /// Push updates from Home Assistant (on unless homeAssistant.push is false): says when to tick. Created on first use, so previews have none.
-    lazy var push = PushClient(tick: { [weak self] in self?.refresh() }, lastTick: { [weak self] in self?.lastTick ?? .distantPast },
+    lazy var push = PushClient(tick: { [weak self] in self?.refresh() }, recovered: { [weak self] in self?.publishAgain(); self?.refresh() }, lastTick: { [weak self] in self?.lastTick ?? .distantPast },
                                  daylightLimit: { [weak self] in PushRule.daylightLimit(onBattery: Power.onBattery, tuning: self?.config.tuned ?? Tuning()) })
 
     /// A model with fixed state and no side effects (no displays, keys, timers or network): snapshots.
@@ -142,6 +142,7 @@ import DaylitCore
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in
                 log("wake"); for i in self.mons.indices { self.mons[i].lastSet = nil }   // as after idle
+                self.syncHACheck()   // an outage deadline that passed during the sleep is checked at once
                 VolumeState.attempts.removeAll()   // a wake may have changed which computer a monitor shows: volume is probed afresh
                 try? await Task.sleep(nanoseconds: 3_000_000_000); self.redetect(); self.push.reconnect("wake") }
         }
@@ -175,7 +176,6 @@ import DaylitCore
         if kept { Log.write("config: keeping the last settings that loaded") }
         // A removed or changed entity (or another Home Assistant) must not keep its last state alive through an outage.
         let (was, now) = (config.homeAssistant, c.homeAssistant)
-        if HACacheRule.stale(oldURL: was?.url, newURL: now?.url, oldEntity: was?.lights, newEntity: now?.lights) { lastHALights = nil }
         if HACacheRule.stale(oldURL: was?.url, newURL: now?.url, oldEntity: was?.cover, newEntity: now?.cover) { lastHAPos = nil }
         config = c
         pauseOnBattery = UserDefaults.standard.object(forKey: "pauseOnBattery") as? Bool ?? c.pauseOnBattery ?? true
@@ -184,6 +184,7 @@ import DaylitCore
         suggestDirty = true; stepCache = [:]; notNumber = []; suggestEpoch += 1; suggestion = nil; suggestError = nil
         let (src, srcErr) = c.resolvedSource()
         source = src
+        if HACacheRule.outageStale(oldURL: was?.url, newURL: now?.url, fromHA: src == .homeAssistant) { haDownSince = nil; haLoggedAt = nil; lastHAError = nil }
         // Outside Home Assistant mode the local Automatic setting decides again, not the switch HA last gave
         // (as on Windows); in it, the next tick takes HA's switch.
         if src != .homeAssistant { auto = UserDefaults.standard.object(forKey: "auto") as? Bool ?? true }
@@ -204,6 +205,8 @@ import DaylitCore
         for i in mons.indices where !(mons[i].ddcGaveUp && config.monitor(for: mons[i].name)?.softwareDim == true) {
             mons[i].ddcGaveUp = false; mons[i].readFails = 0
         }
+        haCheck?.invalidate()   // a check set under the old config; the reload's own tick sets it again if it still applies
+        _ = lastHAAuto          // taken over now, while the config still names the server it was saved on (HACacheRule.lastAuto)
         redetect()
         syncPush(force: true)   // a reload rebuilds the entity list and resubscribes
         refreshUpdateLine()     // checkUpdates turned off hides the line
@@ -556,6 +559,7 @@ import DaylitCore
             }
         }
         syncPush()   // pause, Automatic (also from Home Assistant) and monitors can change between checks
+        if paused { haCheck?.invalidate() }
         if paused { recorder.dropAll() }   // a change pending before the pause did not hold through it
         if !tvOn, mons.contains(where: { tvRecovery.levels[$0.uuid] != nil || tvSoftwareRecovery[$0.uuid] != nil }),
            tickDue(elapsed: Date().timeIntervalSince(lastTick), interval: 30) { refresh(); return }
@@ -874,6 +878,7 @@ import DaylitCore
         UserDefaults.standard.set(on, forKey: "pauseOnBattery")
         Log.write("pause on battery: " + (on ? "on" : "off"))
         syncPush()
+        syncHACheck()
         refresh()
     }
 
@@ -994,6 +999,7 @@ import DaylitCore
         var light = 1.0                 // the daylight part's scale from the light sensor (1: clear or none)
         var lightRatio: Double? = nil   // how clear the sky is, 0…1, when the sensor says
         var lastLights: Bool? = nil     // sun fallback: the room lights Home Assistant last gave (nil: none seen)
+        var reported: [String: [Double]] = [:]   // the rows as Home Assistant answered; `levels` keeps the last good ones
     }
 
     // MARK: light sensor
@@ -1072,17 +1078,29 @@ import DaylitCore
     var lastHALevels: [String: [Double]] = [:]
     var colorSeen: [String: ColorRule.Seen] = [:]   // by display UUID, for the whole run (applyColor)
     var lastHAPos: Double?
-    /// The room lights Home Assistant last gave: a monitor with a nightLights level keeps them while it is down.
-    var lastHALights: Bool?
+    /// The last good level helpers and room lights Home Assistant gave in this run, by server and entity: they
+    /// fill the gaps of a partial recovery, and the lights stand while it is down.
+    var haLevelsSeen = HALevelMemory()
+    var haLights = HALightsMemory()
+    var haCheck: Timer?
+    var haDecidedAt = 0.0   // Unix s of the last look at the outage deadlines (syncHACheck)
     /// The Automatic state Home Assistant last gave, kept across restarts: the sun fallback uses it, so an outage
     /// never flips Automatic (nil: none seen yet).
-    /// Saved with the autoSwitch it was seen on; read back only while the config names that same entity.
+    /// Saved with the server and autoSwitch it was seen on (pendingKey); read back only while the config names both.
     var lastHAAuto: Bool? {
-        get { storedAutomatic(value: UserDefaults.standard.object(forKey: "lastHAAuto") as? Bool,
-                              entity: UserDefaults.standard.string(forKey: "lastHAAutoEntity"), configured: config.homeAssistant?.autoSwitch) }
+        get {
+            let d = UserDefaults.standard
+            let last = HACacheRule.lastAuto(value: d.object(forKey: "lastHAAuto") as? Bool, savedKey: d.string(forKey: "lastHAAutoEntity"),
+                                            url: config.homeAssistant?.url, entity: config.homeAssistant?.autoSwitch)
+            // Saved by entity alone: keyed with this server from now on.
+            if last.migrate, let key = HACacheRule.pendingKey(url: config.homeAssistant?.url, entity: config.homeAssistant?.autoSwitch) {
+                d.set(key, forKey: "lastHAAutoEntity")
+            }
+            return last.value
+        }
         set {
-            if let v = newValue, let e = config.homeAssistant?.autoSwitch, !e.isEmpty {
-                UserDefaults.standard.set(v, forKey: "lastHAAuto"); UserDefaults.standard.set(e, forKey: "lastHAAutoEntity")
+            if let v = newValue, let key = HACacheRule.pendingKey(url: config.homeAssistant?.url, entity: config.homeAssistant?.autoSwitch) {
+                UserDefaults.standard.set(v, forKey: "lastHAAuto"); UserDefaults.standard.set(key, forKey: "lastHAAutoEntity")
             } else { UserDefaults.standard.removeObject(forKey: "lastHAAuto"); UserDefaults.standard.removeObject(forKey: "lastHAAutoEntity") }
         }
     }
@@ -1102,6 +1120,23 @@ import DaylitCore
             } else { for k in ["pendingAuto", "pendingAutoDelivered", "pendingAutoAt", "pendingAutoEntity"] { d.removeObject(forKey: k) } }
         }
     }
+    /// The one check of an outage that does not wait for the poll (slow while push is healthy, or on battery):
+    /// when the sun is due to take over, and when unavailable room lights are due to count as off
+    /// (HACacheRule.checkDelay). It only ticks; the tick applies its own idle, pause and hand-set rules.
+    func syncHACheck() {
+        haCheck?.invalidate(); haCheck = nil
+        guard source == .homeAssistant, !paused else { return }
+        let ha = config.homeAssistant
+        guard let wait = HACacheRule.checkDelay(deadlines: [
+            HACacheRule.fallbackDeadline(downSince: haDownSince?.timeIntervalSince1970, after: config.tuned.haFallbackSeconds,
+                                         hasLocation: config.location != nil),
+            haLights.expiry(url: ha?.url, entity: ha?.lights)], decidedAt: haDecidedAt, now: Date().timeIntervalSince1970) else { return }
+        haCheck = Timer.scheduledTimer(withTimeInterval: max(0.1, wait), repeats: false) { _ in
+            Task { @MainActor in self.haDecidedAt = max(self.haDecidedAt, Date().timeIntervalSince1970); self.refresh() }
+        }
+    }
+    /// Every monitor's sensor is sent again on the next tick, changed or not.
+    func publishAgain() { for i in mons.indices { mons[i].published = nil } }
     var deliveringAuto = false
     /// The missing-entity note last shown and when it was logged (the log gets it once, then every 10 minutes).
     var missingNoteShown: String?
@@ -1116,6 +1151,7 @@ import DaylitCore
         busy = true
         defer {
             busy = false
+            syncHACheck()
             if again { again = false; Task { await self.tick() } }
         }
         lastTick = Date()
@@ -1491,7 +1527,8 @@ import DaylitCore
             let keep = source == .homeAssistant   // a sun-only config uses its own levels
             var i = Inputs(elev: e, pos: keep ? lastHAPos ?? 100 : 100, lights: false, levels: keep ? lastHALevels : [:],
                            line: note ?? "Sun · " + where_, hasBlind: keep && lastHAPos != nil)
-            i.lastLights = keep ? lastHALights : nil   // a sun-only config has no lights
+            // A sun-only config has no lights.
+            i.lastLights = keep ? haLights.held(url: config.homeAssistant?.url, entity: config.homeAssistant?.lights, now: Date().timeIntervalSince1970) : nil
             if lightNow != nil {   // no reading: back to the sun's rule, gently
                 i.light = stepLight(toward: 1)
                 if config.homeAssistant?.light != nil { lightStatus = "Home Assistant is not answering: going back to the sun's height alone." }
@@ -1551,12 +1588,22 @@ import DaylitCore
                     Log.write("home assistant: ok" + (mins > 0 ? " again after \(mins) min" : ""))
                     lastHAError = nil
                 }
+                // A restarted Home Assistant forgets the states posted to it: publish them again after an outage.
+                if haDownSince != nil { publishAgain() }
                 haDownSince = nil; haLoggedAt = nil
                 localNetworkBlocked = false
-                lastHALevels = s.m.mapValues(fallbackLevels)
+                // A helper Home Assistant gives no value for keeps its last good one; `reported` stays what it answered.
+                haDecidedAt = Date().timeIntervalSince1970
+                var rows = s.m
+                for m in mons {
+                    guard let row = s.m[m.uuid] else { continue }
+                    rows[m.uuid] = haLevelsSeen.apply(row: row, url: ha.url, entities: [m.ha?.day, m.ha?.blindDown, m.ha?.night, m.ha?.nightLights])
+                }
+                lastHALevels = rows.mapValues(fallbackLevels)
+                let room = haLights.apply(url: ha.url, entity: ha.lights, reported: HARoom(lights: s.lights, bri: s.bri, sat: s.sat),
+                                          gone: s.lightsGone, now: haDecidedAt)
                 let pos = ha.cover != nil ? blindPosition(reported: s.pos, last: lastHAPos) : 100
                 lastHAPos = ha.cover != nil ? pos : nil
-                lastHALights = s.lights
                 // A choice made here and not shown by Home Assistant yet stands (an outage, a stale "on"): send it again.
                 let verdict = autoVerdict(fromHA: s.auto, pending: pendingAuto, readStarted: readStarted)
                 if pendingAuto != verdict.pending { pendingAuto = verdict.pending }
@@ -1570,9 +1617,10 @@ import DaylitCore
                 let sun = Int((daylightFraction(elevation: elev, tuning: config.tuned) * 100).rounded())
                 var line = "Home Assistant · sun \(sun)%"
                 if ha.cover != nil { line += " · blind \(Int(pos))%" }
-                if ha.lights != nil { line += lightsNote(lights: s.lights, bri: s.bri, sat: s.sat, tuning: config.tuned) }
-                var i = Inputs(elev: elev, pos: pos, lights: s.lights, levels: s.m, line: line, fromHA: true,
-                               hasBlind: ha.cover != nil, bri: s.bri, sat: s.sat)
+                if ha.lights != nil { line += lightsNote(lights: room.lights, bri: room.bri, sat: room.sat, tuning: config.tuned) }
+                var i = Inputs(elev: elev, pos: pos, lights: room.lights, levels: rows, line: line, fromHA: true,
+                               hasBlind: ha.cover != nil, bri: room.bri, sat: room.sat)
+                i.reported = s.m
                 i.elevReported = s.elev != nil
                 if let e = ha.light, Config.isEntityId(e), let loc = config.location {
                     noteLightUnit(e, s.lightUnit)
@@ -1616,13 +1664,15 @@ import DaylitCore
                 }
                 lastHAError = logMessage
                 if haDownSince == nil { haDownSince = Date() }
+                haDecidedAt = Date().timeIntervalSince1970
                 let transient = f.isTransient
                 let show = HAErrorRule.shouldShow(transient: transient, downSince: haDownSince!.timeIntervalSince1970,
                                                   now: Date().timeIntervalSince1970)
                 problem = show ? message : configProblem ?? push.problem
                 localNetworkBlocked = blocked && show
                 if f == .noToken || f == .rejected { detail = "Home Assistant · not connected" }
-                if config.location != nil, Date().timeIntervalSince(haDownSince!) >= config.tuned.haFallbackSeconds {
+                if let due = HACacheRule.fallbackDeadline(downSince: haDownSince!.timeIntervalSince1970, after: config.tuned.haFallbackSeconds,
+                                                          hasLocation: config.location != nil), due <= haDecidedAt {
                     auto = automaticFallback(hasSwitch: !(ha.autoSwitch ?? "").isEmpty, lastFromHA: lastHAAuto,
                                              local: UserDefaults.standard.object(forKey: "auto") as? Bool ?? true, pending: pendingAuto?.value)
                     return fromSun(nil)   // the error line under it says Home Assistant is unreachable

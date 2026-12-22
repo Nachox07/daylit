@@ -113,16 +113,21 @@ static class Settings {
     /// Automatic mode when it is not a Home Assistant switch.
     public static bool Auto { get => Get("Auto", true); set => Set("Auto", value); }
     /// The Automatic state Home Assistant last gave (null: none seen yet): the sun fallback uses it, so an outage never flips Automatic.
-    /// Saved with the autoSwitch it was seen on; read back only while the config names that same entity.
-    public static bool? LastHaAuto(string? entity) {
-        using var k = Registry.CurrentUser.OpenSubKey(Key);
-        bool? v = k?.GetValue("LastHaAuto") is int i ? i == 1 : null;
-        return Rules.StoredAutomatic(v, k?.GetValue("LastHaAutoEntity") as string, entity);
+    /// Saved with the server and autoSwitch it was seen on (PendingKey); read back only while the config names both.
+    public static bool? LastHaAuto(string? url, string? entity) {
+        bool? v; string? saved;
+        using (var k = Registry.CurrentUser.OpenSubKey(Key)) {
+            v = k?.GetValue("LastHaAuto") is int i ? i == 1 : null;
+            saved = k?.GetValue("LastHaAutoEntity") as string;
+        }
+        var last = HaCacheRule.LastAuto(v, saved, url, entity);
+        if (last is { Migrate: true, Value: bool old }) SetLastHaAuto(old, url, entity);   // saved by entity alone: keyed with this server from now on
+        return last.Value;
     }
-    public static void SetLastHaAuto(bool value, string? entity) {
-        if (string.IsNullOrEmpty(entity)) return;
+    public static void SetLastHaAuto(bool value, string? url, string? entity) {
+        if (HaCacheRule.PendingKey(url, entity) is not { } key) return;
         Set("LastHaAuto", value);
-        using var k = Registry.CurrentUser.CreateSubKey(Key); k.SetValue("LastHaAutoEntity", entity, RegistryValueKind.String);
+        using var k = Registry.CurrentUser.CreateSubKey(Key); k.SetValue("LastHaAutoEntity", key, RegistryValueKind.String);
     }
     /// The user's Automatic choice that Home Assistant has not shown yet, kept across restarts with the autoSwitch it was made for.
     public static AutoPending? PendingAuto(string? url, string? entity) {

@@ -49,7 +49,7 @@ extension Daylit {
     func haLevelsUnavailable(of m: Mon, _ inp: Inputs) -> Bool {
         // The nightLights helper is part of the levels snapshot too (row index 3).
         for l in Level.allCases where haEntity(l, of: m) != nil {
-            guard inp.fromHA, let row = inp.levels[m.uuid], row.count > l.rawValue, row[l.rawValue] >= 0 else { return true }
+            guard inp.fromHA, let row = inp.reported[m.uuid], row.count > l.rawValue, row[l.rawValue] >= 0 else { return true }
         }
         return false
     }
@@ -59,7 +59,7 @@ extension Daylit {
     /// `retry` is true when the level is available this tick but its step could not be read: try again next tick.
     func step(for l: Level, of m: Mon, _ inp: Inputs) async -> (step: NumberStep?, retry: Bool) {
         guard let e = haEntity(l, of: m) else { return (.whole, false) }
-        guard inp.fromHA, let ha = config.homeAssistant, let row = inp.levels[m.uuid], row.count > l.rawValue, row[l.rawValue] >= 0 else { return (nil, false) }
+        guard inp.fromHA, let ha = config.homeAssistant, let row = inp.reported[m.uuid], row.count > l.rawValue, row[l.rawValue] >= 0 else { return (nil, false) }
         if let c = stepCache[e] { return (c, false) }
         if notNumber.contains(e) { return (nil, false) }
         switch await HAClient.numberStep(ha, e) {

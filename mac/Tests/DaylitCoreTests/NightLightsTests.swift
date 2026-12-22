@@ -191,6 +191,11 @@ final class NightLightsHomeAssistantTests: XCTestCase {
         let t = HATemplate.build(HAConfig(url: "http://x"), [("U", MonitorHA(day: "input_number.d", nightLights: "input_number.x'}}"))])
         XCTAssertFalse(t.contains("input_number.x"))
     }
+    func testTheTemplateSaysWhenTheLightsHaveNoValue() {
+        let t = HATemplate.build(HAConfig(url: "http://x", lights: "light.office"), [])
+        XCTAssertTrue(t.contains(#""lightsGone": {{ (not states['light.office'] or states['light.office'].state in ['unavailable', 'unknown']) | tojson }}"#), t)
+        XCTAssertTrue(HATemplate.build(HAConfig(url: "http://x"), []).contains(#""lightsGone": {{ false | tojson }}"#))
+    }
     func testTheAnswerHasSixNumbersPerMonitor() {
         let ok = #"{"elev": 1, "pos": 1, "lights": true, "auto": null, "bri": 0, "sat": 0, "m": {"U": [80, 40, 20, 72, -1, 0]}}"#
         XCTAssertEqual(HAState.parse(Data(ok.utf8))?.m["U"], [80, 40, 20, 72, -1, 0])

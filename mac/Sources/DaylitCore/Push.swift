@@ -202,6 +202,17 @@ extension PushRule {
     }
 }
 
+/// Whether a subscription that went through is a recovery: every one after the run's first is, however the socket
+/// was closed before it (lost, wake, pause, Automatic off, a reload), since Home Assistant may have restarted meanwhile.
+public struct PushSubscriptions {
+    private var earlier = false
+    public init() {}
+    public mutating func subscribed() -> Bool {
+        defer { earlier = true }
+        return earlier
+    }
+}
+
 /// The one pending push tick. A change asks for a tick in 1 s; each further change before it fires pushes it back
 /// to 1 s after that change (a real debounce), but never later than 3 s after the first change, so a steady stream
 /// still ticks every 3 s. A daylight-only change waits for its limit, unless a tick is already due.

@@ -197,6 +197,13 @@ public class NightLightsConfigTests {
 
 public class NightLightsHomeAssistantTests {
     [Fact]
+    public void TheTemplateSaysWhenTheLightsHaveNoValue() {
+        Assert.Contains("\"lightsGone\": {{ (not states['light.office'] or states['light.office'].state in ['unavailable', 'unknown']) | tojson }}",
+                        HaTemplate.Build(new HaConfig { Url = "http://x", Lights = "light.office" }, []));
+        Assert.Contains("\"lightsGone\": {{ false | tojson }}", HaTemplate.Build(new HaConfig { Url = "http://x" }, []));
+    }
+
+    [Fact]
     public void TheTemplateAsksForTheHelperAsTheFourthNumber() =>
         Assert.Contains("[-1, -1, -1, {{ states('input_number.lit') | float(-1) }}, -1, 0]",
                         HaTemplate.Build(new HaConfig { Url = "http://x" }, [new MonitorHa { NightLights = "input_number.lit" }]));

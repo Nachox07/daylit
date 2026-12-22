@@ -20,6 +20,9 @@ sealed class PushClient {
     public bool Healthy { get; private set; }
     /// After auth_invalid: the problem line for the panel, until the token or the config changes.
     public string? Problem { get; private set; }
+    /// Subscribed again (PushSubscriptions): Home Assistant may have restarted meanwhile.
+    public event Action? Recovered;
+    readonly PushSubscriptions subscriptions = new();
     /// Healthy changed: the controller resets its poll timer.
     public event Action? HealthChanged;
 
@@ -212,6 +215,7 @@ sealed class PushClient {
                 auth.Stop();
                 SetHealthy(true);
                 Log.Write(PushRule.ConnectedLine(t.Entities.Length));
+                if (subscriptions.Subscribed()) _ = ui.BeginInvoke(() => Recovered?.Invoke());
                 ping.Interval = TimeSpan.FromSeconds(PushRule.PingInterval(onBattery()));
                 ping.Start();
                 break;
