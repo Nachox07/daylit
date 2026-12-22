@@ -98,10 +98,10 @@ enum AudioSystem {
         return AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, UInt32(MemoryLayout<AudioObjectID>.size), &v)
     }
 
-    /// The vendor:product IDs of the USB devices attached now (lowercase, `0fd9:0070`).
-    static func usbAttached() -> Set<String> {
+    /// The vendor:product IDs of the USB devices attached now (lowercase, `0fd9:0070`); nil when IOKit would not list them.
+    static func usbAttached() -> Set<String>? {
         var it: io_iterator_t = 0
-        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"), &it) == KERN_SUCCESS else { return [] }
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"), &it) == KERN_SUCCESS else { return nil }
         defer { IOObjectRelease(it) }
         var out = Set<String>()
         while case let s = IOIteratorNext(it), s != 0 {
@@ -339,7 +339,7 @@ enum AudioSystem {
 
     private func apply(_ d: AudioDirection, _ decision: AudioDecision, defaultAtStart: String?) {
         guard let list = config?.list(d) else { return }
-        for r in AudioPriority.report(d, list: list, world: world()) where r.why.hasPrefix("ambiguous") {
+        for r in AudioPriority.report(d, list: list, world: world()) where r.why.hasPrefix("ambiguous") || r.why == AudioPriority.usbUnknown {
             note("audio: \(d.rawValue) entry \(r.index + 1) \"\(r.label)\" skipped: \(r.why)")
         }
         let all = AudioSystem.devices(d)
@@ -374,7 +374,7 @@ enum MicClient {
             return 1
         }
         let world = AudioSystem.world()
-        var out: [String: Any] = ["host": world.host, "lidClosed": world.lidClosed, "usbAttached": world.usb.sorted()]
+        var out: [String: Any] = ["host": world.host, "lidClosed": world.lidClosed, "usbAttached": world.usb.map { $0.sorted() as Any } ?? NSNull()]
         for d in [AudioDirection.input, .output] {
             let list = audio.list(d)
             let all = AudioSystem.devices(d)

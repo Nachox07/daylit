@@ -311,6 +311,46 @@ final class AudioSchedulerTests: XCTestCase {
         XCTAssertEqual(chosen(s.due(now: t + 1)[.input]), "bi")
     }
 
+    // Unplugging the default device: macOS moves the default to another one it already had, in either order with the device event.
+    func testMacOSFallbackFromAGoneDefaultIsNotAManualChoice() {
+        for defaultFirst in [true, false] {
+            let s = AudioScheduler(provider: sys)
+            sys.w.inputs = [builtIn, waveLink, sony]; sys.w.usb = [wave3]
+            sys.defaults[.input] = "wl"
+            s.configure(audio, now: 0); _ = s.due(now: 1)
+            let t: TimeInterval = 61
+            sys.w.inputs = [builtIn, sony]
+            sys.defaults[.input] = "sony-in"
+            if defaultFirst { XCTAssertFalse(s.defaultChanged(.input, uid: "sony-in", now: t)) }
+            s.event(.deviceList, now: t)
+            if !defaultFirst { XCTAssertFalse(s.defaultChanged(.input, uid: "sony-in", now: t)) }
+            XCTAssertEqual(chosen(s.due(now: t + 1)[.input]), "bi", "default first: \(defaultFirst)")
+        }
+    }
+
+    func testAHandPickWhileTheOldDeviceIsStillThereStaysAChoiceEvenWhenAnotherWentAway() {
+        sys.w.inputs = [builtIn, waveLink, sony]; sys.w.usb = [wave3]
+        sys.defaults[.input] = "wl"
+        var t = settled()
+        sys.w.inputs = [waveLink, sony]                 // another device went away, not the default
+        t += 60; s.event(.deviceList, now: t)
+        sys.defaults[.input] = "sony-in"
+        XCTAssertTrue(s.defaultChanged(.input, uid: "sony-in", now: t + 0.1))
+        XCTAssertTrue(s.due(now: t + 3).isEmpty)
+    }
+
+    func testAnUnreadableUsbListStaysUnknownAndMakesTheListLookAgain() {
+        XCTAssertNil(AudioPriority.attached(listed: nil, switchDevices: [wave3], switchState: .off))
+        XCTAssertNil(AudioPriority.attached(listed: nil, switchDevices: [wave3], switchState: .on))
+        XCTAssertNil(AudioPriority.attached(listed: nil, switchDevices: [], switchState: nil))
+        sys.w.inputs = [builtIn, waveLink]; sys.w.usb = [wave3]
+        var t = settled()
+        sys.defaults[.input] = "wl"
+        sys.w.usb = nil
+        t += 5; s.event(.usb, now: t)
+        XCTAssertEqual(chosen(s.due(now: t + 1)[.input]), "bi")
+    }
+
     func testAnUnrelatedEventBeforeTheFirstDecisionDoesNotMakeExistingDevicesNew() {
         sys.w.inputs = [builtIn, waveLink]; sys.w.outputs = []
         s.configure(audio, now: 0)

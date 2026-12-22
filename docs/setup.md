@@ -1165,7 +1165,8 @@ makes the first eligible entry of each the default input or output.
 - `when` (optional; every condition given must hold): `usb` (any of these USB vendor:product IDs is attached), `usbAll` (all of them),
   `usbAbsent` (none of them), `input` or `output` (a device matching this name is present, say to use a noise filter only while the
   headset is connected), `lid` (`"open"` or `"closed"`) and `host` (this computer's name, any case: on macOS as System Settings shows it, on Windows as the `hostname`
-  command prints it; one iCloud config can then serve several Macs). An unknown key in `audio`, an entry or `when` is a problem in `--check-config`.
+  command prints it; one iCloud config can then serve several Macs). If the attached USB devices cannot be read, every entry with a `usb`, `usbAll` or `usbAbsent` condition
+  is skipped, and the log and `--mic` say so. An unknown key in `audio`, an entry or `when` is a problem in `--check-config`.
 - Eligible means: the device is live in that direction (on macOS with channels and one it lets be the default; on Windows an enabled, connected endpoint), its conditions hold (an `input` or `output` condition needs a different device), and it is not the built-in microphone
   with the lid closed. Virtual and aggregate devices count when an entry names them. With no eligible entry Daylit leaves the default alone.
 - **Bluetooth:** list Bluetooth headphones under `outputs` and leave them out of `inputs`, or put them below a wired mic. Using
@@ -1179,7 +1180,8 @@ do not count as attached while Daylit knows that group is off (macOS keeps listi
 and after each switch, `--usb` included). A device powered off by something else and still listed by macOS may count as attached. If the
 default changes by itself while a decision is waiting (you or another app picked a device that was already there), that decision is dropped
 and stays dropped until something the list depends on changes again; a newly connected device that macOS selected does not count as a
-choice, and the list wins. A default device that dies makes Daylit look again. Daylit's own write starts nothing. It sets a default only
+choice, and the list wins. A default device that dies makes Daylit look again: when the default moves away from a device that is gone, that is the system's
+own fallback, not a choice. Daylit's own write starts nothing. It sets a default only
 when the pick differs, and writes one log line (`audio: input A → B (why)`) per change, none otherwise. A mistake in the `audio` block (a wrong type, an unknown key) turns only the audio feature off and
 is reported by `--check-config`; the rest of the config keeps working.
 
@@ -1219,13 +1221,10 @@ window yet** (issue #192): edit the config file and check it with `--mic`.
 - **Built-in microphone.** Windows does not say which microphone is built in. Daylit counts any microphone on the computer's own sound
   hardware (HD Audio, Intel or SoundWire), so one plugged into the computer's own jack is skipped with the lid closed too. A built-in microphone that
   Windows lists as USB is not skipped: give its entry `"when": { "lid": "open" }`. A computer without a lid counts as open.
-- **USB.** `usb`, `usbAll` and `usbAbsent` look at every USB device attached, audio or not; if Windows cannot list
-  them, every entry with one of these conditions is skipped (the log and `--mic` say so). No administrator rights are needed.
+- **USB.** `usb`, `usbAll` and `usbAbsent` look at every USB device attached, audio or not. No administrator rights are needed.
 - **Setting the default is not an official Windows feature.** Daylit uses the undocumented interface other tools use (`IPolicyConfig`),
   so a Windows update could break it. Daylit then leaves the device alone and writes one line in the log; `--mic` shows `canSetDefault`
   (whether the interface loads; a dry run never calls it). If Windows takes one role and not the other, that is logged and not retried.
-- **A default that goes away.** When the default device is unplugged or switched off, Windows picks another by itself; that is not a
-  choice of yours, and the list decides.
 
 ## TV mode for streaming (macOS)
 

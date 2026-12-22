@@ -601,7 +601,7 @@ final class ParityTests: XCTestCase {
         let list = try decode([AudioEntry].self, i["list"])
         let w = try XCTUnwrap(i["world"] as? [String: Any])
         let world = AudioWorld(inputs: try (w["inputs"] as? [Any] ?? []).map(device), outputs: try (w["outputs"] as? [Any] ?? []).map(device),
-                               usb: Set(w["usb"] as? [String] ?? []), lidClosed: (w["lidClosed"] as? NSNumber)?.boolValue ?? false, host: str(w["host"]))
+                               usb: (w["usb"] as? [String]).map(Set.init), lidClosed: (w["lidClosed"] as? NSNumber)?.boolValue ?? false, host: str(w["host"]))
         let current = i["current"] as? String
         switch fn {
         case "report":

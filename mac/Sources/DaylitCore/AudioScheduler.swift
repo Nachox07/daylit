@@ -12,13 +12,15 @@
 //   not a choice: a Bluetooth headset is listed before it can be selected, and the default may move before or after the device-list
 //   notification. That starts or extends the direction's pending decision. Any other change is manual: the pending decision is dropped and
 //   the snapshot brought up to date, pending or not, so a later unrelated event does not undo the choice.
+// - A default that moves away from a device that is no longer there is macOS's fallback, not a choice: nothing is dropped, and the
+//   device's own event decides.
 // - The app reports both directions on any default notification: a direction whose default is the one last reported did not change.
 import Foundation
 
 /// The facts one list's decision depends on.
 public struct AudioFacts: Equatable, Sendable {
     public var devices: Set<String>
-    public var usb: Set<String>
+    public var usb: Set<String>?   // nil: a list names USB devices and they could not be read
     public var lidClosed: Bool?
     public var host: String?
 }
@@ -108,12 +110,14 @@ public final class AudioScheduler {
     @discardableResult
     public func defaultChanged(_ d: AudioDirection, uid: String?, now: TimeInterval) -> Bool {
         if let last = lastReported[d], last == uid { return false }   // this direction did not change: the app reports both on any notification
+        let was = lastReported[d] ?? nil
         lastReported[d] = uid
         ownWrites.removeAll { now - $0.at > Self.ownWriteWindow }
         if let i = ownWrites.firstIndex(where: { $0.d == d && $0.uid == uid }) { ownWrites.remove(at: i); return false }
         guard let list = lists[d] else { return false }
         let world = provider.world()
         let new = read(world, now: now)
+        if let was, !Self.uids(d, world).contains(was) { return false }   // what it was is gone: macOS's fallback
         if let uid, pending[d]?.appeared.contains(uid) == true || new[d, default: []].contains(uid) || now - (firstSeen[d]?[uid] ?? now) <= Self.newDeviceWindow {
             var p = pending[d] ?? Pending(first: now, last: now)
             if !p.appeared.contains(uid) { p.last = now }
@@ -149,7 +153,8 @@ public final class AudioScheduler {
         var devices = Set(world.devices(d).map { (d == .input ? "in:" : "out:") + $0.uid })
         if conds.contains(where: { $0.input != nil }) { devices.formUnion(world.inputs.map { "in:" + $0.uid }) }
         if conds.contains(where: { $0.output != nil }) { devices.formUnion(world.outputs.map { "out:" + $0.uid }) }
-        return AudioFacts(devices: devices, usb: Set(world.usb.map { $0.lowercased() }).intersection(wanted),
+        let usb = world.usb.map { Set($0.map { $0.lowercased() }).intersection(wanted) } ?? (wanted.isEmpty ? [] : nil)
+        return AudioFacts(devices: devices, usb: usb,
                           lidClosed: d == .input || conds.contains { $0.lid != nil } ? world.lidClosed : nil,
                           host: conds.contains { $0.host != nil } ? MonitorMatch.fold(world.host) : nil)
     }
