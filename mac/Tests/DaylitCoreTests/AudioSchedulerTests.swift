@@ -351,6 +351,33 @@ final class AudioSchedulerTests: XCTestCase {
         XCTAssertEqual(chosen(s.due(now: t + 1)[.input]), "bi")
     }
 
+    func testAPickStillQueuedWhenTheSettleTimeEndsCancelsTheDecision() {
+        sys.w.inputs = [builtIn, waveLink, sony]; sys.w.usb = [wave3]
+        sys.defaults[.input] = "wl"
+        var t = settled()
+        t += 60; s.event(.wake, now: t)
+        sys.defaults[.input] = "sony-in"                  // picked by hand; its notification has not been handled yet
+        let seen = s.reportDefaults(now: t + 1)
+        XCTAssertEqual(seen[.input] ?? nil, "sony-in")
+        XCTAssertNil(s.due(now: t + 1)[.input])
+        XCTAssertFalse(s.defaultChanged(.input, uid: "sony-in", now: t + 1.1))   // the queued notification changes nothing
+        XCTAssertNil(s.due(now: t + 30)[.input])
+    }
+
+    func testADecisionThatANewerReadNoLongerBacksIsNotWrittenAndIsMadeAgain() {
+        sys.w.inputs = [builtIn, waveLink]; sys.w.usb = [wave3]
+        s.configure(audio, now: 0)
+        guard case .use(let dev, let entry, _)? = s.due(now: 1)[.input] else { return XCTFail("expected a pick") }
+        XCTAssertTrue(s.stillWins(.input, device: dev, entry: entry, world: sys.w, now: 1))
+        XCTAssertFalse(s.hasPending)
+        sys.w.usb = []                                    // gone between the decision's read and the write's
+        XCTAssertFalse(s.stillWins(.input, device: dev, entry: entry, world: sys.w, now: 1))
+        XCTAssertTrue(s.hasPending)
+        XCTAssertNil(s.due(now: 1.5)[.input])             // the usual settling
+        XCTAssertEqual(chosen(s.due(now: 2)[.input]), "bi")
+        XCTAssertFalse(s.hasPending)
+    }
+
     func testAnUnrelatedEventBeforeTheFirstDecisionDoesNotMakeExistingDevicesNew() {
         sys.w.inputs = [builtIn, waveLink]; sys.w.outputs = []
         s.configure(audio, now: 0)

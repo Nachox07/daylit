@@ -103,6 +103,30 @@ public final class AudioScheduler {
 
     private static func uids(_ d: AudioDirection, _ w: AudioWorld) -> Set<String> { Set(w.devices(d).map(\.uid)) }
 
+    /// Before deciding: reports each managed direction's current default, so a pick whose notification is still queued cancels the
+    /// decision it would otherwise be lost under. Returns both directions' defaults as they are now.
+    public func reportDefaults(now: TimeInterval) -> [AudioDirection: String?] {
+        var seen: [AudioDirection: String?] = [:]
+        for d in [AudioDirection.input, .output] {
+            let uid = provider.defaultUID(d)
+            seen[d] = .some(uid)
+            if lists[d] != nil { defaultChanged(d, uid: uid, now: now) }
+        }
+        return seen
+    }
+
+    /// Right before writing: the same entry must still win with the same device on a newer read; else nothing is written and the
+    /// direction is decided again.
+    public func stillWins(_ d: AudioDirection, device: AudioDevice, entry: Int, world: AudioWorld, now: TimeInterval) -> Bool {
+        guard let list = lists[d] else { return false }
+        if case .use(let again, let index, _) = AudioPriority.decide(d, list: list, world: world, currentUID: nil), again.uid == device.uid, index == entry { return true }
+        retry(d, now: now)
+        return false
+    }
+
+    /// A decision that could not be applied because the facts moved under it: look again, after the usual settling.
+    public func retry(_ d: AudioDirection, now: TimeInterval) { if lists[d] != nil { pending[d] = Pending(first: now, last: now) } }
+
     /// Daylit is about to write this default: its own notification is not a manual choice.
     public func willWrite(_ d: AudioDirection, uid: String, now: TimeInterval) { ownWrites.append((d, uid, now)) }
 
