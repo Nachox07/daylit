@@ -41,6 +41,10 @@
     {"name": "recovery or reload before the deadline leaves nothing to wait for", "fn": "checkDelay", "in": {"deadlines": [null, null], "decidedAt": 1000, "now": 1059}, "out": null},
     {"name": "wake after the deadline: check at once", "fn": "checkDelay", "in": {"deadlines": [1060], "decidedAt": 1000, "now": 5000}, "out": 0},
     {"name": "a deadline already decided is not checked again", "fn": "checkDelay", "in": {"deadlines": [1060], "decidedAt": 1060, "now": 1061}, "out": null},
-    {"name": "the earliest deadline still to decide", "fn": "checkDelay", "in": {"deadlines": [1060, 1400], "decidedAt": 1100, "now": 1100}, "out": 300}
+    {"name": "the earliest deadline still to decide", "fn": "checkDelay", "in": {"deadlines": [1060, 1400], "decidedAt": 1100, "now": 1100}, "out": 300},
+    {"name": "another address starts its own outage clock", "fn": "outageStale", "in": {"oldURL": "http://ha.local:8123", "newURL": "http://other.local:8123", "fromHA": true}, "out": true},
+    {"name": "a reload with the same address keeps the outage clock", "fn": "outageStale", "in": {"oldURL": "http://ha.local:8123", "newURL": " HTTP://HA.local:8123/ ", "fromHA": true}, "out": false},
+    {"name": "leaving Home Assistant as the source ends the outage", "fn": "outageStale", "in": {"oldURL": "http://ha.local:8123", "newURL": "http://ha.local:8123", "fromHA": false}, "out": true},
+    {"name": "the first subscription of a run is not a recovery, every later one is", "fn": "resubscribed", "in": {"subscriptions": 3}, "out": [false, true, true]}
   ]
 }

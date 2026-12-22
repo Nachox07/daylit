@@ -20,10 +20,9 @@ sealed class PushClient {
     public bool Healthy { get; private set; }
     /// After auth_invalid: the problem line for the panel, until the token or the config changes.
     public string? Problem { get; private set; }
-    /// Subscribed again after the connection was lost or given up (wake, network change): Home Assistant may have
-    /// restarted meanwhile.
+    /// Subscribed again (PushSubscriptions): Home Assistant may have restarted meanwhile.
     public event Action? Recovered;
-    bool dropped;
+    readonly PushSubscriptions subscriptions = new();
     /// Healthy changed: the controller resets its poll timer.
     public event Action? HealthChanged;
 
@@ -95,7 +94,6 @@ sealed class PushClient {
     public void Reconnect(string why) {
         if (target == null || stopped) return;
         Log.Write($"push: reconnecting ({why})");
-        dropped = true;
         Close(); attempt = 0;
         Open();
     }
@@ -217,7 +215,7 @@ sealed class PushClient {
                 auth.Stop();
                 SetHealthy(true);
                 Log.Write(PushRule.ConnectedLine(t.Entities.Length));
-                if (dropped) { dropped = false; _ = ui.BeginInvoke(() => Recovered?.Invoke()); }
+                if (subscriptions.Subscribed()) _ = ui.BeginInvoke(() => Recovered?.Invoke());
                 ping.Interval = TimeSpan.FromSeconds(PushRule.PingInterval(onBattery()));
                 ping.Start();
                 break;
@@ -248,7 +246,6 @@ sealed class PushClient {
 
     void Lost(string reason, int c) {
         if (c != conn || target == null) return;
-        dropped = true;
         Close();
         double delay = PushRule.RetryDelay(attempt++);
         var now = DateTime.UtcNow;

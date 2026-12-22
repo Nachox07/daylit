@@ -44,10 +44,9 @@ import DaylitCore
     private var lastPath: String?
     private var waitingForPath = false   // the network went away: reconnect when it is back
 
-    /// Subscribed again after the connection was lost or given up (wake, network change): Home Assistant may have
-    /// restarted meanwhile.
+    /// Subscribed again (PushSubscriptions): Home Assistant may have restarted meanwhile.
     private let recovered: () -> Void
-    private var dropped = false
+    private var subscriptions = PushSubscriptions()
 
     init(tick: @escaping () -> Void, recovered: @escaping () -> Void, lastTick: @escaping () -> Date, daylightLimit: @escaping () -> Double) {
         self.tick = tick
@@ -85,7 +84,6 @@ import DaylitCore
     func reconnect(_ why: String) {
         guard target != nil, !stopped else { return }
         Log.write("push: reconnecting (\(why))")
-        dropped = true
         close(); attempt = 0
         open()
     }
@@ -155,7 +153,7 @@ import DaylitCore
                     self.setupTask?.cancel()
                     self.healthy = true
                     Log.write(PushRule.connectedLine(t.entities.count))
-                    if self.dropped { self.dropped = false; self.recovered() }
+                    if self.subscriptions.subscribed() { self.recovered() }
                     self.startPing(ws, c)
                 case .event(let ids):
                     self.request(ids, t)
@@ -226,7 +224,6 @@ import DaylitCore
 
     private func lost(_ reason: String, _ c: Int) {
         guard c == conn, target != nil else { return }
-        dropped = true
         close()
         let delay = PushRule.retryDelay(attempt: attempt)
         attempt += 1

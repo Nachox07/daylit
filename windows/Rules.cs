@@ -1056,6 +1056,10 @@ static class HaCacheRule {
     /// as a bulb switched off at the wall, and only the second one lasts.
     public const double LightsHoldSeconds = 300;
 
+    /// Whether an outage being timed belongs to another server now, or to none: after a reload that names another
+    /// address, or leaves Home Assistant as the source (`fromHa` false), the new server gets its own minute.
+    public static bool OutageStale(string? oldUrl, string? newUrl, bool fromHa) => !fromHa || Address(oldUrl) != Address(newUrl);
+
     /// When the sun takes over in this outage (Unix seconds); null with no outage or no location to compute it from.
     public static double? FallbackDeadline(double? downSince, double after, bool hasLocation) =>
         hasLocation && downSince is double since ? since + after : null;

@@ -171,6 +171,7 @@ sealed partial class Controller {
         HAClient.Token = Source == Source.HomeAssistant ? Cred.ReadUsable(Cfg.TokenName) : null;
         HAClient.LastError = null;
         haCheck.Stop();         // a check set under the old config; the reload's own tick sets it again if it still applies
+        if (HaCacheRule.OutageStale(was?.Url, now?.Url, Source == Source.HomeAssistant)) { haDownSince = null; haLoggedAt = null; lastHaError = null; }
         // Taken over now, while the config still names the server it was saved on (HaCacheRule.LastAuto).
         Settings.LastHaAuto(now?.Url, now?.AutoSwitch);
         TokenQuestion = null;   // the next tick asks again if the new config's address is still not approved
@@ -1432,7 +1433,12 @@ sealed partial class Controller {
             var pendingNow = Settings.PendingAuto(autoUrlNow, autoEntityNow);
             var verdict = Rules.AutoVerdictFor(s.Auto, pendingNow, readStarted);
             if (verdict.Pending != pendingNow) Settings.SetPendingAuto(verdict.Pending, autoUrlNow, autoEntityNow);
-            if (verdict.Push != null) await DeliverAuto();
+            if (verdict.Push != null) {
+                await DeliverAuto();
+                if (gen != generation) return;   // reloaded during the call
+                // Automatic may have been toggled during the call: the choice pending now decides, not the one from before.
+                verdict = Rules.AutoVerdictFor(s.Auto, Settings.PendingAuto(autoUrlNow, autoEntityNow), readStarted);
+            }
             autoFromHa = verdict.Auto;
             if (verdict.Auto is bool seenAuto && Settings.LastHaAuto(autoUrlNow, autoEntityNow) != seenAuto) Settings.SetLastHaAuto(seenAuto, autoUrlNow, autoEntityNow);   // kept across restarts for the sun fallback
             if (HaTemplate.NoValueNote(s.Missing) is { } gone) {

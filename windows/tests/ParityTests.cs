@@ -678,6 +678,8 @@ public class ParityTests {
         "levels" => HaLevelsSteps(i),
         "lights" => HaLightsSteps(i),
         "lastAuto" => HaLastAuto(i),
+        "outageStale" => HaCacheRule.OutageStale(OptStr(i["oldURL"]), OptStr(i["newURL"]), Bool(i["fromHA"])),
+        "resubscribed" => HaResubscribed((int)Num(i["subscriptions"])),
         "fallbackDeadline" => HaCacheRule.FallbackDeadline(OptNum(i["downSince"]), Num(i["after"]), Bool(i["hasLocation"])),
         "checkDelay" => HaCacheRule.CheckDelay(i["deadlines"]!.AsArray().Select(OptNum).ToArray(), Num(i["decidedAt"]), Num(i["now"])),
         _ => throw new UnknownFunction(fn),
@@ -700,6 +702,11 @@ public class ParityTests {
             var r = memory.Apply(url, entity, new HaRoom(Bool(s["lights"]), Num(s["bri"]), Num(s["sat"])), Bool(s["gone"]), at);
             return new JsonObject { ["lights"] = r.Lights, ["bri"] = r.Bri, ["sat"] = r.Sat, ["expires"] = memory.Expiry(url, entity) };
         }).ToArray());
+    }
+
+    static JsonNode HaResubscribed(int count) {
+        var subscriptions = new PushSubscriptions();
+        return new JsonArray(Enumerable.Range(0, count).Select(_ => (JsonNode)subscriptions.Subscribed()).ToArray());
     }
 
     static JsonNode HaLastAuto(JsonObject i) {

@@ -322,7 +322,8 @@ reported as a config problem and Home Assistant is not contacted until it is fix
 - **Room lights.** Unavailable can also mean a bulb switched off at the wall, so the last state is kept for only
   5 minutes, then the lights count as off.
 - **Sensors.** Home Assistant forgets the states Daylit posted when it restarts, so Daylit sends them again after
-  an outage, and after the push connection drops, or the computer wakes or changes network, and reconnects. With
+  an outage, and each time the push connection subscribes again (after a drop, a wake, a network change, a pause,
+  Automatic off or a config reload). With
   push updates off, a restart shorter than one poll is not noticed: the sensor comes back with the next change.
 
 ### Clouds: a daylight sensor

@@ -44,6 +44,12 @@ public enum HACacheRule {
     /// as a bulb switched off at the wall, and only the second one lasts.
     public static let lightsHoldSeconds: Double = 300
 
+    /// Whether an outage being timed belongs to another server now, or to none: after a reload that names another
+    /// address, or leaves Home Assistant as the source (`fromHA` false), the new server gets its own minute.
+    public static func outageStale(oldURL: String?, newURL: String?, fromHA: Bool) -> Bool {
+        !fromHA || address(oldURL) != address(newURL)
+    }
+
     /// When the sun takes over in this outage (Unix seconds); nil with no outage or no location to compute it from.
     public static func fallbackDeadline(downSince: Double?, after: Double, hasLocation: Bool) -> Double? {
         guard hasLocation, let downSince else { return nil }

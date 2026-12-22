@@ -759,6 +759,11 @@ final class ParityTests: XCTestCase {
             let r = HACacheRule.lastAuto(value: isNull(i["value"]) ? nil : bool(i["value"]), savedKey: optStr(i["savedKey"]),
                                          url: optStr(i["url"]), entity: optStr(i["entity"]))
             return ["value": r.value.map { $0 as Any } ?? NSNull(), "migrate": r.migrate] as [String: Any]
+        case "outageStale":
+            return HACacheRule.outageStale(oldURL: optStr(i["oldURL"]), newURL: optStr(i["newURL"]), fromHA: bool(i["fromHA"]))
+        case "resubscribed":
+            var subscriptions = PushSubscriptions()
+            return (0..<int(i["subscriptions"])).map { _ in subscriptions.subscribed() }
         case "fallbackDeadline":
             return HACacheRule.fallbackDeadline(downSince: optNum(i["downSince"]), after: num(i["after"]),
                                                 hasLocation: bool(i["hasLocation"])).map { $0 as Any } ?? NSNull()
