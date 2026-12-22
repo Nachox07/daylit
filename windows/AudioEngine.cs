@@ -84,7 +84,9 @@ sealed class AudioEngine {
     public void Tick(double now) {
         foreach (var g in Groups) {
             if (!g.Scheduler.HasPending) continue;
+            // A pick whose notification is still queued is reported first, so it cancels the decision it would otherwise be lost under.
             var seen = Directions.ToDictionary(d => d, g.DefaultUid);
+            foreach (var d in g.Scheduler.Lists.Keys) g.Scheduler.DefaultChanged(d, seen[d], now);
             foreach (var (d, decision) in g.Scheduler.Due(now)) Apply(g, d, decision, seen[d], now);
         }
     }
@@ -96,7 +98,7 @@ sealed class AudioEngine {
         var world = system.World();
         var reports = AudioPriority.Report(d, list, world);
         var at = g.Prefix + AudioPriority.Word(d);
-        foreach (var r in reports.Where(r => r.Why.StartsWith("ambiguous", StringComparison.Ordinal)))
+        foreach (var r in reports.Where(r => r.Why.StartsWith("ambiguous", StringComparison.Ordinal) || r.Why == AudioPriority.UsbUnknown))
             Note($"audio: {at} entry {r.Index + 1} \"{r.Label}\" skipped: {r.Why}");
         string? Name(string? uid) => world.Devices(d).FirstOrDefault(x => x.Uid == uid)?.Name;
         var before = g.Roles.Select(r => system.DefaultUid(d, r)).ToList();
@@ -107,25 +109,34 @@ sealed class AudioEngine {
             return;
         }
         g.LastStay.Remove(d);
-        // Right before writing: the device may have gone since the decision was read.
-        if (world.Devices(d).All(x => x.Uid != dev.Uid)) return;
+        // This read is newer than the decision's: the same entry must still win with the same device, else decide again.
+        var again = AudioPriority.Decide(d, list, world, null);
+        if (again.Device?.Uid != dev.Uid || again.Entry != decision.Entry) { g.Scheduler.Retry(d, now); return; }
         if (before.All(x => x == dev.Uid)) return;
         // Someone else changed the default while this ran (its notification is queued behind us): that is their choice.
         if (AudioScheduler.Current(before) != defaultAtStart) return;
 
         string? error = null;
+        bool wrote = false, changedMeanwhile = false;
         for (int i = 0; i < g.Roles.Length; i++) {
             if (before[i] == dev.Uid) continue;
-            try { setter.SetDefault(dev.Uid, g.Roles[i]); } catch (Exception e) { error ??= e.Message; }
+            // Right before each write: anything but what was there, or the device being written, is someone else's choice.
+            var current = system.DefaultUid(d, g.Roles[i]);
+            if (current == dev.Uid) continue;
+            if (current != before[i]) { changedMeanwhile = true; break; }
+            try { setter.SetDefault(dev.Uid, g.Roles[i]); wrote = true; } catch (Exception e) { error ??= e.Message; }
         }
         // Read back: only what Windows kept counts.
         var after = g.Roles.Select(r => system.DefaultUid(d, r)).ToList();
         var written = AudioScheduler.Current(after);
-        if (written != AudioScheduler.Current(before) && written != null) g.Scheduler.WillWrite(d, written, now);   // the notifications come after this turn
+        // After a change by someone else with nothing written, its notification is all there is: a choice, not Daylit's.
+        if ((wrote || !changedMeanwhile) && written != AudioScheduler.Current(before) && written != null) g.Scheduler.WillWrite(d, written, now);   // the notifications come after this turn
         var missed = g.Roles.Where((_, i) => after[i] != dev.Uid).ToList();
         var from = Name(before.FirstOrDefault(x => x != dev.Uid));
         var why = error ?? "Windows did not keep the change";
-        if (missed.Count == 0)
+        if (changedMeanwhile)
+            log($"audio: {at}: the default changed while Daylit was setting {dev.Name}; leaving it as it is");
+        else if (missed.Count == 0)
             log(AudioPriority.LogLine(d, from, dev, decision.Reason).Insert("audio: ".Length, g.Prefix));
         else if (missed.Count < g.Roles.Length)
             Note($"audio: {at}: {dev.Name} is the default for {Roles(g.Roles.Except(missed))} but not for {Roles(missed)} ({why}); not retrying");
@@ -141,7 +152,7 @@ sealed class AudioEngine {
         var world = system.World();
         var result = new JsonObject {
             ["host"] = world.Host, ["lidClosed"] = world.LidClosed,
-            ["usbAttached"] = new JsonArray(world.Usb.Order(StringComparer.Ordinal).Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()),
+            ["usbAttached"] = world.Usb is { } usb ? new JsonArray(usb.Order(StringComparer.Ordinal).Select(x => (JsonNode?)JsonValue.Create(x)).ToArray()) : null,
             ["inputs"] = Section(system, world, AudioDirection.Input, audio.List(AudioDirection.Input), [AudioRole.Console, AudioRole.Multimedia]),
             ["outputs"] = Section(system, world, AudioDirection.Output, audio.List(AudioDirection.Output), [AudioRole.Console, AudioRole.Multimedia]),
         };

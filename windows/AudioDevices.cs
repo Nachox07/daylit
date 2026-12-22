@@ -138,8 +138,8 @@ sealed class WindowsAudioSystem : IAudioSystem {
         } finally { PropVariantClear(ref v); }
     }
 
-    /// The vendor:product IDs of every USB device attached now, audio or not (`when.usb`).
-    HashSet<string> UsbAttached() {
+    /// The vendor:product IDs of every USB device attached now, audio or not (`when.usb`); null when Windows would not list them.
+    HashSet<string>? UsbAttached() {
         const uint flags = 0x1 /* FILTER_ENUMERATOR */ | 0x100 /* FILTER_PRESENT */;
         // The list can grow between the two calls (CR_BUFFER_SMALL): ask again.
         for (int attempt = 0; attempt < 3; attempt++) {
@@ -150,7 +150,7 @@ sealed class WindowsAudioSystem : IAudioSystem {
             if (status != 0x1A /* CR_BUFFER_SMALL */) break;
         }
         Note("audio: could not list the USB devices");
-        return [];
+        return null;
     }
 
     /// False when Windows would not report changes: then a choice made by hand could not be told from Daylit's own.

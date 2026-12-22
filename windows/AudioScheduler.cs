@@ -108,6 +108,9 @@ sealed class AudioScheduler {
 
     static HashSet<string> Uids(AudioDirection d, AudioWorld w) => w.Devices(d).Select(x => x.Uid).ToHashSet();
 
+    /// A decision that could not be applied because the facts moved under it: look again, after the usual settling.
+    public void Retry(AudioDirection d, double now) { if (lists.ContainsKey(d)) pending[d] = new Pending(now); }
+
     /// Daylit wrote this default: its own notification is not a manual choice.
     public void WillWrite(AudioDirection d, string uid, double now) => ownWrites.Add((d, uid, now));
 
@@ -165,7 +168,8 @@ sealed class AudioScheduler {
         if (conds.Any(c => c.Input != null)) devices.UnionWith(world.Inputs.Select(x => "in:" + x.Uid));
         if (conds.Any(c => c.Output != null)) devices.UnionWith(world.Outputs.Select(x => "out:" + x.Uid));
         static string Set(IEnumerable<string> s) => string.Join("\n", s.Distinct().Order(StringComparer.Ordinal));
-        return new AudioFacts(Set(devices), Set(world.Usb.Select(x => x.ToLowerInvariant()).Where(wanted.Contains)),
+        var usb = world.Usb is { } listed ? Set(listed.Select(x => x.ToLowerInvariant()).Where(wanted.Contains)) : wanted.Count > 0 ? "unknown" : "";
+        return new AudioFacts(Set(devices), usb,
                               d == AudioDirection.Input || conds.Any(c => c.Lid != null) ? world.LidClosed : null,
                               conds.Any(c => c.Host != null) ? MonitorMatch.Fold(world.Host) : null);
     }

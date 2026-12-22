@@ -1201,7 +1201,8 @@ window yet** (issue #192): edit the config file and check it with `--mic`.
 - **Built-in microphone.** Windows does not say which microphone is built in. Daylit counts any microphone on the computer's own sound
   hardware (HD Audio, Intel or SoundWire), so one plugged into the computer's own jack is skipped with the lid closed too. A built-in microphone that
   Windows lists as USB is not skipped: give its entry `"when": { "lid": "open" }`. A computer without a lid counts as open.
-- **USB.** `usb`, `usbAll` and `usbAbsent` look at every USB device attached, audio or not. No administrator rights are needed.
+- **USB.** `usb`, `usbAll` and `usbAbsent` look at every USB device attached, audio or not; if Windows cannot list
+  them, every entry with one of these conditions is skipped (the log and `--mic` say so). No administrator rights are needed.
 - **Setting the default is not an official Windows feature.** Daylit uses the undocumented interface other tools use (`IPolicyConfig`),
   so a Windows update could break it. Daylit then leaves the device alone and writes one line in the log; `--mic` shows `canSetDefault`
   (whether the interface loads; a dry run never calls it). If Windows takes one role and not the other, that is logged and not retried.

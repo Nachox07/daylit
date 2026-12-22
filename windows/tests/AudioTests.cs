@@ -582,7 +582,13 @@ sealed class FakeWindowsAudio : IAudioSystem, IAudioDefaultSetter {
     public readonly Dictionary<(AudioDirection, AudioRole), string> Defaults = [];
     public readonly List<(string uid, AudioRole role)> Writes = [];
     public readonly HashSet<AudioRole> Refused = [], Ignored = [];
-    public AudioWorld World() => W;
+    public Action? AfterWorld;                   // once, after the next world read: the facts move under a decision
+    public Action<AudioRole>? AfterWrite;        // something else acting between two writes
+    public AudioWorld World() {
+        var w = W;
+        var then = AfterWorld; AfterWorld = null; then?.Invoke();
+        return w;
+    }
     public string? DefaultUid(AudioDirection d, AudioRole r) => Defaults.GetValueOrDefault((d, r));
     public void SetDefault(string uid, AudioRole role) {
         Writes.Add((uid, role));
@@ -590,6 +596,7 @@ sealed class FakeWindowsAudio : IAudioSystem, IAudioDefaultSetter {
         if (Ignored.Contains(role)) return;
         var d = W.Inputs.Any(x => x.Uid == uid) ? AudioDirection.Input : AudioDirection.Output;
         Defaults[(d, role)] = uid;
+        AfterWrite?.Invoke(role);
     }
     public void All(AudioDirection d, string uid) { foreach (var r in Enum.GetValues<AudioRole>()) Defaults[(d, r)] = uid; }
 }
@@ -687,6 +694,64 @@ public class AudioEngineTests {
         public bool Armed;
         public AudioWorld World() { var w = inner.World(); if (Armed) { Armed = false; inner.All(AudioDirection.Input, "other"); } return w; }
         public string? DefaultUid(AudioDirection d, AudioRole r) => inner.DefaultUid(d, r);
+    }
+
+    [Fact] public void APickStillQueuedWhenTheSettleTimeEndsIsNotOverwritten() {
+        var t = Start(Lists()) + 60;
+        Notify(t);
+        win.Writes.Clear();
+        engine.Event(AudioEvent.Wake, t);
+        win.All(Input, "virtual");   // picked by hand; its notification has not been handled yet
+        engine.Tick(t + 1);
+        Assert.Empty(win.Writes);
+        engine.DefaultsMaybeChanged(t + 1.1);
+        engine.Tick(t + 30);
+        Assert.Empty(win.Writes);
+    }
+
+    [Fact] public void ARoleChangedBetweenTheTwoWritesIsLeftAlone() {
+        var other = UsbMic with { Uid = "other", Name = "Microphone (Other)" };
+        win.W = win.W with { Inputs = [UsbMic, Virtual, other] };
+        win.All(Output, "headset");
+        win.AfterWrite = role => { if (role == Console) win.Defaults[(Input, Multimedia)] = "other"; };
+        var t = Start(Lists());
+        Assert.Equal([("mic", Console)], win.Writes);
+        Notify(t + 0.1); engine.DefaultsMaybeChanged(t + 0.1); engine.Tick(t + 30);
+        Assert.Single(win.Writes);
+        Assert.Equal("other", win.DefaultUid(Input, Multimedia));
+        Assert.Equal("audio: input: the default changed while Daylit was setting Microphone (Example USB Mic); leaving it as it is", Assert.Single(log));
+    }
+
+    [Fact] public void ADecisionThatANewerReadNoLongerBacksIsNotWrittenAndIsMadeAgain() {
+        var c = new AudioConfig { Inputs = [Audio.Match("Example USB Mic", new AudioWhen { Usb = [Audio.Wave3] }), Audio.Match("Example Spare")] };
+        var spare = UsbMic with { Uid = "spare", Name = "Microphone (Example Spare)" };
+        win.W = win.W with { Inputs = [UsbMic, Virtual, spare], Usb = [Audio.Wave3] };
+        engine.Configure(c, 0);
+        win.AfterWorld = () => win.W = win.W with { Usb = [] };   // gone between the decision's read and the write's
+        engine.Tick(1);
+        Assert.Empty(win.Writes);
+        Assert.True(engine.HasPending);
+        engine.Tick(1.5);
+        Assert.Empty(win.Writes);   // the usual settling
+        engine.Tick(2);
+        Assert.Equal([("spare", Console), ("spare", Multimedia)], win.Writes);
+        Assert.False(engine.HasPending);
+    }
+
+    [Theory, InlineData("usb"), InlineData("usbAll"), InlineData("usbAbsent")]
+    public void AnUnreadableUsbListSatisfiesNoUsbCondition(string condition) {
+        string[] ids = [Audio.Wave3];
+        var when = new AudioWhen { Usb = condition == "usb" ? ids : null, UsbAll = condition == "usbAll" ? ids : null, UsbAbsent = condition == "usbAbsent" ? ids : null };
+        var c = new AudioConfig { Inputs = [Audio.Match("Example USB Mic", when), Audio.Match("Example Mixer")] };
+        win.W = win.W with { Usb = null };
+        win.All(Input, "other");
+        Start(c);
+        Assert.Equal([("virtual", Console), ("virtual", Multimedia)], win.Writes);   // the entry without a USB condition keeps working
+        Assert.Contains("audio: input entry 1 \"Example USB Mic\" skipped: the USB devices could not be read", log);
+        var mic = AudioEngine.DryRun(win, c);
+        Assert.Null(mic["usbAttached"]);
+        Assert.Equal("the USB devices could not be read", (string?)mic["inputs"]!["entries"]![0]!["why"]);
+        Assert.NotEqual(AudioScheduler.Facts(Input, c.List(Input), win.W), AudioScheduler.Facts(Input, c.List(Input), win.W with { Usb = [] }));
     }
 
     [Fact] public void ItOnlyWritesTheRoleThatDiffers() {

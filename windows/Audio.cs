@@ -138,7 +138,7 @@ sealed record AudioDevice(string Name, string Uid, AudioTransport Transport);
 sealed record AudioWorld {
     public IReadOnlyList<AudioDevice> Inputs { get; init; } = [];
     public IReadOnlyList<AudioDevice> Outputs { get; init; } = [];
-    public IReadOnlyCollection<string> Usb { get; init; } = [];   // attached vendor:product IDs, any case
+    public IReadOnlyCollection<string>? Usb { get; init; } = [];  // attached vendor:product IDs, any case; null when they could not be read
     public bool LidClosed { get; init; }                          // false on a computer without a lid
     public string Host { get; init; } = "";                       // this computer's name
     public IReadOnlyList<AudioDevice> Devices(AudioDirection d) => d == AudioDirection.Input ? Inputs : Outputs;
@@ -154,6 +154,9 @@ sealed record AudioDecision(AudioDevice? Device, int Entry, string Reason) {
 }
 
 static partial class AudioPriority {
+    /// Why an entry with a USB condition is skipped while the USB devices are unknown: an empty list would satisfy `usbAbsent`.
+    public const string UsbUnknown = "the USB devices could not be read";
+
     // MARK: config checks
 
     /// Every problem in the block (empty when fine); unknown keys are problems so a misspelling is not silently ignored.
@@ -211,7 +214,8 @@ static partial class AudioPriority {
     /// The first condition of `when` that does not hold, or null. `own` is the candidate's ID: a device never satisfies its own
     /// "another device is present" condition.
     static string? FailedCondition(AudioWhen w, AudioWorld world, string? own) {
-        var attached = Ids(world.Usb);
+        if (world.Usb == null && (w.Usb != null || w.UsbAll != null || w.UsbAbsent != null)) return UsbUnknown;
+        var attached = Ids(world.Usb ?? []);
         if (w.Usb is { } any && !attached.Overlaps(Ids(any))) return $"none of {string.Join(", ", any)} is attached";
         if (w.UsbAll is { } all && !Ids(all).IsSubsetOf(attached)) return $"not all of {string.Join(", ", all)} are attached";
         if (w.UsbAbsent is { } none && attached.Overlaps(Ids(none))) return $"one of {string.Join(", ", none)} is attached";
