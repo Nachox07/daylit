@@ -228,7 +228,7 @@ in the same place. On macOS Daylit also notices the change within a few seconds.
 | `builtIn` | macOS only: `false` hides the built-in screen's slider (shown while the lid is open; manual only, automatic mode never changes it). |
 | `sleepScreens` | `delay`: seconds *Sleep Screens* waits before sleeping the screens, 0 to 60 (default `5`); `wakeOnDevices`: `false` stops a keyboard or mouse that comes back from waking the screens (default `true`). Also Settings → General, [details](#sleeping-the-screens). |
 | `usbSwitch` | macOS only: the USB devices the gear menu, `⌃⌥⌘U` and `Daylit --usb` switch off and on together ([USB Power](#usb-power-macos)). Windows ignores it. The key keeps its old name so existing files keep working. |
-| `audio` | macOS only: two ordered lists, `inputs` and `outputs`; Daylit makes the first eligible entry of each the default input or output ([Audio devices](#audio-devices-macos)). A missing or empty list = Daylit never changes that default. Windows ignores it. |
+| `audio` | Two ordered lists, `inputs` and `outputs`; Daylit makes the first eligible entry of each the default input or output ([Audio devices](#audio-devices)). A missing or empty list = Daylit never changes that default. Windows also has an optional `audio.communications` with the same two lists. |
 | `tv` | macOS only: the TV mode screen size, refresh rate, dimming and grace time ([TV mode](#changing-the-screen-the-dimming-and-the-grace-time)). |
 
 Find the `match` text for your monitors with the built-in commands:
@@ -1121,9 +1121,9 @@ stays right when cables move. It is kept on this Mac in `~/Library/Application S
 - *Turn Off (Keep USB)* sits next to *Mirror* in the same pane: it takes the screen out of the desktop with a private macOS
   call so the monitor goes to standby with its USB hub on ([details](#turning-a-monitors-picture-off-and-keeping-its-usb-on)).
 
-## Audio devices (macOS)
+## Audio devices
 
-macOS does not always pick a usable microphone or speaker. A virtual input such as a mixer app's stays listed after its USB
+macOS and Windows do not always pick a usable microphone or speaker. A virtual input such as a mixer app's stays listed after its USB
 hardware loses power, so a silent input stays selected; the built-in microphone is cut in hardware with the lid closed; and using a
 Bluetooth headphone's mic drops its playback to the low-quality call codec. `audio` holds two independent ordered lists, and Daylit
 makes the first eligible entry of each the default input or output.
@@ -1146,9 +1146,9 @@ makes the first eligible entry of each the default input or output.
   the log and in `--mic`: use `=Name` or a `uid`.
 - `when` (optional; every condition given must hold): `usb` (any of these USB vendor:product IDs is attached), `usbAll` (all of them),
   `usbAbsent` (none of them), `input` or `output` (a device matching this name is present, say to use a noise filter only while the
-  headset is connected), `lid` (`"open"` or `"closed"`) and `host` (this computer's name as System Settings shows it, any case: one
-  iCloud config for several Macs). An unknown key in `audio`, an entry or `when` is a problem in `--check-config`.
-- Eligible means: the device is live with channels in that direction and one macOS lets be the default, its conditions hold (an `input` or `output` condition needs a different device), and it is not the built-in microphone
+  headset is connected), `lid` (`"open"` or `"closed"`) and `host` (this computer's name, any case: on macOS as System Settings shows it, on Windows as the `hostname`
+  command prints it; one iCloud config can then serve several Macs). An unknown key in `audio`, an entry or `when` is a problem in `--check-config`.
+- Eligible means: the device is live in that direction (on macOS with channels and one it lets be the default; on Windows an enabled, connected endpoint), its conditions hold (an `input` or `output` condition needs a different device), and it is not the built-in microphone
   with the lid closed. Virtual and aggregate devices count when an entry names them. With no eligible entry Daylit leaves the default alone.
 - **Bluetooth:** list Bluetooth headphones under `outputs` and leave them out of `inputs`, or put them below a wired mic. Using
   their mic puts them into the call codec, and playback gets worse too.
@@ -1156,27 +1156,57 @@ makes the first eligible entry of each the default input or output.
 Daylit looks at a list again at start, after a config change and after wake, and otherwise only when something that list depends on
 changed: a device of its direction came or went, a USB device it names attached or left, the lid or the computer's name it uses
 changed. Plugging in an unrelated USB device does nothing, so a choice you made in Sound settings stays. It decides one second after the
-last event, and never later than 8 s after the first event of a burst, however often a device flaps. The devices of your USB Power group
+last event, and never later than 8 s after the first event of a burst, however often a device flaps. On macOS, the devices of your USB Power group
 do not count as attached while Daylit knows that group is off (macOS keeps listing a powered-off device; Daylit re-reads the state every 30 s
 and after each switch, `--usb` included). A device powered off by something else and still listed by macOS may count as attached. If the
 default changes by itself while a decision is waiting (you or another app picked a device that was already there), that decision is dropped
 and stays dropped until something the list depends on changes again; a newly connected device that macOS selected does not count as a
 choice, and the list wins. A default device that dies makes Daylit look again. Daylit's own write starts nothing. It sets a default only
-when the pick differs, and writes one log line (`audio: input A → B (why)`) per change, none otherwise. A communications list inside
-`audio` is for Windows and is ignored here. A mistake in the `audio` block (a wrong type, an unknown key) turns only the audio feature off and
+when the pick differs, and writes one log line (`audio: input A → B (why)`) per change, none otherwise. A mistake in the `audio` block (a wrong type, an unknown key) turns only the audio feature off and
 is reported by `--check-config`; the rest of the config keeps working.
 
-`Daylit --mic` is a dry run of both lists: the devices, each entry with the device it found and whether it is eligible (and why not), and
-the device Daylit would pick. It changes nothing, runs no other program, and works without Daylit running (it cannot tell that a USB group is off).
+`Daylit --mic` (Windows: `Daylit.exe --mic | Out-String`) is a dry run of both lists: the devices, each entry with the device it found and whether it is eligible (and why not), and
+the device Daylit would pick. It changes nothing, runs no other program, and works without Daylit running (on macOS it cannot tell that a USB group is off).
 
-**Settings → Audio** edits the two lists without touching the file by hand. Each row shows the entry, the device it names now and
+**Settings → Audio** (macOS only so far) edits the two lists without touching the file by hand. Each row shows the entry, the device it names now and
 whether Daylit would use it (*In use*: the first usable entry; *Ready*; or *Skipped* with the same reason `--mic` gives). *Add a device…*
 lists the devices connected now and adds one as `match: "=<its exact name>"`; the arrow buttons move an entry and the minus button
 removes it. Each entry has one optional prerequisite, *Only while this USB device is connected*, a picker of the USB devices attached now
 that writes the `usb` condition. Anything else (`uid`, `usbAll`, `usbAbsent`, `input`, `output`, `lid`, `host`, `name`, several IDs in `usb`) is listed
 as set in the config file and stays exactly as written when you save. Like the other pages, edits wait for Save (they count as unsaved
 changes when you close the window, and Save asks about a list the file changed meanwhile); a list left empty is removed from the file, which
-switches that direction off. Saving a file that has comments is refused, as for USB Power: edit it with Open Config File. Windows has no Audio pane yet (issue #192).
+switches that direction off. Saving a file that has comments is refused, as for USB Power: edit it with Open Config File.
+
+### On Windows
+
+The same `inputs` and `outputs`, rules, reasons and log lines, with these differences. **There is no Audio pane in Windows' Settings
+window yet** (issue #192): edit the config file and check it with `--mic`.
+
+- **Roles.** Windows has three defaults in each direction. `inputs` and `outputs` set the *Default device* (the console and multimedia
+  roles). The *Default communication device*, which calls use, is left alone unless you add `audio.communications` with its own lists,
+  in the same entry shape. macOS ignores that block and everything in it.
+
+```json
+"audio": {
+  "inputs": [ { "match": "Example USB Mic" }, { "match": "=Microphone (Example Mixer)" } ],
+  "communications": {
+    "inputs": [ { "match": "Example Headset" } ]
+  }
+}
+```
+
+- **Names.** Windows names a device "form (device)", and the form is in your language: `Speakers (Example Headset)` in English,
+  `Altavoces (Example Headset)` in Spanish. `match` with the part inside (`Example Headset`) works in any language; `=` needs the whole
+  localized name; `uid` is exact and is the endpoint ID that `--mic` shows. The same device name can be both an input and an output.
+- **Built-in microphone.** Windows does not say which microphone is built in. Daylit counts any microphone on the computer's own sound
+  hardware (HD Audio, Intel or SoundWire), so one plugged into the computer's own jack is skipped with the lid closed too. A built-in microphone that
+  Windows lists as USB is not skipped: give its entry `"when": { "lid": "open" }`. A computer without a lid counts as open.
+- **USB.** `usb`, `usbAll` and `usbAbsent` look at every USB device attached, audio or not. No administrator rights are needed.
+- **Setting the default is not an official Windows feature.** Daylit uses the undocumented interface other tools use (`IPolicyConfig`),
+  so a Windows update could break it. Daylit then leaves the device alone and writes one line in the log; `--mic` shows `canSetDefault`
+  (whether the interface loads; a dry run never calls it). If Windows takes one role and not the other, that is logged and not retried.
+- **A default that goes away.** When the default device is unplugged or switched off, Windows picks another by itself; that is not a
+  choice of yours, and the list decides.
 
 ## TV mode for streaming (macOS)
 

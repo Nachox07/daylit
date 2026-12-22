@@ -17,7 +17,7 @@ OTHER_FLAGS = {"--cask", "--clobber", "--ignore-missing", "--list-runtimes", "--
                "--ref", "--show-bin-path", "--zap"}
 # Inline code also names commands, values, runtime fields, and code symbols.
 OTHER_SPANS = set("""
-    add await camelCase colorcpl config.example.json config.json corrections.json
+    add await camelCase canSetDefault colorcpl hostname config.example.json config.json corrections.json
     blind brightness cleared controllable daylight daylit.lock daylit.log ddc display
     false gamma.json hdr homeassistant ioreg kIOPMUserActiveLocal kill layouts.json
     list lowerCamelCase m1ddc manual native none notes null off offset on path problems
@@ -92,7 +92,7 @@ def loader_paths(read, platform):
     swift = platform == "macOS"
     files = [CORE + name + ".swift" for name in ("Config", "Input", "Tuning", "UsbSwitch", "Audio", "TV")]
     fields = {}
-    for path in files if swift else ("windows/Config.cs", "windows/Input.cs"):
+    for path in files if swift else ("windows/Config.cs", "windows/Input.cs", "windows/Audio.cs"):
         fields.update(config_fields(read(path), swift, "TV" if path.endswith("/TV.swift") else None))
 
     def walk(kind, prefix=""):
@@ -167,8 +167,9 @@ def check(read):
     probe = set(paths(case["config"]))
     mac_only = {p for p in probe if p.split(".")[0] in case["macOnly"]}
     yield from config_doc_errors(example, probe, read("docs/setup.md") + "\n" + read("AGENTS.md"))
+    windows_only = {p for p in probe if any(p == w or p.startswith(w + ".") for w in case["windowsOnly"])}
     for platform in PLATFORMS:
-        expected = probe if platform == "macOS" else probe - mac_only
+        expected = probe - (windows_only if platform == "macOS" else mac_only)
         actual = loader_paths(read, platform)
         for path in sorted(expected - actual):
             yield f"{platform} config loader: missing {path}"

@@ -1,4 +1,4 @@
-// When Daylit looks at the default audio devices again, with no CoreAudio or timers (the app feeds it events and a clock, and the tests
+// When Daylit looks at the default audio devices again (windows/AudioScheduler.cs is the twin), with no CoreAudio or timers (the app feeds it events and a clock, and the tests
 // feed it a fake one). Rules:
 // - A list is looked at again only when a fact it depends on differs from the last decision: the devices of its direction (and of the other
 //   one when a condition names it), the USB IDs, the lid and the computer's name it mentions. A USB keyboard plugged in does not move a

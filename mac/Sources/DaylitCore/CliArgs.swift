@@ -12,7 +12,7 @@ public enum CliArgs {
 
     /// Every flag each app knows (scripts/check-doc-contracts.py compares these lines with the help and the docs).
     static let macFlags: Set<String> = ["--list-monitors", "--check-config", "--version", "--help", "-h", "--render-snapshots", "--compare-snapshots", "--render-chart-frames", "--tv", "--screen", "--display", "--usb", "--mic"]
-    static let windowsFlags: Set<String> = ["--list-monitors", "--check-config", "--version", "--help", "-h", "/?", "--render-snapshots", "--compare-snapshots", "--display"]
+    static let windowsFlags: Set<String> = ["--list-monitors", "--check-config", "--version", "--help", "-h", "/?", "--render-snapshots", "--compare-snapshots", "--display", "--mic"]
 
     /// The arguments without the ones the system adds at launch (macOS): `-psn_…` alone, `-NS…` and `-Apple…` with the
     /// value that follows. Only the leading ones go: the system puts them before anything else, so everything from the

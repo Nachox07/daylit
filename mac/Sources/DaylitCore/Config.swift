@@ -84,7 +84,7 @@ public struct Config: Decodable {
     public var tuned: Tuning { tuning ?? Tuning() }
     public var tv: TV.Config?           // macOS only: the TV mode screen, dimming and grace (TV.swift); Windows ignores it
     public var usbSwitch: UsbSwitchConfig?   // macOS only: USB devices switched off and on together (UsbSwitch.swift); Windows ignores it
-    public var audio: AudioConfig?      // macOS only: the default input and output are picked from these lists (Audio.swift); a missing list = Daylit never touches that default; Windows ignores it
+    public var audio: AudioConfig?      // macOS only: the default input and output are picked from these lists (Audio.swift); a missing list = Daylit never touches that default
     public var sleepScreens: SleepScreensConfig?   // the wait before Sleep Screens, and waking on a keyboard or mouse coming back
     public var turnOffTarget: String?   // the screen the Turn Off shortcut acts on, as a monitor's `match`; missing = the screen with the active window (TurnOffTarget)
     public var sleepDelay: Int { SleepScreensRule.delay(sleepScreens?.delay) }

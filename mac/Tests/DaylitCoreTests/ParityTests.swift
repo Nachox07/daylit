@@ -29,7 +29,7 @@ final class ParityTests: XCTestCase {
         "config-load.json": config, "config-edit.json": configEdit, "suggest.json": suggest, "ha-cache.json": haCache, "read-state.json": readState,
         "write-commit.json": writeCommitCase, "inputs.json": inputs, "volume.json": volume, "display-off.json": displayOff, "color.json": color, "dim-below.json": dimBelow, "soft-dim.json": softDim, "warmth.json": warmth,
         "motion.json": motion, "push-status.json": pushStatus, "shortcuts.json": shortcuts, "sleep-screens.json": sleepScreens,
-        "action-feedback.json": actionFeedback, "cli-args.json": cliArgs,
+        "action-feedback.json": actionFeedback, "cli-args.json": cliArgs, "audio.json": audioCases,
         "config-keys.json": configKeys, "token-destination.json": tokenDestination, "redirects.json": redirects, "config-roundtrip.json": configRoundTrip, "numeric-inputs.json": numericInputs,
     ]
 
@@ -437,7 +437,16 @@ final class ParityTests: XCTestCase {
         let (parsed, error) = Config.parse(try JSONSerialization.data(withJSONObject: input))
         let c = try XCTUnwrap(parsed, error ?? "config probe did not decode")
         XCTAssertNil(error)
-        XCTAssertTrue(same(input, configValues(c)), "decoded config: \(show(configValues(c)))")
+        // The Windows-only keys are ignored here: macOS decodes the config without them.
+        var expected = try XCTUnwrap(input as? [String: Any])
+        for path in (i["windowsOnly"] as? [String] ?? []) {
+            let keys = path.split(separator: ".").map(String.init)
+            XCTAssertEqual(keys.count, 2)
+            var block = try XCTUnwrap(expected[keys[0]] as? [String: Any])
+            XCTAssertNotNil(block.removeValue(forKey: keys[1]))
+            expected[keys[0]] = block
+        }
+        XCTAssertTrue(same(expected, configValues(c)), "decoded config: \(show(configValues(c)))")
         let (source, sourceError) = c.resolvedSource()
         XCTAssertNil(sourceError)
         return ["source": String(describing: source), "sleepDelay": c.sleepDelay, "wakeOnDevices": c.wakeOnDevices]
@@ -574,6 +583,38 @@ final class ParityTests: XCTestCase {
             let kind: ShortcutKeyKind = ["escape": .escape, "tab": .tab, "modifier": .modifier][str(i["key"])] ?? .other
             return ShortcutRecording.classify(kind, ctrl: bool(i["ctrl"]), alt: bool(i["alt"]), shift: bool(i["shift"]), meta: bool(i["meta"]),
                                               altCounts: bool(i["altCounts"])).rawValue
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
+
+    static func audioCases(_ fn: String, _ i: [String: Any]) throws -> Any {
+        func decode<T: Decodable>(_ type: T.Type, _ value: Any?) throws -> T {
+            try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: value ?? NSNull(), options: .fragmentsAllowed))
+        }
+        if fn == "validate" { return AudioPriority.validate(try decode(AudioConfig.self, i["audio"])) }
+        let d: AudioDirection = str(i["direction"]) == "input" ? .input : .output
+        func device(_ v: Any?) throws -> AudioDevice {
+            let o = try XCTUnwrap(v as? [String: Any])
+            return AudioDevice(name: str(o["name"]), uid: str(o["uid"]), transport: try XCTUnwrap(AudioTransport(rawValue: str(o["transport"]))))
+        }
+        if fn == "logLine" { return AudioPriority.logLine(d, from: i["from"] as? String, to: try device(i["to"]), reason: str(i["reason"])) }
+        let list = try decode([AudioEntry].self, i["list"])
+        let w = try XCTUnwrap(i["world"] as? [String: Any])
+        let world = AudioWorld(inputs: try (w["inputs"] as? [Any] ?? []).map(device), outputs: try (w["outputs"] as? [Any] ?? []).map(device),
+                               usb: Set(w["usb"] as? [String] ?? []), lidClosed: (w["lidClosed"] as? NSNumber)?.boolValue ?? false, host: str(w["host"]))
+        let current = i["current"] as? String
+        switch fn {
+        case "report":
+            return AudioPriority.report(d, list: list, world: world).map {
+                ["device": $0.device.map { $0.uid as Any } ?? NSNull(), "eligible": $0.eligible, "why": $0.why] as [String: Any]
+            }
+        case "decide":
+            switch AudioPriority.decide(d, list: list, world: world, currentUID: current) {
+            case .use(let dev, let entry, let reason): return ["use": dev.uid, "entry": entry, "reason": reason] as [String: Any]
+            case .noChange(let reason): return ["noChange": reason]
+            }
+        case "stayLine":
+            return AudioPriority.stayLine(d, current: current, reports: AudioPriority.report(d, list: list, world: world)).map { $0 as Any } ?? NSNull()
         default: throw UnknownFunction(fn: fn)
         }
     }

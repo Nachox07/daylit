@@ -116,6 +116,8 @@ sealed partial class Controller {
         this.app = app;
         ui = app.Dispatcher;
         Load();
+        audio = new AudioController(ui);
+        audio.Configure(Cfg.Audio);
         LoadCorrections();
         panel = new Flyout(this);
         panel.IsVisibleChanged += (_, _) => { if (!panel.IsVisible) panelHidden = DateTime.UtcNow; };
@@ -188,8 +190,12 @@ sealed partial class Controller {
         foreach (var m in Mons) WantCaps(m);
         SyncWarmTimer();
         UpdateFixedKeys(force: true);
+        audio?.Configure(Cfg.Audio);
         Log.Write($"config: source {Source}" + (ConfigError != null ? $" — {ConfigError}" : ""));
     }
+
+    /// Default audio devices (AudioDevices.cs); its own events, no part of the tick.
+    AudioController? audio;
 
     static string? LevelsKey(MonitorHa? h) => HaCacheRule.LevelsKey(h?.Day, h?.BlindDown, h?.Night, h?.NightLights);
 
@@ -287,6 +293,7 @@ sealed partial class Controller {
         timer.Stop(); idleWatch.Stop(); offWatch.Stop(); warmTimer.Stop();
         if (push is { } p) { p.HealthChanged -= StartTimers; p.Update(null); push = null; }   // closing must not restart the timers or reopen
         WatchNetwork(false);
+        audio?.Dispose();
         SystemEvents.PowerModeChanged -= OnPower;
         SystemEvents.DisplaySettingsChanged -= OnDisplays;
         SystemEvents.UserPreferenceChanged -= OnPrefs;

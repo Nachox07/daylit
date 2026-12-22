@@ -73,6 +73,7 @@ sealed class Config {
     public HaConfig? HomeAssistant { get; set; }
     public MonitorConfig[]? Monitors { get; set; }
     public Tuning? Tuning { get; set; }
+    public AudioConfig? Audio { get; set; }     // the default input and output are picked from these lists (Audio.cs); a missing list = Daylit never touches that default
     public SleepScreensConfig? SleepScreens { get; set; }   // the wait before Sleep Screens, and waking on a keyboard or mouse coming back
     public string? TurnOffTarget { get; set; }   // the screen the Turn off shortcut acts on, as a monitor's `match`; missing = the screen with the active window (TurnOffTarget)
     [JsonIgnore] public int SleepDelay => SleepScreensRule.Delay(SleepScreens?.Delay);
@@ -122,7 +123,7 @@ sealed class Config {
         }
         var err = Validate(c);
         if (err != null) {   // keep what is safe: monitors and local settings; drop the source settings
-            var safe = new Config { PauseOnBattery = c.PauseOnBattery, CheckUpdates = c.CheckUpdates, SleepScreens = c.SleepScreens, TurnOffTarget = c.TurnOffTarget, Monitors = c.Monitors?.Where(m => !string.IsNullOrWhiteSpace(m?.Match)).ToArray() };
+            var safe = new Config { PauseOnBattery = c.PauseOnBattery, CheckUpdates = c.CheckUpdates, Audio = c.Audio, SleepScreens = c.SleepScreens, TurnOffTarget = c.TurnOffTarget, Monitors = c.Monitors?.Where(m => !string.IsNullOrWhiteSpace(m?.Match)).ToArray() };
             return (Resolve(safe, out _), err, Problem.Value);
         }
         var r = Resolve(c, out err);
@@ -290,7 +291,7 @@ static class MonitorMatch {
     public static string Fold(string s) => s.Trim().Normalize(System.Text.NormalizationForm.FormC).ToLowerInvariant().Normalize(System.Text.NormalizationForm.FormC);
 
     /// The name an exact entry stands for (`=LG HDR` gives `LG HDR`, may be empty), or null for an ordinary substring entry.
-    static string? ExactText(string? trimmedMatch) => trimmedMatch != null && trimmedMatch.StartsWith('=') ? trimmedMatch[1..].Trim() : null;
+    public static string? ExactText(string? trimmedMatch) => trimmedMatch != null && trimmedMatch.StartsWith('=') ? trimmedMatch[1..].Trim() : null;
 
     /// For `--check-config`: an entry whose match is part of several connected monitors' different names takes all of them, which is
     /// rarely meant. Names the monitors and the exact form that pins an entry to one of them. Read-only; nothing else uses the names.
