@@ -1,4 +1,4 @@
-// Default audio devices from ordered lists (macOS only, config key `audio`): keeps the default input and output on the first eligible
+// Default audio devices from ordered lists (config key `audio`; on Windows windows/AudioEngine.cs and AudioDevices.cs): keeps the default input and output on the first eligible
 // entry of their lists. The decisions are in DaylitCore/Audio.swift and when to decide in DaylitCore/AudioScheduler.swift. This file
 // reads the devices (CoreAudio), the attached USB devices (IOKit), the lid and the computer's name, listens for changes, and sets the
 // defaults. Without a list Daylit never touches that default.

@@ -10,7 +10,7 @@ enum CliDecision { App, Command, Usage }
 static class CliArgs {
     // Every flag each app knows (scripts/check-doc-contracts.py compares these lines with the help and the docs).
     static readonly HashSet<string> MacFlags = ["--list-monitors", "--check-config", "--version", "--help", "-h", "--render-snapshots", "--compare-snapshots", "--render-chart-frames", "--tv", "--screen", "--display", "--usb", "--mic"];
-    static readonly HashSet<string> WindowsFlags = ["--list-monitors", "--check-config", "--version", "--help", "-h", "/?", "--render-snapshots", "--compare-snapshots", "--display"];
+    static readonly HashSet<string> WindowsFlags = ["--list-monitors", "--check-config", "--version", "--help", "-h", "/?", "--render-snapshots", "--compare-snapshots", "--display", "--mic"];
 
     /// `windows` picks the commands of that app (the macOS twin drops the system's launch arguments first).
     public static CliDecision Classify(string[] args, bool windows = true) {

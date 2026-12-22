@@ -35,6 +35,7 @@ public class ParityTests {
         ["config-roundtrip.json"] = ConfigRoundTrip,
         ["numeric-inputs.json"] = NumericInputs,
         ["cli-args.json"] = CliArgsCases,
+        ["audio.json"] = AudioCases,
     };
 
     /// Catch fixtures that are missing or have no runner.
@@ -303,6 +304,31 @@ public class ParityTests {
                     ShortcutKeyAction.Ignore => "ignore", ShortcutKeyAction.RejectShift => "rejectShift", _ => "rejectNoModifier",
                 };
             }
+            default: throw new UnknownFunction(fn);
+        }
+    }
+
+    static JsonNode? AudioCases(string fn, JsonObject i) {
+        static AudioConfig Audio(JsonNode? n) => AudioConfig.Parse(JsonSerializer.SerializeToElement(n));
+        if (fn == "validate") return new JsonArray(AudioPriority.Validate(Audio(i["audio"])).Select(x => (JsonNode)x).ToArray());
+        var d = Str(i["direction"]) == "input" ? AudioDirection.Input : AudioDirection.Output;
+        static AudioDevice Device(JsonNode? n) => new(Str(n!["name"]), Str(n["uid"]), Enum.Parse<AudioTransport>(Str(n["transport"]), ignoreCase: true));
+        if (fn == "logLine") return AudioPriority.LogLine(d, OptStr(i["from"]), Device(i["to"]), Str(i["reason"]));
+        var list = Audio(new JsonObject { ["inputs"] = i["list"]!.DeepClone() }).List(AudioDirection.Input);
+        var w = i["world"]!.AsObject();
+        var world = new AudioWorld {
+            Inputs = w["inputs"]!.AsArray().Select(Device).ToList(), Outputs = w["outputs"]!.AsArray().Select(Device).ToList(),
+            Usb = w["usb"]!.AsArray().Select(Str).ToList(), LidClosed = Bool(w["lidClosed"]), Host = Str(w["host"]),
+        };
+        switch (fn) {
+            case "report":
+                return new JsonArray(AudioPriority.Report(d, list, world).Select(r => (JsonNode)new JsonObject {
+                    ["device"] = r.Device?.Uid, ["eligible"] = r.Eligible, ["why"] = r.Why }).ToArray());
+            case "decide":
+                var pick = AudioPriority.Decide(d, list, world, OptStr(i["current"]));
+                return pick.Device is { } dev ? new JsonObject { ["use"] = dev.Uid, ["entry"] = pick.Entry, ["reason"] = pick.Reason }
+                                              : new JsonObject { ["noChange"] = pick.Reason };
+            case "stayLine": return AudioPriority.StayLine(d, OptStr(i["current"]), AudioPriority.Report(d, list, world));
             default: throw new UnknownFunction(fn);
         }
     }

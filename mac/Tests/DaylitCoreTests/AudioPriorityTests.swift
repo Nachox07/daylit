@@ -180,6 +180,15 @@ final class AudioPriorityTests: XCTestCase {
         XCTAssertEqual(c?.problems(parseError: nil), [])
     }
 
+    func testCommunicationsContentIsNotCheckedOnMac() {
+        for comms in ["5", #"{"inputs":[{"wen":1}],"extra":true}"#, #"{"outputs":"AirPods"}"#] {
+            let (c, err) = parse(#"{"audio":{"inputs":[{"match":"x"}],"communications":\#(comms)}}"#)
+            XCTAssertNil(err, comms)
+            XCTAssertEqual(c?.audio?.inputs, [AudioEntry(match: "x")], comms)
+            XCTAssertEqual(c?.problems(parseError: nil), [], comms)
+        }
+    }
+
     func testUnknownKeysFailTheCheckWithoutDroppingTheConfig() {
         let (c, err) = parse(#"{"source":"off","audio":{"inputs":[{"match":"x","wen":{}, "when":{"usbb":["0fd9:0070"]}}],"extra":1}}"#)
         XCTAssertNil(err)

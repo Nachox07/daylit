@@ -25,6 +25,12 @@ static class Cli {
         var cmd = args[0].ToLowerInvariant();
         if (cmd == "--render-snapshots") return Snapshots.Render(args[1]);
         if (cmd == "--compare-snapshots") return Snapshots.Compare(args[1], args[2]);
+        if (cmd == "--mic") {   // reads only; needs no running app
+            var (report, why) = AudioController.DryRun();
+            if (report == null) Console.Error.WriteLine(why); else Console.Out.WriteLine(report);
+            Console.Out.Flush(); Console.Error.Flush();
+            return report == null ? 1 : 0;
+        }
         if (cmd == "--display") {
             // Putting the displays to sleep changes nothing Daylit has to undo, so it needs no running app.
             if (Win.SleepDisplays() is { } why) { Console.Out.WriteLine(why); Console.Out.Flush(); return 1; }
@@ -50,6 +56,7 @@ static class Cli {
           Daylit.exe --list-monitors  connected monitors as JSON (use "match" in config.json)
           Daylit.exe --check-config   validate %APPDATA%\Daylit\config.json
           Daylit.exe --version        the installed version
+          Daylit.exe --mic            dry run of the audio lists: each entry, whether it is eligible and why not, and the input and output Daylit would pick (changes nothing)
           Daylit.exe --display sleep  put every screen to sleep (the PC stays awake; move the mouse to wake them)
           Daylit.exe --render-snapshots <dir>               UI snapshots for the visual tests
           Daylit.exe --compare-snapshots <baseline> <dir>   compare them; exit 1 on a change
@@ -87,6 +94,7 @@ static class Cli {
         var displays = Native.ActiveDisplays().Where(d => !d.Internal).ToList();
         var problems = new List<string>();
         if (error != null) problems.Add(error);
+        if (cfg.Audio is { } audio) problems.AddRange(AudioPriority.Validate(audio));   // a bad block turns only audio off
         var lightsNotes = new List<string>();
         var monitors = (cfg.Monitors ?? []).Select(m => {
             var hit = displays.FirstOrDefault(d => ReferenceEquals(Mon.Match(d, cfg.Monitors), m));

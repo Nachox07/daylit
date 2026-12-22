@@ -1,11 +1,12 @@
 {
-  "about": "Non-default values must survive the production loaders. Windows deliberately ignores the listed macOS-only blocks and keys.",
+  "about": "Non-default values must survive the production loaders. Windows deliberately ignores the listed macOS-only blocks and keys, and macOS the Windows-only ones.",
   "cases": [
     {
       "name": "every documented config field retains its value",
       "fn": "configKeys",
       "in": {
-        "macOnly": ["builtIn", "ddcTool", "tv", "usbSwitch", "audio"],
+        "macOnly": ["builtIn", "ddcTool", "tv", "usbSwitch"],
+        "windowsOnly": ["audio.communications"],
         "config": {
           "source": "homeAssistant",
           "location": {"latitude": 51.481234, "longitude": -0.123456},
@@ -54,7 +55,11 @@
               {"name": "Example mic", "match": "=Example Mic", "when": {"usb": ["1234:5678"], "usbAll": ["1234:5678", "4321:8765"], "usbAbsent": ["1111:2222"], "input": "Example Headset", "output": "Example Speakers", "lid": "open", "host": "Example Mac"}},
               {"uid": "ExampleUID:input"}
             ],
-            "outputs": [{"name": "Example out", "match": "Example Headset", "uid": "ExampleUID:output", "when": {"usb": ["1234:5678"], "usbAll": ["1234:5678"], "usbAbsent": ["1111:2222"], "input": "Example Headset", "output": "Example Speakers", "lid": "closed", "host": "Example Mac"}}]
+            "outputs": [{"name": "Example out", "match": "Example Headset", "uid": "ExampleUID:output", "when": {"usb": ["1234:5678"], "usbAll": ["1234:5678"], "usbAbsent": ["1111:2222"], "input": "Example Headset", "output": "Example Speakers", "lid": "closed", "host": "Example Mac"}}],
+            "communications": {
+              "inputs": [{"name": "Example call", "match": "Example Headset", "uid": "ExampleUID:call", "when": {"usb": ["1234:5678"], "usbAll": ["1234:5678"], "usbAbsent": ["1111:2222"], "input": "Example Headset", "output": "Example Speakers", "lid": "open", "host": "Example PC"}}],
+              "outputs": [{"name": "Example call", "match": "Example Headset", "uid": "ExampleUID:call", "when": {"usb": ["1234:5678"], "usbAll": ["1234:5678"], "usbAbsent": ["1111:2222"], "input": "Example Headset", "output": "Example Speakers", "lid": "open", "host": "Example PC"}}]
+            }
           }
         }
       },

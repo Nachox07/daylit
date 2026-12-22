@@ -1,5 +1,5 @@
-// Default audio devices from ordered lists (macOS only; windows/ ignores the `audio` key for now). `audio.inputs` and `audio.outputs`
-// are two independent lists in config.json. Daylit makes the first eligible entry of each the default device whenever something
+// Default audio devices from ordered lists (windows/Audio.cs is the twin; tests/parity/audio.json holds the shared cases).
+// `audio.inputs` and `audio.outputs` are two independent lists in config.json. Daylit makes the first eligible entry of each the default device whenever something
 // relevant changed (a device came or went, a USB device attached or left, the lid moved, the Mac woke, the config changed, or
 // Daylit's own USB Power switch finished). An entry names a device (`match` as for a monitor, or an exact `uid`) and may carry
 // conditions (`when`), so a virtual input follows its real hardware, and the built-in mic is skipped with the lid closed (it is
