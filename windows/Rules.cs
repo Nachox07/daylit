@@ -386,6 +386,7 @@ static class HaTemplate {
             Sensor = Ok(m.Sensor), Day = Ok(m.Day), BlindDown = Ok(m.BlindDown), Night = Ok(m.Night), Set = Ok(m.Set), NightLights = Ok(m.NightLights) });
         string pos = h.Cover is { Length: > 0 } cv ? $"state_attr('{cv}','current_position') | float(-1)" : "100";
         string lights = h.Lights is { Length: > 0 } l ? $"is_state('{l}','on') | tojson" : "false | tojson";   // bare false renders as Python False
+        string lightsGone = h.Lights is { Length: > 0 } lg ? $"(not states['{lg}'] or states['{lg}'].state in ['unavailable', 'unknown']) | tojson" : "false | tojson";
         string bri = h.Lights is { Length: > 0 } l2 ? $"state_attr('{l2}','brightness') | float(0)" : "0";
         string sat = h.Lights is { Length: > 0 } l3 ? $"(state_attr('{l3}','hs_color') or [0, 100])[1] | float(100)" : "100";
         // A missing or unavailable entity renders null, not false: a typo or an outage must not look like "Automatic is off". states['…'] is None when missing.
@@ -403,6 +404,7 @@ static class HaTemplate {
             {"elev": {{ state_attr('{{{sun}}}','elevation') | float if state_attr('{{{sun}}}','elevation') is number else 'null' }},
              "pos": {{ {{{pos}}} }},
              "lights": {{ {{{lights}}} }},
+             "lightsGone": {{ {{{lightsGone}}} }},
              "auto": {{{auto}}},
              "m": [{{{mons_}}}],
              "bri": {{ {{{bri}}} }},
@@ -1041,11 +1043,89 @@ static class HaCacheRule {
     /// one Home Assistant is never sent to another, even with the same entity id.
     public static string? PendingKey(string? url, string? entity) => Entity(entity) is { } e ? (Address(url) ?? "") + "|" + e : null;
 
+    /// The saved last Automatic state, keyed like a pending choice. `savedKey` from before the key had the
+    /// address in it is the entity alone (an entity id never holds "|"): it is taken once for the server the
+    /// config names now, and `Migrate` says to save it again under the new key.
+    public static (bool? Value, bool Migrate) LastAuto(bool? value, string? savedKey, string? url, string? entity) {
+        if (value == null || savedKey == null || PendingKey(url, entity) is not { } key) return (null, false);
+        if (savedKey == key) return (value, false);
+        return savedKey == Entity(entity) ? (value, true) : (null, false);
+    }
+
+    /// How long lights that became unavailable keep their last state: Home Assistant starting up looks the same
+    /// as a bulb switched off at the wall, and only the second one lasts.
+    public const double LightsHoldSeconds = 300;
+
+    /// Whether an outage being timed belongs to another server now, or to none: after a reload that names another
+    /// address, or leaves Home Assistant as the source (`fromHa` false), the new server gets its own minute.
+    public static bool OutageStale(string? oldUrl, string? newUrl, bool fromHa) => !fromHa || Address(oldUrl) != Address(newUrl);
+
+    /// When the sun takes over in this outage (Unix seconds); null with no outage or no location to compute it from.
+    public static double? FallbackDeadline(double? downSince, double after, bool hasLocation) =>
+        hasLocation && downSince is double since ? since + after : null;
+
+    /// Seconds until the one check to schedule, or null for none. A deadline at or before `decidedAt` (when a tick
+    /// or the check itself last looked) is done with; one that passed since, as in a sleep, is due at once.
+    public static double? CheckDelay(IReadOnlyList<double?> deadlines, double decidedAt, double now) {
+        var next = deadlines.Where(d => d > decidedAt).Min();
+        return next is double due ? Math.Max(0, due - now) : null;
+    }
+
     /// A monitor's level helpers as one key for Stale: [day, blindDown, night, nightLights]; null when it has none.
     public static string? LevelsKey(string? day, string? blindDown, string? night, string? nightLights) {
         var parts = new[] { day, blindDown, night, nightLights }.Select(e => Entity(e) ?? "").ToArray();
         return parts.All(p => p == "") ? null : string.Join("|", parts);
     }
+}
+
+/// The last good value of each monitor level helper in this run, by server address and entity. While Home
+/// Assistant starts it answers with helpers missing or `unavailable` (-1 in a row): the value seen before stands
+/// in, so the monitors do not jump to the local numbers.
+sealed class HaLevelMemory {
+    readonly Dictionary<string, double> seen = new();
+
+    /// `row` with those gaps filled; `entities` are the helpers behind [day, blindDown, night, nightLights].
+    public double[] Apply(double[] row, string? url, IReadOnlyList<string?> entities) {
+        var o = (double[])row.Clone();
+        for (int i = 0; i < Math.Min(o.Length, entities.Count); i++) {
+            if (HaCacheRule.PendingKey(url, entities[i]) is not { } key) continue;
+            if (o[i] >= 0) seen[key] = o[i]; else if (seen.TryGetValue(key, out var v)) o[i] = v;
+        }
+        return o;
+    }
+}
+
+/// The room lights as Home Assistant reports them.
+record struct HaRoom(bool Lights, double Bri, double Sat);
+
+/// The last room lights seen in this run, by server address and entity. Unavailable lights keep them for
+/// HaCacheRule.LightsHoldSeconds, then count as off.
+sealed class HaLightsMemory {
+    readonly Dictionary<string, HaRoom> seen = new();
+    readonly Dictionary<string, double> goneSince = new();
+
+    /// What this answer's lights count as; `gone` when Home Assistant has no value for the entity.
+    public HaRoom Apply(string? url, string? entity, HaRoom reported, bool gone, double now) {
+        if (HaCacheRule.PendingKey(url, entity) is not { } key) return reported;
+        if (!gone) { seen[key] = reported; goneSince.Remove(key); return reported; }
+        if (!goneSince.TryGetValue(key, out var since)) goneSince[key] = since = now;
+        if (!seen.TryGetValue(key, out var last)) return reported;
+        if (now - since < HaCacheRule.LightsHoldSeconds) return last;
+        seen[key] = reported;   // time is up: off from here on, with nothing more to wait for
+        return reported;
+    }
+
+    /// The last state while Home Assistant does not answer; null when none was seen.
+    public bool? Held(string? url, string? entity, double now) {
+        if (HaCacheRule.PendingKey(url, entity) is not { } key || !seen.TryGetValue(key, out var last)) return null;
+        if (goneSince.TryGetValue(key, out var since) && now - since >= HaCacheRule.LightsHoldSeconds) return false;
+        return last.Lights;
+    }
+
+    /// When unavailable lights that were on turn off; null when nothing is waiting to.
+    public double? Expiry(string? url, string? entity) =>
+        HaCacheRule.PendingKey(url, entity) is { } key && seen.TryGetValue(key, out var last) && last.Lights
+            && goneSince.TryGetValue(key, out var since) ? since + HaCacheRule.LightsHoldSeconds : null;
 }
 
 /// How often the SDR white level is written while a slider or key keeps asking: each change makes Windows

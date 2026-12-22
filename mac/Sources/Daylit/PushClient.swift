@@ -44,8 +44,13 @@ import DaylitCore
     private var lastPath: String?
     private var waitingForPath = false   // the network went away: reconnect when it is back
 
-    init(tick: @escaping () -> Void, lastTick: @escaping () -> Date, daylightLimit: @escaping () -> Double) {
+    /// Subscribed again (PushSubscriptions): Home Assistant may have restarted meanwhile.
+    private let recovered: () -> Void
+    private var subscriptions = PushSubscriptions()
+
+    init(tick: @escaping () -> Void, recovered: @escaping () -> Void, lastTick: @escaping () -> Date, daylightLimit: @escaping () -> Double) {
         self.tick = tick
+        self.recovered = recovered
         self.lastTick = lastTick
         self.daylightLimit = daylightLimit
     }
@@ -148,6 +153,7 @@ import DaylitCore
                     self.setupTask?.cancel()
                     self.healthy = true
                     Log.write(PushRule.connectedLine(t.entities.count))
+                    if self.subscriptions.subscribed() { self.recovered() }
                     self.startPing(ws, c)
                 case .event(let ids):
                     self.request(ids, t)

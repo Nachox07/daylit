@@ -41,7 +41,7 @@ screen can stay until you log out or restart). Nothing runs while there is no vi
 | **Sun** | your latitude and longitude | the sun's height, computed on your computer |
 | **Home Assistant** | a URL and a token | the sun, a blind and the room lights; levels tunable from your dashboards |
 
-With Home Assistant and a location, Daylit uses the sun when Home Assistant is unreachable, keeping the last levels and blind position Home Assistant gave, so a network blip doesn't move the screens.
+With Home Assistant and a location, Daylit uses the sun when Home Assistant is unreachable, keeping the last levels and blind position Home Assistant gave, so a network blip doesn't move the screens. While Home Assistant is starting up again, a level helper it has no value for yet keeps its last one too.
 
 ## At a glance
 
@@ -151,6 +151,12 @@ the panel asks *Send the token there?* with **Use** and **Not now**; the questio
 new token name when both changed. The Settings window's *Test connection* sends the token only to the approved address:
 an address typed there is tried without it until you save it
 ([details](docs/setup.md#security-notes)).
+
+**When Home Assistant is away or restarting.** The sun takes over after 60 seconds without an answer (with a `location`),
+checked at that moment whatever the polling interval is, or as soon as the computer wakes if it slept past it. When
+Home Assistant answers again, a level helper without a value keeps the last one it gave, unavailable room lights keep
+their last state for 5 minutes and then count as off, and the sensors Daylit publishes are sent again
+([details](docs/setup.md#when-home-assistant-is-away-or-restarting)).
 
 Settings → *Automatic* draws all of this for today, with handles to choose when full brightness starts
 and when night starts, and shows each step with the numbers right now

@@ -83,6 +83,7 @@ sealed partial class Controller {
     readonly Osd osd = new();
     readonly HotkeyWindow keys;
     readonly DispatcherTimer warmTimer = new() { Interval = TimeSpan.FromSeconds(5) };   // evening warmth: local, follows the sun, runs with no source too
+    readonly DispatcherTimer haCheck = new();   // one shot: SyncHaCheck
     readonly DispatcherTimer timer = new(), idleWatch = new() { Interval = TimeSpan.FromSeconds(2) };
     DateTime panelHidden;
     bool busy, again, wasHere = true, wasIdle;
@@ -134,6 +135,7 @@ sealed partial class Controller {
         RegisterShortcuts();
 
         timer.Tick += (_, _) => _ = Tick("timer");
+        haCheck.Tick += (_, _) => { haCheck.Stop(); haDecidedAt = Math.Max(haDecidedAt, Secs(DateTime.UtcNow)); _ = Tick("outage check"); };
         warmTimer.Tick += (_, _) => ApplyWarmth();   // started by SyncWarmTimer only while a monitor has warmth
         offWatch.Tick += (_, _) => CheckScreensOff();
         WatchScreensOff(extend: true);   // screens a crashed run left off that are not back yet
@@ -150,6 +152,7 @@ sealed partial class Controller {
         push = new PushClient(ui, () => _ = Tick("push"), () => lastTick, () => TokenGate.Allows(Cfg.HomeAssistant) ? HAClient.Token ?? Cred.Read(Cfg.TokenName) : null,   // null: nothing stored or the address not approved (wait); "": stored but unreadable (push retries on backoff)
                               () => Win.OnBattery, () => PushRule.DaylightLimit(Win.OnBattery, Cfg.Tuned));
         push.HealthChanged += StartTimers;
+        push.Recovered += () => { if (quitting) return; PublishAgain(); _ = Tick("push recovered"); };
         StartTimers();
         StartUpdateChecks();
         _ = Tick("start");
@@ -166,10 +169,13 @@ sealed partial class Controller {
         generation++;
         // A removed or changed entity (or another Home Assistant) must not keep its last state alive through an outage.
         var now = Cfg.HomeAssistant;
-        if (HaCacheRule.Stale(was?.Url, now?.Url, was?.Lights, now?.Lights)) lastHaLights = null;
         if (HaCacheRule.Stale(was?.Url, now?.Url, was?.Cover, now?.Cover)) lastHaPos = null;
         HAClient.Token = Source == Source.HomeAssistant ? Cred.ReadUsable(Cfg.TokenName) : null;
         HAClient.LastError = null;
+        haCheck.Stop();         // a check set under the old config; the reload's own tick sets it again if it still applies
+        if (HaCacheRule.OutageStale(was?.Url, now?.Url, Source == Source.HomeAssistant)) { haDownSince = null; haLoggedAt = null; lastHaError = null; }
+        // Taken over now, while the config still names the server it was saved on (HaCacheRule.LastAuto).
+        Settings.LastHaAuto(now?.Url, now?.AutoSwitch);
         TokenQuestion = null;   // the next tick asks again if the new config's address is still not approved
         AutoOn = Settings.Auto;
         lookDark = null; look.Reset();
@@ -196,6 +202,8 @@ sealed partial class Controller {
 
     /// Default audio devices (AudioDevices.cs); its own events, no part of the tick.
     AudioController? audio;
+
+    void PublishAgain() { foreach (var m in Mons) m.Published = null; }
 
     static string? LevelsKey(MonitorHa? h) => HaCacheRule.LevelsKey(h?.Day, h?.BlindDown, h?.Night, h?.NightLights);
 
@@ -290,7 +298,8 @@ sealed partial class Controller {
     public void QuitForUpdate() => Quit(false);
 
     void Quit(bool userQuit) {
-        timer.Stop(); idleWatch.Stop(); offWatch.Stop(); warmTimer.Stop();
+        quitting = true;
+        timer.Stop(); idleWatch.Stop(); offWatch.Stop(); warmTimer.Stop(); haCheck.Stop();
         if (push is { } p) { p.HealthChanged -= StartTimers; p.Update(null); push = null; }   // closing must not restart the timers or reopen
         WatchNetwork(false);
         audio?.Dispose();
@@ -337,6 +346,7 @@ sealed partial class Controller {
     /// is no automatic source.
     void StartTimers() {
         SyncPush();
+        SyncHaCheck();
         if (Source == Source.Off || Paused) {
             if (Paused) recorder.DropAll();   // a change pending before the pause did not hold through it
             timer.Stop(); idleWatch.Stop(); return;
@@ -344,6 +354,23 @@ sealed partial class Controller {
         timer.Interval = TimeSpan.FromSeconds(PushRule.PollInterval(push?.Healthy == true, Win.OnBattery, Cfg.Tuned));
         timer.Start(); idleWatch.Start();
     }
+
+    /// The one check of an outage that does not wait for the poll (slow while push is healthy, or on battery):
+    /// when the sun is due to take over, and when unavailable room lights are due to count as off
+    /// (HaCacheRule.CheckDelay). It only ticks; the tick applies its own idle, pause and hand-set rules.
+    void SyncHaCheck() {
+        haCheck.Stop();
+        if (quitting || Source != Source.HomeAssistant || Paused) return;
+        var now = Secs(DateTime.UtcNow);
+        var delay = HaCacheRule.CheckDelay([
+            HaCacheRule.FallbackDeadline(haDownSince is { } since ? Secs(since) : null, Cfg.Tuned.HaFallbackSeconds, Cfg.Location != null),
+            haLights.Expiry(Cfg.HomeAssistant?.Url, Cfg.HomeAssistant?.Lights)], haDecidedAt, now);
+        if (delay is not double wait) return;
+        haCheck.Interval = TimeSpan.FromSeconds(Math.Max(0.1, wait));
+        haCheck.Start();
+    }
+
+    static double Secs(DateTime t) => (t - DateTime.UnixEpoch).TotalSeconds;
 
     /// The Settings window's live-updates line (PushRule.StatusLine) for what is running now.
     public string PushStatusLine() {
@@ -397,7 +424,7 @@ sealed partial class Controller {
 
     // SystemEvents may raise on another thread: always hop to the UI thread.
     void OnPower(object? s, PowerModeChangedEventArgs e) => ui.BeginInvoke(() => {
-        if (e.Mode == PowerModes.Resume) { displaysSettling = true; settleGen++; Gamma.TopologyChanged(); ForgetHandSet(); push?.ReconnectSoon("wake", 3); _ = Later(5000, "wake", ForgetContrast); }   // DDC needs a moment after wake
+        if (e.Mode == PowerModes.Resume) { displaysSettling = true; settleGen++; Gamma.TopologyChanged(); ForgetHandSet(); push?.ReconnectSoon("wake", 3); SyncHaCheck(); _ = Later(5000, "wake", ForgetContrast); }   // DDC needs a moment after wake
         else if (e.Mode == PowerModes.StatusChange) {   // plugged in / unplugged
             bool was = timer.IsEnabled;
             StartTimers();
@@ -1003,6 +1030,7 @@ sealed partial class Controller {
             busy = false;
             UpdateFixedKeys();   // a monitor that turned silent no longer takes input or volume commands
             SyncPush();   // Automatic (also from Home Assistant) and the monitors may have changed
+            SyncHaCheck();
             var on = Mons.Where(m => m.On).Select(m => $"{m.Label} {m.Cur}%");
             var tip = "Daylit · " + (on.Any() ? string.Join(" · ", on) : "no external monitor");
             tray.Text = tip.Length > 127 ? tip[..127] : tip;
@@ -1062,11 +1090,16 @@ sealed partial class Controller {
         bool keep = Source == Source.HomeAssistant;   // a sun-only config uses its own levels
         return new Inputs(Sun.Elevation(DateTimeOffset.UtcNow, l.Latitude, l.Longitude), keep ? lastHaPos ?? 100 : 100, false, 0, 100,
                           mons.Select(m => Chart.EffectiveLevels(m.LocalLevels, keep ? m.HaLevels : null)).ToArray(),
-                          keep ? Rules.AutomaticFallback(!string.IsNullOrWhiteSpace(Cfg.HomeAssistant?.AutoSwitch), Settings.LastHaAuto(Cfg.HomeAssistant?.AutoSwitch), Settings.Auto, Settings.PendingAuto(Cfg.HomeAssistant?.Url, Cfg.HomeAssistant?.AutoSwitch)?.Value) : null,   // an outage keeps the last Automatic state
+                          keep ? Rules.AutomaticFallback(!string.IsNullOrWhiteSpace(Cfg.HomeAssistant?.AutoSwitch), Settings.LastHaAuto(Cfg.HomeAssistant?.Url, Cfg.HomeAssistant?.AutoSwitch), Settings.Auto, Settings.PendingAuto(Cfg.HomeAssistant?.Url, Cfg.HomeAssistant?.AutoSwitch)?.Value) : null,   // an outage keeps the last Automatic state
                           keep && lastHaPos != null);
     }
     double? lastHaPos;
-    bool? lastHaLights;   // the room lights Home Assistant last gave: a monitor with nightLights keeps them while it is down
+    // The last good level helpers and room lights Home Assistant gave in this run, by server and entity: they fill
+    // the gaps of a partial recovery, and the lights stand while it is down.
+    readonly HaLevelMemory haLevelsSeen = new();
+    readonly HaLightsMemory haLights = new();
+    double haDecidedAt;       // Unix s of the last look at the outage deadlines (SyncHaCheck)
+    bool quitting;
 
     // MARK: light sensor
 
@@ -1371,22 +1404,35 @@ sealed partial class Controller {
                 }
                 lastHaError = message;
                 haDownSince ??= DateTime.UtcNow;
+                haDecidedAt = Secs(DateTime.UtcNow);
                 if (HaErrorRule.ShouldShow(HAClient.Transient, (haDownSince.Value - DateTime.UnixEpoch).TotalSeconds,
                                            (DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds))
                     Error ??= HAClient.LastError ?? "Cannot reach Home Assistant";
-                if (Cfg.Location != null && (DateTime.UtcNow - haDownSince.Value).TotalSeconds >= Cfg.Tuned.HaFallbackSeconds) s = SunInputs(mons);
+                if (HaCacheRule.FallbackDeadline(Secs(haDownSince.Value), Cfg.Tuned.HaFallbackSeconds, Cfg.Location != null) <= haDecidedAt) s = SunInputs(mons);
             }
         } else s = SunInputs(mons);
         // On battery since the wait for Home Assistant began: nothing automatic from this answer.
         if (Paused) { Subtitle = "Paused on battery"; recorder.DropAll(); foreach (var m in mons) m.Manual = false; ClearLive(); return; }
         var downFor = haDownSince is { } since ? (int)(DateTime.UtcNow - since).TotalMinutes : 0;
+        // A restarted Home Assistant forgets the states posted to it: publish them again after an outage.
+        if (!haDown && haDownSince != null) PublishAgain();
         if (!haDown) { haDownSince = null; haLoggedAt = null; }
         bool? autoFromHa = s?.Auto;
         if (!haDown && Source == Source.HomeAssistant && s != null) {
             if (s.HasBlind) s = s with { Pos = Rules.BlindPosition(s.Pos, lastHaPos) };
-            for (int i = 0; i < mons.Length && i < s.Levels.Length; i++) mons[i].HaLevels = s.FromHa is { } haRow && i < haRow.Length ? haRow[i] : s.Levels[i];
+            // A helper Home Assistant gives no value for keeps its last good one; FromHa stays what it answered.
+            haDecidedAt = Secs(DateTime.UtcNow);
+            var haUrl = Cfg.HomeAssistant?.Url;
+            var levels = s.Levels.ToArray();
+            for (int i = 0; i < mons.Length && i < levels.Length; i++) {
+                if (s.FromHa is not { } haRow || i >= haRow.Length) continue;
+                var h = mons[i].Spec?.HomeAssistant;
+                mons[i].HaLevels = haLevelsSeen.Apply(haRow[i], haUrl, [h?.Day, h?.BlindDown, h?.Night, h?.NightLights]);
+                levels[i] = Chart.EffectiveLevels(mons[i].LocalLevels, mons[i].HaLevels);
+            }
+            var room = haLights.Apply(haUrl, Cfg.HomeAssistant?.Lights, new HaRoom(s.Lights, s.Bri, s.Sat), s.LightsGone, haDecidedAt);
+            s = s with { Levels = levels, Lights = room.Lights, Bri = room.Bri, Sat = room.Sat };
             lastHaPos = s.HasBlind ? s.Pos : null;
-            lastHaLights = s.Lights;
             if (s.ElevReported) lastHaElev = (s.Elev, DateTime.UtcNow);   // a real sun reading only, never the night substitute for a missing entity
             // A choice made here and not shown by Home Assistant yet stands (an outage, a stale "on"): send it again.
             var autoEntityNow = Cfg.HomeAssistant?.AutoSwitch;
@@ -1394,9 +1440,14 @@ sealed partial class Controller {
             var pendingNow = Settings.PendingAuto(autoUrlNow, autoEntityNow);
             var verdict = Rules.AutoVerdictFor(s.Auto, pendingNow, readStarted);
             if (verdict.Pending != pendingNow) Settings.SetPendingAuto(verdict.Pending, autoUrlNow, autoEntityNow);
-            if (verdict.Push != null) await DeliverAuto();
+            if (verdict.Push != null) {
+                await DeliverAuto();
+                if (gen != generation) return;   // reloaded during the call
+                // Automatic may have been toggled during the call: the choice pending now decides, not the one from before.
+                verdict = Rules.AutoVerdictFor(s.Auto, Settings.PendingAuto(autoUrlNow, autoEntityNow), readStarted);
+            }
             autoFromHa = verdict.Auto;
-            if (verdict.Auto is bool seenAuto && Settings.LastHaAuto(autoEntityNow) != seenAuto) Settings.SetLastHaAuto(seenAuto, autoEntityNow);   // kept across restarts for the sun fallback
+            if (verdict.Auto is bool seenAuto && Settings.LastHaAuto(autoUrlNow, autoEntityNow) != seenAuto) Settings.SetLastHaAuto(seenAuto, autoUrlNow, autoEntityNow);   // kept across restarts for the sun fallback
             if (HaTemplate.NoValueNote(s.Missing) is { } gone) {
                 Error = HaTemplate.ProblemLine(ConfigError, s.Missing);
                 if (HaErrorRule.ShouldLog(gone, missingNoteShown, missingNoteLoggedAt is { } mt ? (double?)(mt - DateTime.UnixEpoch).TotalSeconds : null, (DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds)) {
@@ -1412,7 +1463,7 @@ sealed partial class Controller {
         s = ApplyLight(s, !haDown && Source == Source.HomeAssistant, out double light);
         // A switch Home Assistant has no value for leaves Automatic as it was, as in an outage.
         var autoEntity = Source == Source.HomeAssistant ? Cfg.HomeAssistant?.AutoSwitch : null;
-        AutoOn = Rules.AutomaticNow(!string.IsNullOrWhiteSpace(autoEntity), autoFromHa, Settings.LastHaAuto(autoEntity), Settings.Auto);
+        AutoOn = Rules.AutomaticNow(!string.IsNullOrWhiteSpace(autoEntity), autoFromHa, Settings.LastHaAuto(Cfg.HomeAssistant?.Url, autoEntity), Settings.Auto);
         double sun = Cfg.Tuned.Fraction(s.Elev);
         bool boost = s.Elev < Cfg.Tuned.LightsBoostSunBelow;
         // The Mac and this PC may share these monitors through input switching. Only the machine in
@@ -1432,6 +1483,7 @@ sealed partial class Controller {
         bool holdsChanged = false;
         var lightsUsed = new Dictionary<string, bool>();   // the room lights each monitor's target used (for the Settings chart)
         var linkedNow = new Dictionary<string, int>();   // linked followers: the level they land on (for the Settings chart)
+        var haLit = Source == Source.HomeAssistant ? haLights.Held(Cfg.HomeAssistant?.Url, Cfg.HomeAssistant?.Lights, Secs(DateTime.UtcNow)) : null;
         var order = li >= 0 ? new[] { li }.Concat(Enumerable.Range(0, mons.Length).Where(j => j != li)) : Enumerable.Range(0, mons.Length);
         foreach (int i in order) {
             // Reloaded (its own tick follows) or on battery since an earlier monitor's write or publish: no more automatic work.
@@ -1446,7 +1498,7 @@ sealed partial class Controller {
             if (m.Cur is not int c) continue;
             // In the sun fallback only a monitor with a nightLights level keeps the last lights state; the others count them as off.
             bool roomLit = Rules.RoomLights(s.Lights, !haDown && Source == Source.HomeAssistant,
-                                            Source == Source.HomeAssistant ? lastHaLights : null, Rules.NightLightsLevel(s.Levels[i]) != null);
+                                            haLit, Rules.NightLightsLevel(s.Levels[i]) != null);
             lightsUsed[m.Key] = roomLit;
             int target = Rules.Target(s.Levels[i], s.Pos, roomLit, sun, Cfg.Tuned, boost, light);
             var hold = new Hold(m.RemoteSeen, m.LastSet, m.LastTarget, m.Offset, m.OffsetSun, m.OffsetAt, m.RemoteValue);
@@ -1536,7 +1588,7 @@ sealed partial class Controller {
         IReadOnlyDictionary<string, double[]>? haLevels = Source == Source.HomeAssistant ? Live?.Levels : null;
         if (Source == Source.HomeAssistant && !haDown && s.FromHa is { } raw) {
             var fresh = new Dictionary<string, double[]>();
-            for (int i = 0; i < mons.Length && i < raw.Length; i++) fresh[mons[i].Key] = raw[i];
+            for (int i = 0; i < mons.Length && i < raw.Length; i++) fresh[mons[i].Key] = mons[i].HaLevels ?? raw[i];   // the levels in effect
             haLevels = fresh;
         }
         bool setHelper = Source == Source.HomeAssistant && !haDown && mons.Any(m => !string.IsNullOrWhiteSpace(m.Spec?.HomeAssistant?.Set));

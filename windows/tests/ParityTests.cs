@@ -701,8 +701,44 @@ public class ParityTests {
         "stale" => HaCacheRule.Stale(OptStr(i["oldURL"]), OptStr(i["newURL"]), OptStr(i["oldEntity"]), OptStr(i["newEntity"])),
         "pendingKey" => HaCacheRule.PendingKey(OptStr(i["url"]), OptStr(i["entity"])),
         "levelsKey" => HaCacheRule.LevelsKey(OptStr(i["day"]), OptStr(i["blindDown"]), OptStr(i["night"]), OptStr(i["nightLights"])),
+        "levels" => HaLevelsSteps(i),
+        "lights" => HaLightsSteps(i),
+        "lastAuto" => HaLastAuto(i),
+        "outageStale" => HaCacheRule.OutageStale(OptStr(i["oldURL"]), OptStr(i["newURL"]), Bool(i["fromHA"])),
+        "resubscribed" => HaResubscribed((int)Num(i["subscriptions"])),
+        "fallbackDeadline" => HaCacheRule.FallbackDeadline(OptNum(i["downSince"]), Num(i["after"]), Bool(i["hasLocation"])),
+        "checkDelay" => HaCacheRule.CheckDelay(i["deadlines"]!.AsArray().Select(OptNum).ToArray(), Num(i["decidedAt"]), Num(i["now"])),
         _ => throw new UnknownFunction(fn),
     };
+
+    static JsonNode HaLevelsSteps(JsonObject i) {
+        var memory = new HaLevelMemory();
+        return new JsonArray(i["steps"]!.AsArray().Select(n => (JsonNode)new JsonArray(
+            memory.Apply(Nums(n!["row"]), OptStr(n["url"]), [OptStr(n["day"]), OptStr(n["blindDown"]), OptStr(n["night"]), OptStr(n["nightLights"])])
+                .Select(v => (JsonNode)v).ToArray())).ToArray());
+    }
+
+    static JsonNode HaLightsSteps(JsonObject i) {
+        var memory = new HaLightsMemory();
+        return new JsonArray(i["steps"]!.AsArray().Select(n => {
+            var s = n!.AsObject();
+            string? url = OptStr(s["url"]), entity = OptStr(s["entity"]);
+            double at = Num(s["at"]);
+            if (Bool(s["ask"])) return (JsonNode?)memory.Held(url, entity, at);
+            var r = memory.Apply(url, entity, new HaRoom(Bool(s["lights"]), Num(s["bri"]), Num(s["sat"])), Bool(s["gone"]), at);
+            return new JsonObject { ["lights"] = r.Lights, ["bri"] = r.Bri, ["sat"] = r.Sat, ["expires"] = memory.Expiry(url, entity) };
+        }).ToArray());
+    }
+
+    static JsonNode HaResubscribed(int count) {
+        var subscriptions = new PushSubscriptions();
+        return new JsonArray(Enumerable.Range(0, count).Select(_ => (JsonNode)subscriptions.Subscribed()).ToArray());
+    }
+
+    static JsonNode HaLastAuto(JsonObject i) {
+        var (value, migrate) = HaCacheRule.LastAuto(OptBool(i["value"]), OptStr(i["savedKey"]), OptStr(i["url"]), OptStr(i["entity"]));
+        return new JsonObject { ["value"] = value, ["migrate"] = migrate };
+    }
 
     static JsonNode? ReadStateCases(string fn, JsonObject i) {
         var names = new Dictionary<string, ReadState> {

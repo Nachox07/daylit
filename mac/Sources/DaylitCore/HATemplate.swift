@@ -5,6 +5,7 @@ public struct HAState: Decodable {
     public let elev: Double?                // nil when the sun entity does not exist in Home Assistant
     public let pos: Double                  // the blind's position; -1 when Home Assistant has none (blind unavailable)
     public let lights: Bool
+    public let lightsGone: Bool             // the lights entity is missing or unavailable (lights is false then)
     public let auto: Bool?                  // nil when there is no autoSwitch
     public let bri: Double                  // room light brightness 0-255 (0 = unknown)
     public let sat: Double                  // its hs colour saturation (0 = white, ~60+ = warm)
@@ -15,7 +16,7 @@ public struct HAState: Decodable {
     /// setChanged is the set helper's last_changed (Unix seconds).
     public let m: [String: [Double]]
 
-    enum CodingKeys: String, CodingKey { case elev, pos, lights, auto, bri, sat, light, lightAge, lightUnit, m }
+    enum CodingKeys: String, CodingKey { case elev, pos, lights, lightsGone, auto, bri, sat, light, lightAge, lightUnit, m }
 
     /// Every number is kept to the range it can really have (HABounds): an absurd answer must not crash a
     /// conversion to Int or push a formula past what it was written for.
@@ -24,6 +25,7 @@ public struct HAState: Decodable {
         elev = try c.decodeIfPresent(Double.self, forKey: .elev).map(HABounds.elevation)
         pos = HABounds.position(try c.decode(Double.self, forKey: .pos))
         lights = try c.decode(Bool.self, forKey: .lights)
+        lightsGone = try c.decodeIfPresent(Bool.self, forKey: .lightsGone) ?? false
         auto = try c.decodeIfPresent(Bool.self, forKey: .auto)
         bri = HABounds.brightness(try c.decode(Double.self, forKey: .bri))
         sat = HABounds.saturation(try c.decode(Double.self, forKey: .sat))
@@ -68,6 +70,7 @@ public enum HATemplate {
                                                                               night: ok($0.night), set: ok($0.set), nightLights: ok($0.nightLights)) }) }
         let pos = ha.cover.map { "state_attr('\($0)','current_position') | float(-1)" } ?? "100"
         let lights = ha.lights.map { "is_state('\($0)','on') | tojson" } ?? "false | tojson"   // bare false renders as Python False
+        let lightsGone = ha.lights.map { "(not states['\($0)'] or states['\($0)'].state in ['unavailable', 'unknown']) | tojson" } ?? "false | tojson"
         // A missing or unavailable entity renders null, not false: a typo or an outage must not look like "Automatic is off". states['…'] is None when missing.
         let auto = ha.autoSwitch.map { "{{ is_state('\($0)','on') | tojson if states['\($0)'] and states['\($0)'].state not in ['unavailable', 'unknown'] else 'null' }}" } ?? "null"   // null outside {{ }}: Jinja has no null
         let sunId = ha.sun ?? "sun.sun"
@@ -88,6 +91,7 @@ public enum HATemplate {
         {"elev": \(elev),
          "pos": {{ \(pos) }},
          "lights": {{ \(lights) }},
+         "lightsGone": {{ \(lightsGone) }},
          "auto": \(auto),
          "bri": {{ \(bri) }},
          "sat": {{ \(sat) }},
