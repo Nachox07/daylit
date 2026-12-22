@@ -40,15 +40,18 @@ sealed class AudioPane(Action edited, AudioPageState? fixedState) {
         if (!open) { reader?.Dispose(); reader = null; return; }
         if (reader != null) return;
         try {
-            reader = new AudioPageReader(Root.Dispatcher, Read);
+            reader = new AudioPageReader(Root.Dispatcher, () => Read());
             Read();
         } catch (Exception e) { Log.Write("audio: " + e.Message); }
     }
 
-    void Read() {
-        if (reader == null) return;
-        try { state = reader.Read(); } catch (Exception e) { Log.Write("audio: " + e.Message); }
+    /// Reads the devices and shows them; false when they could not be read.
+    bool Read() {
+        if (reader == null) return fixedState != null;
+        bool read = true;
+        try { state = reader.Read(); } catch (Exception e) { Log.Write("audio: " + e.Message); read = false; }
         Update();
+        return read;
     }
 
     static TextBlock Warning(string text) => new() { Text = "\u26A0 " + text, TextWrapping = TextWrapping.Wrap, Foreground = Palette.Error };
@@ -203,7 +206,7 @@ sealed class AudioPane(Action edited, AudioPageState? fixedState) {
             var item = new MenuItem { Header = new TextBlock { Text = name } };   // a text block: an underscore in a name stays
             AutomationProperties.SetName(item, name);
             item.Click += (_, _) => {
-                draft.Add(d, device, present);
+                if (!Read() || !draft.AddChosen(d, device.Uid, state.World.Devices(d))) return;   // gone meanwhile: the page shows what is there now
                 Edited(() => lists[d].Add);
             };
             menu.Items.Add(item);

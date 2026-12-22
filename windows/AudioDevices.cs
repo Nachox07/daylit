@@ -237,6 +237,10 @@ sealed class AudioHardwareWatch : WF.NativeWindow, IDisposable {
 
     public AudioHardwareWatch(Action<bool> onLid, Action onUsb, Action<string> log) {
         this.onLid = onLid; this.onUsb = onUsb;
+        try { Register(log); } catch { Dispose(); throw; }   // a half-made watch has nobody to dispose it
+    }
+
+    void Register(Action<string> log) {
         CreateHandle(new WF.CreateParams { Parent = new IntPtr(-3) });   // HWND_MESSAGE
         lid = RegisterPowerSettingNotification(Handle, ref LidSwitch, 0 /* DEVICE_NOTIFY_WINDOW_HANDLE */);
         if (lid == IntPtr.Zero) log("audio: Windows would not report the lid; it counts as open");
@@ -267,7 +271,7 @@ sealed class AudioPageReader : IDisposable {
     readonly DispatcherTimer settle = new() { Interval = TimeSpan.FromMilliseconds(250) };   // one read for a burst of notifications
     readonly DispatcherTimer poll = new() { Interval = TimeSpan.FromSeconds(3) };            // only when Windows would not report changes
     readonly AudioNotifications client;
-    readonly AudioHardwareWatch hardware;
+    readonly AudioHardwareWatch? hardware;
     readonly bool watching;
     bool disposed;
 
@@ -276,9 +280,14 @@ sealed class AudioPageReader : IDisposable {
         settle.Tick += (_, _) => { settle.Stop(); changed(); };
         poll.Tick += (_, _) => changed();
         client = new AudioNotifications(ui, Later, Later);
-        watching = system.Watch(client);
-        hardware = new AudioHardwareWatch(closed => { system.LidClosed = closed; Later(); }, Later, Log.Write);
-        if (!watching) poll.Start();
+        try {
+            watching = system.Watch(client);
+            hardware = new AudioHardwareWatch(closed => { system.LidClosed = closed; Later(); }, Later, Log.Write);
+            if (!watching) poll.Start();
+        } catch {
+            Dispose();   // nobody else gets this object to dispose it: the registration would stay
+            throw;
+        }
     }
 
     public AudioPageState Read() {
@@ -291,7 +300,7 @@ sealed class AudioPageReader : IDisposable {
         disposed = true;
         settle.Stop(); poll.Stop();
         if (watching) system.Unwatch(client);
-        hardware.Dispose();
+        hardware?.Dispose();
         system.Release();
     }
 }

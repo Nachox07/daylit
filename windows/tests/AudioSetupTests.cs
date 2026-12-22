@@ -113,6 +113,20 @@ public class AudioSetupTests {
     }
 
     [Fact]
+    public void TheClickDecidesFromTheDevicesThereThen() {
+        AudioDevice chosen = new("Mic", "a", AudioTransport.Usb), namesake = new("mic", "b", AudioTransport.Usb);
+        var d = new AudioDraft("{}");
+        Assert.False(d.AddChosen(In, chosen.Uid, [namesake]));   // unplugged while the menu was open
+        Assert.False(d.AnyChanged);
+        Assert.False(d.Touched);
+        Assert.True(d.AddChosen(In, chosen.Uid, [chosen, namesake]));   // a namesake arrived: by uid
+        Assert.Equal("a", d.Entries(In)[0].Uid);
+        Assert.Null(d.Entries(In)[0].Match);
+        Assert.True(d.AddChosen(Out, chosen.Uid, [chosen]));
+        Assert.Equal("=Mic", d.Entries(Out)[0].Match);
+    }
+
+    [Fact]
     public void AnExactNameThatTwoDevicesShareStillOffersBoth() {
         AudioDevice[] present = [new("Mic", "a", AudioTransport.Usb), new("Mic", "b", AudioTransport.Usb)];
         var list = new AudioDraft("""{ "audio": { "inputs": [ { "match": "=Mic" } ] } }""").Entries(In);

@@ -185,6 +185,14 @@ sealed class AudioDraft {
         else Add(d, device.Name);
     }
 
+    /// The Add menu's click: `present` is read again then, as devices can come and go while the menu is open (a namesake arriving turns
+    /// `=Name` ambiguous). Nothing is added, and false returned, when the chosen endpoint is gone.
+    public bool AddChosen(AudioDirection d, string uid, IReadOnlyList<AudioDevice> present) {
+        if (present.FirstOrDefault(x => x.Uid == uid) is not { } device) return false;
+        Add(d, device, present);
+        return true;
+    }
+
     public void Remove(AudioDirection d, int i) => Edit(d, rows => { if (i >= 0 && i < rows.Count) rows.RemoveAt(i); });
 
     /// Moves an entry up (`by` -1) or down (+1); at an end nothing happens.
