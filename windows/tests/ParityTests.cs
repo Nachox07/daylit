@@ -318,7 +318,8 @@ public class ParityTests {
         var w = i["world"]!.AsObject();
         var world = new AudioWorld {
             Inputs = w["inputs"]!.AsArray().Select(Device).ToList(), Outputs = w["outputs"]!.AsArray().Select(Device).ToList(),
-            Usb = w["usb"]!.AsArray().Select(Str).ToList(), LidClosed = Bool(w["lidClosed"]), Host = Str(w["host"]),
+            Usb = w["usb"]?.AsArray().Select(Str).ToList(),
+            LidClosed = Bool(w["lidClosed"]), Host = Str(w["host"]),
         };
         switch (fn) {
             case "report":

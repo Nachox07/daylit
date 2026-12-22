@@ -113,10 +113,10 @@ public struct AudioDevice: Equatable, Sendable {
 public struct AudioWorld: Equatable, Sendable {
     public var inputs: [AudioDevice]
     public var outputs: [AudioDevice]
-    public var usb: Set<String>      // attached vendor:product IDs, any case
+    public var usb: Set<String>?     // attached vendor:product IDs, any case; nil when they could not be read
     public var lidClosed: Bool
     public var host: String          // this computer's name
-    public init(inputs: [AudioDevice] = [], outputs: [AudioDevice] = [], usb: Set<String> = [], lidClosed: Bool = false, host: String = "") {
+    public init(inputs: [AudioDevice] = [], outputs: [AudioDevice] = [], usb: Set<String>? = [], lidClosed: Bool = false, host: String = "") {
         self.inputs = inputs; self.outputs = outputs; self.usb = usb; self.lidClosed = lidClosed; self.host = host
     }
     func devices(_ d: AudioDirection) -> [AudioDevice] { d == .input ? inputs : outputs }
@@ -146,10 +146,14 @@ public enum AudioEvent: Equatable, Sendable {
 }
 
 public enum AudioPriority {
+    /// Why an entry with a USB condition is skipped while the USB devices are unknown: an empty list would satisfy `usbAbsent`.
+    public static let usbUnknown = "the USB devices could not be read"
+
     /// The USB IDs that count as attached: those IOKit lists, without the devices of Daylit's USB Power switch while it knows they are off
     /// (macOS keeps listing a device whose port was powered off). A device switched off by something else may still count as attached.
-    public static func attached(listed: Set<String>, switchDevices: [String], switchState: UsbState?) -> Set<String> {
-        guard switchState == .off else { return listed }
+    /// An unreadable list (nil) stays unknown.
+    public static func attached(listed: Set<String>?, switchDevices: [String], switchState: UsbState?) -> Set<String>? {
+        guard let listed, switchState == .off else { return listed }
         return listed.subtracting(ids(switchDevices))
     }
 
@@ -199,7 +203,8 @@ public enum AudioPriority {
     /// The first condition of `when` that does not hold, or nil. `own` is the candidate's UID: a device never satisfies its own
     /// "another device is present" condition.
     static func failedCondition(_ w: AudioWhen, _ world: AudioWorld, excluding own: String?) -> String? {
-        let attached = ids(Array(world.usb))
+        if world.usb == nil && (w.usb != nil || w.usbAll != nil || w.usbAbsent != nil) { return usbUnknown }
+        let attached = ids(Array(world.usb ?? []))
         if let u = w.usb, attached.isDisjoint(with: ids(u)) { return "none of \(u.joined(separator: ", ")) is attached" }
         if let u = w.usbAll, !ids(u).isSubset(of: attached) { return "not all of \(u.joined(separator: ", ")) are attached" }
         if let u = w.usbAbsent, !attached.isDisjoint(with: ids(u)) { return "one of \(u.joined(separator: ", ")) is attached" }

@@ -311,6 +311,73 @@ final class AudioSchedulerTests: XCTestCase {
         XCTAssertEqual(chosen(s.due(now: t + 1)[.input]), "bi")
     }
 
+    // Unplugging the default device: macOS moves the default to another one it already had, in either order with the device event.
+    func testMacOSFallbackFromAGoneDefaultIsNotAManualChoice() {
+        for defaultFirst in [true, false] {
+            let s = AudioScheduler(provider: sys)
+            sys.w.inputs = [builtIn, waveLink, sony]; sys.w.usb = [wave3]
+            sys.defaults[.input] = "wl"
+            s.configure(audio, now: 0); _ = s.due(now: 1)
+            let t: TimeInterval = 61
+            sys.w.inputs = [builtIn, sony]
+            sys.defaults[.input] = "sony-in"
+            if defaultFirst { XCTAssertFalse(s.defaultChanged(.input, uid: "sony-in", now: t)) }
+            s.event(.deviceList, now: t)
+            if !defaultFirst { XCTAssertFalse(s.defaultChanged(.input, uid: "sony-in", now: t)) }
+            XCTAssertEqual(chosen(s.due(now: t + 1)[.input]), "bi", "default first: \(defaultFirst)")
+        }
+    }
+
+    func testAHandPickWhileTheOldDeviceIsStillThereStaysAChoiceEvenWhenAnotherWentAway() {
+        sys.w.inputs = [builtIn, waveLink, sony]; sys.w.usb = [wave3]
+        sys.defaults[.input] = "wl"
+        var t = settled()
+        sys.w.inputs = [waveLink, sony]                 // another device went away, not the default
+        t += 60; s.event(.deviceList, now: t)
+        sys.defaults[.input] = "sony-in"
+        XCTAssertTrue(s.defaultChanged(.input, uid: "sony-in", now: t + 0.1))
+        XCTAssertTrue(s.due(now: t + 3).isEmpty)
+    }
+
+    func testAnUnreadableUsbListStaysUnknownAndMakesTheListLookAgain() {
+        XCTAssertNil(AudioPriority.attached(listed: nil, switchDevices: [wave3], switchState: .off))
+        XCTAssertNil(AudioPriority.attached(listed: nil, switchDevices: [wave3], switchState: .on))
+        XCTAssertNil(AudioPriority.attached(listed: nil, switchDevices: [], switchState: nil))
+        sys.w.inputs = [builtIn, waveLink]; sys.w.usb = [wave3]
+        var t = settled()
+        sys.defaults[.input] = "wl"
+        sys.w.usb = nil
+        t += 5; s.event(.usb, now: t)
+        XCTAssertEqual(chosen(s.due(now: t + 1)[.input]), "bi")
+    }
+
+    func testAPickStillQueuedWhenTheSettleTimeEndsCancelsTheDecision() {
+        sys.w.inputs = [builtIn, waveLink, sony]; sys.w.usb = [wave3]
+        sys.defaults[.input] = "wl"
+        var t = settled()
+        t += 60; s.event(.wake, now: t)
+        sys.defaults[.input] = "sony-in"                  // picked by hand; its notification has not been handled yet
+        let seen = s.reportDefaults(now: t + 1)
+        XCTAssertEqual(seen[.input] ?? nil, "sony-in")
+        XCTAssertNil(s.due(now: t + 1)[.input])
+        XCTAssertFalse(s.defaultChanged(.input, uid: "sony-in", now: t + 1.1))   // the queued notification changes nothing
+        XCTAssertNil(s.due(now: t + 30)[.input])
+    }
+
+    func testADecisionThatANewerReadNoLongerBacksIsNotWrittenAndIsMadeAgain() {
+        sys.w.inputs = [builtIn, waveLink]; sys.w.usb = [wave3]
+        s.configure(audio, now: 0)
+        guard case .use(let dev, let entry, _)? = s.due(now: 1)[.input] else { return XCTFail("expected a pick") }
+        XCTAssertTrue(s.stillWins(.input, device: dev, entry: entry, world: sys.w, now: 1))
+        XCTAssertFalse(s.hasPending)
+        sys.w.usb = []                                    // gone between the decision's read and the write's
+        XCTAssertFalse(s.stillWins(.input, device: dev, entry: entry, world: sys.w, now: 1))
+        XCTAssertTrue(s.hasPending)
+        XCTAssertNil(s.due(now: 1.5)[.input])             // the usual settling
+        XCTAssertEqual(chosen(s.due(now: 2)[.input]), "bi")
+        XCTAssertFalse(s.hasPending)
+    }
+
     func testAnUnrelatedEventBeforeTheFirstDecisionDoesNotMakeExistingDevicesNew() {
         sys.w.inputs = [builtIn, waveLink]; sys.w.outputs = []
         s.configure(audio, now: 0)

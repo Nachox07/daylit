@@ -98,10 +98,10 @@ enum AudioSystem {
         return AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, UInt32(MemoryLayout<AudioObjectID>.size), &v)
     }
 
-    /// The vendor:product IDs of the USB devices attached now (lowercase, `0fd9:0070`).
-    static func usbAttached() -> Set<String> {
+    /// The vendor:product IDs of the USB devices attached now (lowercase, `0fd9:0070`); nil when IOKit would not list them.
+    static func usbAttached() -> Set<String>? {
         var it: io_iterator_t = 0
-        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"), &it) == KERN_SUCCESS else { return [] }
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostDevice"), &it) == KERN_SUCCESS else { return nil }
         defer { IOObjectRelease(it) }
         var out = Set<String>()
         while case let s = IOIteratorNext(it), s != 0 {
@@ -329,29 +329,32 @@ enum AudioSystem {
     // MARK: deciding
 
     private func tick() {
-        let seen = Dictionary(uniqueKeysWithValues: [AudioDirection.input, .output].map { ($0, defaultUID($0)) })
+        let seen = scheduler.reportDefaults(now: now)
         let decisions = scheduler.due(now: now)
         if !scheduler.hasPending { settle?.invalidate(); settle = nil }
         guard !decisions.isEmpty else { return }
         for (d, decision) in decisions { apply(d, decision, defaultAtStart: seen[d] ?? nil) }
         watchAlive()
+        arm()   // a decision put back to be made again needs the timer, stopped above
     }
 
     private func apply(_ d: AudioDirection, _ decision: AudioDecision, defaultAtStart: String?) {
         guard let list = config?.list(d) else { return }
-        for r in AudioPriority.report(d, list: list, world: world()) where r.why.hasPrefix("ambiguous") {
+        let fresh = world()   // newer than the decision's read
+        for r in AudioPriority.report(d, list: list, world: fresh) where r.why.hasPrefix("ambiguous") || r.why == AudioPriority.usbUnknown {
             note("audio: \(d.rawValue) entry \(r.index + 1) \"\(r.label)\" skipped: \(r.why)")
         }
         let all = AudioSystem.devices(d)
-        guard case .use(let dev, _, let reason) = decision else {
+        guard case .use(let dev, let entry, let reason) = decision else {
             let current = AudioSystem.defaultID(d).flatMap { id in all.first { $0.id == id }?.device }
-            let line = AudioPriority.stayLine(d, current: current?.name, reports: AudioPriority.report(d, list: list, world: world()))
+            let line = AudioPriority.stayLine(d, current: current?.name, reports: AudioPriority.report(d, list: list, world: fresh))
             if let line { if lastStay[d] != line { lastStay[d] = line; Log.write(line) } } else { lastStay[d] = nil }
             return
         }
         lastStay[d] = nil
-        // Right before writing: the device may have gone, or stopped being selectable, since the decision was read.
-        guard let target = all.first(where: { $0.device.uid == dev.uid }), AudioSystem.selectable(target.id, d) else { return }
+        // Right before writing: the facts may have moved since the decision was read, and the device may have gone or stopped being selectable.
+        guard scheduler.stillWins(d, device: dev, entry: entry, world: fresh, now: now) else { return }
+        guard let target = all.first(where: { $0.device.uid == dev.uid }), AudioSystem.selectable(target.id, d) else { scheduler.retry(d, now: now); return }
         let current = AudioSystem.defaultID(d).flatMap { id in all.first { $0.id == id }?.device }
         if current?.uid == dev.uid { return }
         // Someone else changed the default while this ran (its notification is queued behind us): that is their choice, do not overwrite it.
@@ -374,7 +377,7 @@ enum MicClient {
             return 1
         }
         let world = AudioSystem.world()
-        var out: [String: Any] = ["host": world.host, "lidClosed": world.lidClosed, "usbAttached": world.usb.sorted()]
+        var out: [String: Any] = ["host": world.host, "lidClosed": world.lidClosed, "usbAttached": world.usb.map { $0.sorted() as Any } ?? NSNull()]
         for d in [AudioDirection.input, .output] {
             let list = audio.list(d)
             let all = AudioSystem.devices(d)
