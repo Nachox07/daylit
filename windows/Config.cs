@@ -372,7 +372,8 @@ sealed record ConfigChange(string[] Path, JsonNode? Value, string? MatchText = n
 
 /// A change that cannot be written without deciding: the file changed what the user changed. `Path` is the path joined with \u001f.
 /// `Group`: a monitors entry whose display now uses another entry (an entry was removed, or a more specific one added).
-sealed record ConfigConflict(string Label, string? Theirs, string? Mine, string Path, string? Group = null, bool Usb = false) {
+/// `Audio`: the file changed a list the window changed too (Settings → Audio).
+sealed record ConfigConflict(string Label, string? Theirs, string? Mine, string Path, string? Group = null, bool Usb = false, bool Audio = false) {
     /// What to tell the user: "Dell U2720Q night changed on disk to 35; yours is 20".
     public string Text => $"{Label} changed on disk to {Theirs ?? "nothing"}; yours is {Mine ?? "removed"}";
 }
@@ -417,7 +418,7 @@ static class SettingsRule {
     public static bool CanSave(string? problem, bool fileConflict) => problem == null && !fileConflict;
 }
 
-static class ConfigPatch {
+static partial class ConfigPatch {
     static readonly JsonDocumentOptions Read = new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
 
     /// The file's top-level object for a read-modify-write. No file (null) starts a new one. A file that exists but holds nothing
@@ -762,7 +763,8 @@ static class ConfigPatch {
     /// What the file now holds against what it held when the window loaded it, for every change: a difference is a conflict, unless the
     /// file already has the user's value. A monitor whose entry changed (removed, or a more specific one added) is one conflict for the
     /// monitor, not one per value. `usbDirty`: the USB Power selection has unsaved edits (macOS); usbSwitch changing in the file is a conflict too.
-    public static List<ConfigConflict> Conflicts(IReadOnlyList<ConfigChange> changes, string? baseline, string? current, bool usbDirty) {
+    /// `audioKeys`: the `audio` lists (`inputs`, `outputs`) with unsaved edits; the file having changed one of those is a conflict too.
+    public static List<ConfigConflict> Conflicts(IReadOnlyList<ConfigChange> changes, string? baseline, string? current, bool usbDirty, IReadOnlyList<string>? audioKeys = null) {
         var baseTree = TryRoot(baseline) ?? new JsonObject(); var cur = TryRoot(current) ?? new JsonObject();
         var result = new List<ConfigConflict>(); var seen = new HashSet<string>();
         static bool IsMonitor(ConfigChange c) => c.Path.Length == 3 && c.Path[0] == "monitors";
@@ -783,13 +785,14 @@ static class ConfigPatch {
         }
         if (usbDirty && !JsonNode.DeepEquals(Get(baseTree, "usbSwitch"), Get(cur, "usbSwitch")))
             result.Add(new ConfigConflict("USB Power", Text(Get(cur, "usbSwitch")), "your selection", "usbSwitch", Usb: true));
+        result.AddRange(AudioConflicts(baseline, current, audioKeys ?? []));
         return result;
     }
 
     /// The changes after the user's answer: `keepMine` writes them all (into the entry they were made for, creating it if it is gone);
     /// otherwise the changes the conflicts cover are left out and the file's values stay. A USB conflict is the caller's.
     public static List<ConfigChange> Resolve(IReadOnlyList<ConfigChange> changes, IReadOnlyList<ConfigConflict> conflicts, bool keepMine) =>
-        DropLoneFills(changes.Where(c => keepMine || !conflicts.Any(k => !k.Usb && (k.Group != null ? c.Path.Length == 3 && c.Path[0] == "monitors" && c.Path[1] == k.Group : k.Path == Join(c.Path)))).ToList());
+        DropLoneFills(changes.Where(c => keepMine || !conflicts.Any(k => !k.Usb && !k.Audio && (k.Group != null ? c.Path.Length == 3 && c.Path[0] == "monitors" && c.Path[1] == k.Group : k.Path == Join(c.Path)))).ToList());
 
     // A coordinate kept whole for an edit that was not written has nothing to be whole for.
     static List<ConfigChange> DropLoneFills(List<ConfigChange> list) =>

@@ -1,4 +1,4 @@
-// Settings → Audio (macOS only; the config key is `audio`): the two ordered lists Daylit picks the default microphone and speakers from.
+// Settings → Audio (the config key is `audio`; windows/AudioPane.cs is the twin): the two ordered lists Daylit picks the default microphone and speakers from.
 // Each row shows the device the entry names now and whether Daylit would use it, from the same check as `Daylit --mic`
 // (AudioPriority.report). The lists are a draft that lives in the Settings window (SettingsView.audio): an edit waits for the window's
 // Save, counts as an unsaved change when the window closes, and is written in the file's own text by ConfigPatch.setAudio, so what this

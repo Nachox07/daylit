@@ -78,6 +78,10 @@ sealed class WindowsAudioSystem : IAudioSystem {
     [DllImport("ole32")] static extern int PropVariantClear(ref PropVariant value);
     [DllImport("cfgmgr32", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_ID_List_SizeW(out uint length, string filter, uint flags);
     [DllImport("cfgmgr32", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_ID_ListW(string filter, [Out] char[] buffer, uint length, uint flags);
+    [DllImport("cfgmgr32", CharSet = CharSet.Unicode)] static extern int CM_Locate_DevNodeW(out uint node, string instanceId, uint flags);
+    [DllImport("cfgmgr32", CharSet = CharSet.Unicode)] static extern int CM_Get_DevNode_PropertyW(uint node, ref PropertyKey key, out uint type, [Out] byte[] buffer, ref uint size, uint flags);
+    static readonly PropertyKey Description = new() { Format = Device, Id = 2 };
+    static readonly PropertyKey BusReportedName = new() { Format = new("540B947E-8B40-45BC-A8A2-6A0B894CBDA2"), Id = 4 };
 
     readonly Action<string> log;
     readonly HashSet<string> told = [];
@@ -139,14 +143,38 @@ sealed class WindowsAudioSystem : IAudioSystem {
     }
 
     /// The vendor:product IDs of every USB device attached now, audio or not (`when.usb`); null when Windows would not list them.
-    HashSet<string>? UsbAttached() {
+    HashSet<string>? UsbAttached() => UsbInstances() is { } ids ? AudioPriority.UsbIds(ids) : null;
+
+    /// The USB devices attached now with the name they report, for Settings → Audio's prerequisite picker. Read-only.
+    public List<AudioUsbDevice> UsbDevices() => AudioSetup.UsbDevices((UsbInstances() ?? []).Select(id => (id, UsbName(id))));
+
+    /// The product name a device gives on the bus, else Windows' description of it.
+    static string? UsbName(string instanceId) {
+        if (CM_Locate_DevNodeW(out var node, instanceId, 0) != 0) return null;
+        foreach (var key in new[] { BusReportedName, FriendlyName, Description }) {
+            var k = key;
+            var buffer = new byte[1024];
+            uint size = (uint)buffer.Length;
+            if (CM_Get_DevNode_PropertyW(node, ref k, out var type, buffer, ref size, 0) == 0 && type == 0x12 /* DEVPROP_TYPE_STRING */)
+                if (System.Text.Encoding.Unicode.GetString(buffer, 0, (int)size).TrimEnd('\0') is { Length: > 0 } name) return name;
+        }
+        return null;
+    }
+
+    /// Lets go of the enumerator, for a short-lived reader.
+    public void Release() {
+        if (enumerator != null) Marshal.ReleaseComObject(enumerator);
+        enumerator = null;
+    }
+
+    string[]? UsbInstances() {
         const uint flags = 0x1 /* FILTER_ENUMERATOR */ | 0x100 /* FILTER_PRESENT */;
         // The list can grow between the two calls (CR_BUFFER_SMALL): ask again.
         for (int attempt = 0; attempt < 3; attempt++) {
             if (CM_Get_Device_ID_List_SizeW(out var length, "USB", flags) != 0) break;
             var buffer = new char[length];
             int status = CM_Get_Device_ID_ListW("USB", buffer, length, flags);
-            if (status == 0) return AudioPriority.UsbIds(new string(buffer).Split('\0', StringSplitOptions.RemoveEmptyEntries));
+            if (status == 0) return new string(buffer).Split('\0', StringSplitOptions.RemoveEmptyEntries);
             if (status != 0x1A /* CR_BUFFER_SMALL */) break;
         }
         Note("audio: could not list the USB devices");
@@ -229,6 +257,42 @@ sealed class AudioHardwareWatch : WF.NativeWindow, IDisposable {
         if (lid != IntPtr.Zero) { UnregisterPowerSettingNotification(lid); lid = IntPtr.Zero; }
         if (usb != IntPtr.Zero) { UnregisterDeviceNotification(usb); usb = IntPtr.Zero; }
         if (Handle != IntPtr.Zero) DestroyHandle();
+    }
+}
+
+/// What Settings → Audio reads while its page is open, and tells it when to read again. It has only the reading side, so it cannot set a
+/// default. Made, used and disposed on the UI thread.
+sealed class AudioPageReader : IDisposable {
+    readonly WindowsAudioSystem system = new(Log.Write);
+    readonly DispatcherTimer settle = new() { Interval = TimeSpan.FromMilliseconds(250) };   // one read for a burst of notifications
+    readonly DispatcherTimer poll = new() { Interval = TimeSpan.FromSeconds(3) };            // only when Windows would not report changes
+    readonly AudioNotifications client;
+    readonly AudioHardwareWatch hardware;
+    readonly bool watching;
+    bool disposed;
+
+    public AudioPageReader(Dispatcher ui, Action changed) {
+        void Later() { if (!disposed) { settle.Stop(); settle.Start(); } }   // a notification posted before Dispose may still arrive
+        settle.Tick += (_, _) => { settle.Stop(); changed(); };
+        poll.Tick += (_, _) => changed();
+        client = new AudioNotifications(ui, Later, Later);
+        watching = system.Watch(client);
+        hardware = new AudioHardwareWatch(closed => { system.LidClosed = closed; Later(); }, Later, Log.Write);
+        if (!watching) poll.Start();
+    }
+
+    public AudioPageState Read() {
+        string? Current(AudioDirection d) => AudioScheduler.Current([system.DefaultUid(d, AudioRole.Console), system.DefaultUid(d, AudioRole.Multimedia)]);
+        return new AudioPageState(system.World(), system.UsbDevices(), Current(AudioDirection.Input), Current(AudioDirection.Output));
+    }
+
+    public void Dispose() {
+        if (disposed) return;
+        disposed = true;
+        settle.Stop(); poll.Stop();
+        if (watching) system.Unwatch(client);
+        hardware.Dispose();
+        system.Release();
     }
 }
 

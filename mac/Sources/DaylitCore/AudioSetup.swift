@@ -1,4 +1,4 @@
-// Settings → Audio (macOS only; the config key is `audio`): the two ordered lists as the window edits them, with no CoreAudio or SwiftUI.
+// Settings → Audio (the config key is `audio`; windows/AudioSetup.cs is the twin): the two ordered lists as the window edits them, with no CoreAudio or SwiftUI.
 // The draft keeps every entry as the text the file has, so what the pane does not show (`uid`, `usbAll`, `usbAbsent`, `input`, `output`,
 // `lid`, `host`, unknown keys, `name`) is never rebuilt: it stays byte for byte as written. Only what the pane edits changes an entry's text:
 // its place in the list, whether it exists, and `when.usb`. Saving writes only the lists that changed, in the file's own text

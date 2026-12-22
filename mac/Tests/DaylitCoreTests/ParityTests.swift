@@ -30,6 +30,7 @@ final class ParityTests: XCTestCase {
         "write-commit.json": writeCommitCase, "inputs.json": inputs, "volume.json": volume, "display-off.json": displayOff, "color.json": color, "dim-below.json": dimBelow, "soft-dim.json": softDim, "warmth.json": warmth,
         "motion.json": motion, "push-status.json": pushStatus, "shortcuts.json": shortcuts, "sleep-screens.json": sleepScreens,
         "action-feedback.json": actionFeedback, "cli-args.json": cliArgs, "audio.json": audioCases,
+        "audio-setup.json": audioSetupCases,
         "config-keys.json": configKeys, "token-destination.json": tokenDestination, "redirects.json": redirects, "config-roundtrip.json": configRoundTrip, "numeric-inputs.json": numericInputs,
     ]
 
@@ -583,6 +584,55 @@ final class ParityTests: XCTestCase {
             let kind: ShortcutKeyKind = ["escape": .escape, "tab": .tab, "modifier": .modifier][str(i["key"])] ?? .other
             return ShortcutRecording.classify(kind, ctrl: bool(i["ctrl"]), alt: bool(i["alt"]), shift: bool(i["shift"]), meta: bool(i["meta"]),
                                               altCounts: bool(i["altCounts"])).rawValue
+        default: throw UnknownFunction(fn: fn)
+        }
+    }
+
+    static func audioSetupCases(_ fn: String, _ i: [String: Any]) throws -> Any {
+        func direction(_ v: Any?) -> AudioDirection { str(v) == "input" ? .input : .output }
+        func device(_ v: Any?) throws -> AudioDevice {
+            let o = try XCTUnwrap(v as? [String: Any])
+            return AudioDevice(name: str(o["name"]), uid: str(o["uid"]), transport: try XCTUnwrap(AudioTransport(rawValue: str(o["transport"]))))
+        }
+        func devices(_ v: Any?) throws -> [AudioDevice] { try (v as? [Any] ?? []).map(device) }
+        func list(_ v: Any?) throws -> [AudioEntry] { try JSONDecoder().decode([AudioEntry].self, from: JSONSerialization.data(withJSONObject: XCTUnwrap(v))) }
+        func draft() -> AudioDraft { AudioDraft(file: Data(str(i["file"]).utf8)) }
+        switch fn {
+        case "statuses":
+            let w = try XCTUnwrap(i["world"] as? [String: Any])
+            let world = AudioWorld(inputs: try devices(w["inputs"]), outputs: try devices(w["outputs"]), usb: Set(w["usb"] as? [String] ?? []),
+                                   lidClosed: (w["lidClosed"] as? NSNumber)?.boolValue ?? false, host: str(w["host"]))
+            let reports = AudioPriority.report(direction(i["direction"]), list: try list(i["list"]), world: world)
+            return AudioSetup.statuses(reports, currentUID: i["current"] as? String).map(\.text)
+        case "rows":
+            let d = draft()
+            return ["rows": d.rows(direction(i["direction"])).enumerated().map { n, r in
+                        ["title": AudioSetup.title(r.entry, index: n), "extras": AudioSetup.extras(r), "usbEditable": AudioSetup.usbEditable(r),
+                         "usb": AudioSetup.usbID(r.entry).map { $0 as Any } ?? NSNull()] as [String: Any] },
+                    "problem": d.problem != nil, "problems": d.problems().count] as [String: Any]
+        case "usbChoices":
+            let attached = (i["attached"] as? [[String: Any]] ?? []).map { AudioUsbDevice(id: str($0["id"]), name: str($0["name"])) }
+            return AudioSetup.usbChoices(attached: attached, current: i["current"] as? String).map { ["id": $0.id, "title": $0.title] }
+        case "addable":
+            return AudioSetup.addable(try devices(i["devices"]), list: try list(i["list"])).map(\.uid)
+        case "save":
+            var d = draft()
+            for o in i["ops"] as? [[String: Any]] ?? [] {
+                let dir = direction(o["direction"]), index = (o["index"] as? NSNumber)?.intValue ?? 0
+                switch str(o["op"]) {
+                case "add": d.add(dir, deviceName: str(o["name"]))
+                case "remove": d.remove(dir, at: index)
+                case "move": d.move(dir, at: index, by: (o["by"] as? NSNumber)?.intValue ?? 0)
+                case "usb": d.setUsb(dir, at: index, to: o["id"] as? String)
+                default: XCTFail("unknown op")
+                }
+            }
+            if !d.changed { return str(i["file"]) }
+            do { return String(decoding: try ConfigPatch.setAudio(d, in: Data(str(i["file"]).utf8)), as: UTF8.self) }
+            catch { return ["refused": true] }
+        case "conflicts":
+            return ConfigPatch.conflicts([], baseline: Data(str(i["base"]).utf8), current: Data(str(i["current"]).utf8), usbDirty: false,
+                                         audioKeys: i["keys"] as? [String] ?? []).map(\.label)
         default: throw UnknownFunction(fn: fn)
         }
     }

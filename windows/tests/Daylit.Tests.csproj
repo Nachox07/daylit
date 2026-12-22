@@ -24,6 +24,8 @@
     <Compile Include="../Audio.cs" Link="App/Audio.cs" />
     <Compile Include="../AudioScheduler.cs" Link="App/AudioScheduler.cs" />
     <Compile Include="../AudioEngine.cs" Link="App/AudioEngine.cs" />
+    <Compile Include="../AudioSetup.cs" Link="App/AudioSetup.cs" />
+    <Compile Include="../JsonTextEdit.cs" Link="App/JsonTextEdit.cs" />
     <Compile Include="../Gamma.cs" Link="App/Gamma.cs" />   <!-- the colour table code, on a fake display layer (GammaTests.cs); Display and Log are stubbed there -->
     <None Include="../../config.example.json" Link="config.example.json" CopyToOutputDirectory="PreserveNewest" />
     <!-- The shared cases both apps run (tests/parity; ParityTests.cs here, ParityTests.swift on macOS). -->

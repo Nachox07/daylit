@@ -66,6 +66,15 @@ static class Snapshots {
                 Save(Frame(settings.Detach(), 860, Palette.Solid, 8), Path.Combine(dir, $"settings-{pane.ToLowerInvariant()}-{mode}.png"));
                 settings.Close();
             }
+            // Settings → Audio: with no lists (made-up devices to add), then with both.
+            SettingsWindow.FixedAudio = AudioState;
+            var audioFile = Path.Combine(Path.GetDirectoryName(configFile)!, "settings-audio.json");
+            File.WriteAllText(audioFile, SettingsAudioJson);
+            foreach (var (name, file) in new[] { ("settings-audio-empty", configFile), ("settings-audio", audioFile) }) {
+                var audio = new SettingsWindow(new Controller(Config.Load(file).cfg, [Fake("LG 27UP850", 72, hdr: true)], ""), file, "audio");
+                Save(Frame(audio.Detach(), 860, Palette.Solid, 8), Path.Combine(dir, $"{name}-{mode}.png"));
+                audio.Close();
+            }
             // A config that parses but fails a check: Settings shows its banner and keeps Save off.
             var problemFile = Path.Combine(Path.GetDirectoryName(configFile)!, "settings-problem.json");
             File.WriteAllText(problemFile, SettingsProblemJson);
@@ -88,6 +97,23 @@ static class Snapshots {
                           "colorPreset": 5, "colorPresetDark": 8, "homeAssistant": { "day": "input_number.dell_day" } } ],
           "tuning": { "brightness": { "sunDay": 15 }, "theme": { "lightSunAbove": 6 } } }
         """;
+
+    const string SettingsAudioJson = """
+        { "audio": {
+            "inputs": [ { "name": "Desk mic", "match": "=Microphone (Example Mixer)", "when": { "usb": ["1234:5678"] } },
+                        { "match": "=Microphone (Example Webcam)", "when": { "usb": ["abcd:ef01"] } },
+                        { "match": "=Internal Microphone", "when": { "lid": "open" } } ],
+            "outputs": [ { "match": "Example Headset" }, { "match": "=Speakers (Example Monitor)" } ],
+            "communications": { "outputs": [ { "match": "Example Headset" } ] } } }
+        """;
+
+    static AudioPageState AudioState => new(
+        new AudioWorld {
+            Inputs = [new("Microphone (Example Mixer)", "in-mixer", AudioTransport.Usb), new("Internal Microphone", "in-internal", AudioTransport.BuiltIn)],
+            Outputs = [new("Speakers (Example Monitor)", "out-monitor", AudioTransport.Other), new("Headphones (Example Headset)", "out-headset", AudioTransport.Bluetooth)],
+            Usb = ["1234:5678"],
+        },
+        [new("1234:5678", "Example Mixer")], "in-mixer", "out-monitor");
 
     const string SettingsProblemJson = """
         { "source": "sun", "location": { "latitude": 51.48, "longitude": 0.00 },

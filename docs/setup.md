@@ -1186,19 +1186,20 @@ is reported by `--check-config`; the rest of the config keeps working.
 `Daylit --mic` (Windows: `Daylit.exe --mic | Out-String`) is a dry run of both lists: the devices, each entry with the device it found and whether it is eligible (and why not), and
 the device Daylit would pick. It changes nothing, runs no other program, and works without Daylit running (on macOS it cannot tell that a USB group is off).
 
-**Settings → Audio** (macOS only so far) edits the two lists without touching the file by hand. Each row shows the entry, the device it names now and
+**Settings → Audio** (macOS and Windows) edits the two lists without touching the file by hand. Each row shows the entry, the device it names now and
 whether Daylit would use it (*In use*: the first usable entry; *Ready*; or *Skipped* with the same reason `--mic` gives). *Add a device…*
 lists the devices connected now and adds one as `match: "=<its exact name>"`; the arrow buttons move an entry and the minus button
 removes it. Each entry has one optional prerequisite, *Only while this USB device is connected*, a picker of the USB devices attached now
-that writes the `usb` condition. Anything else (`uid`, `usbAll`, `usbAbsent`, `input`, `output`, `lid`, `host`, `name`, several IDs in `usb`) is listed
+that writes the `usb` condition. On Windows, when two connected devices of a list have the same name, *Add a device…* writes the chosen
+one's `uid` instead (with its name as the label), and the block's `communications` lists are not shown: one line says they are set in the
+config file. Anything else (`uid`, `usbAll`, `usbAbsent`, `input`, `output`, `lid`, `host`, `name`, several IDs in `usb`) is listed
 as set in the config file and stays exactly as written when you save. Like the other pages, edits wait for Save (they count as unsaved
 changes when you close the window, and Save asks about a list the file changed meanwhile); a list left empty is removed from the file, which
 switches that direction off. Saving a file that has comments is refused, as for USB Power: edit it with Open Config File.
 
 ### On Windows
 
-The same `inputs` and `outputs`, rules, reasons and log lines, with these differences. **There is no Audio pane in Windows' Settings
-window yet** (issue #192): edit the config file and check it with `--mic`.
+The same `inputs` and `outputs`, rules, reasons, log lines and Settings → Audio page, with these differences.
 
 - **Roles.** Windows has three defaults in each direction. `inputs` and `outputs` set the *Default device* (the console and multimedia
   roles). The *Default communication device*, which calls use, is left alone unless you add `audio.communications` with its own lists,

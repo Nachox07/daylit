@@ -272,6 +272,9 @@ sealed class SettingsWindow : Window {
         panes.Add(("automatic", "Automatic", "\uE706", Color.FromRgb(0xF7, 0x8C, 0x1E), automaticPane));
         panes.Add(("homeAssistant", "Home Assistant", "ha", Color.FromRgb(0x18, 0xBC, 0xF2), haPane));
         panes.Add(("appearance", "Appearance", "\uE771", Color.FromRgb(0x6E, 0x5B, 0xD6), appearancePane));
+        audioPane = new AudioPane(() => { if (status.Text != ImmediateNote) Say("", false); UpdateFooter(); }, FixedAudio);
+        Closed += (_, _) => audioPane.Open(false);
+        panes.Add(("audio", "Audio", "\uE767", Color.FromRgb(0xE5, 0x48, 0x4D), Pane(audioPane.Root)));
         panes.Add(("shortcuts", "Keyboard shortcuts", "\uE765", Color.FromRgb(0x2E, 0xB8, 0x8A), BuildShortcutsPane()));
         panes.Add(("general", "General", "\uE713", Color.FromRgb(0x8A, 0x8A, 0x8A), generalPane));
         foreach (var p in panes) {
@@ -336,6 +339,10 @@ sealed class SettingsWindow : Window {
     string loadedBase = "";   // the pages' text as Load left it
     readonly Dictionary<string, (string Core, string Profile, string Preset)> loadedRows = new();   // each monitor card as it was loaded (monitors come and go while the window is open); the pickers separately: they fill in later
     string? baselineText;   // the file as the window last loaded it, card by card: what each edited value is compared with
+    AudioDraft audio = new();   // the Audio lists being edited: saved by the one Save, like the other pages
+    AudioPane audioPane = null!;
+    /// Snapshots: made-up audio devices; otherwise the page reads Windows while it is open.
+    public static AudioPageState? FixedAudio;
 
     // Narrator can change the checked state without raising Click.
     void OnToggle(CheckBox box, Action<bool> apply) {
@@ -367,7 +374,8 @@ sealed class SettingsWindow : Window {
 
     void RebaseRows() { loadedRows.Clear(); foreach (var r in rows) loadedRows[r.mon.Key] = RowSignature(r.mon.Key); }
     bool RowDirty(string key) => !loadedRows.TryGetValue(key, out var l) || l != RowSignature(key);
-    bool Dirty => loadedBase != "" && (BaseSignature() != loadedBase || rows.Any(r => RowDirty(r.mon.Key)));
+    bool SettingsDirty => loadedBase != "" && (BaseSignature() != loadedBase || rows.Any(r => RowDirty(r.mon.Key)));
+    bool Dirty => SettingsDirty || (loadedBase != "" && audio.AnyChanged);
     bool CanSave => SettingsRule.CanSave(loadProblem, conflict != Conflict.None);
 
     /// The color pickers fill in after the window opens (profiles and presets are read in the background): that is not an edit.
@@ -652,6 +660,7 @@ sealed class SettingsWindow : Window {
         var p = panes.First(x => x.key == key);
         paneTitle.Text = p.title;
         paneHost.Content = p.content;
+        audioPane.Open(key == "audio");
         if (status.Text == ImmediateNote || status.Text.StartsWith("This page applies")) status.Text = "";   // a message of another kind stays
         UpdateFooter();
     }
@@ -776,11 +785,11 @@ sealed class SettingsWindow : Window {
         return new StackPanel { Orientation = Orientation.Horizontal, Children = { line, notes } };
     }
 
-    static TextBlock Hint(string t) => new() { Text = t, TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.75, Margin = new Thickness(0, 4, 0, 0) };
+    internal static TextBlock Hint(string t) => new() { Text = t, TextWrapping = TextWrapping.Wrap, FontSize = 12, Opacity = 0.75, Margin = new Thickness(0, 4, 0, 0) };
 
     static Style? AccentStyle() => Application.Current?.TryFindResource("AccentButtonStyle") as Style;
 
-    static FrameworkElement Card(string? title, params UIElement[] children) {
+    internal static FrameworkElement Card(string? title, params UIElement[] children) {
         var stack = new StackPanel();
         foreach (var c in children) stack.Children.Add(c);
         var card = new Border { Child = stack, CornerRadius = new CornerRadius(8), Padding = new Thickness(16, 12, 16, 12),
@@ -966,6 +975,8 @@ sealed class SettingsWindow : Window {
         loadProblem = loadError != null && (opened != null ? Config.Parse(opened).problem is Config.Problem.Json or Config.Problem.Value : File.Exists(path)) ? loadError : null;
         conflict = Conflict.None;
         Populate(c);
+        audio = new AudioDraft(opened);
+        audioPane.Show(audio);
         status.Text = opened != null && ConfigPatch.HasComments(opened) ? "Saving removes the comments in config.json." : "";
         status.Foreground = Palette.Secondary;
         SourceChanged();
@@ -1249,7 +1260,7 @@ sealed class SettingsWindow : Window {
     /// reason in the footer, when a typed value is not valid or the file cannot be read.
     SavePlan? MakePlan() {
         var changes = new List<ConfigChange>();
-        if (Dirty) {
+        if (SettingsDirty) {
             var edit = BuildEdit(report: true);
             if (edit == null) return null;
             if (loadedEdit == null) { Say("config.json did not load cleanly, so there is nothing to compare your edits with. Reload shows it.", true); return null; }
@@ -1259,7 +1270,7 @@ sealed class SettingsWindow : Window {
         string? now;
         try { now = File.Exists(path) ? File.ReadAllText(path) : null; }
         catch (Exception e) { Say("config.json could not be read: " + e.Message + "; nothing was saved", true); return null; }
-        var conflicts = now == opened ? [] : ConfigPatch.Conflicts(changes, baselineText, now, usbDirty: false);
+        var conflicts = now == opened ? [] : ConfigPatch.Conflicts(changes, baselineText, now, usbDirty: false, audio.ChangedKeys);
         return new SavePlan(changes, conflicts, now);
     }
 
@@ -1288,9 +1299,14 @@ sealed class SettingsWindow : Window {
         if (p == null) return;
         var changes = Settle(p);
         if (changes == null) return;
+        // "Use the file's": those lists are the file's as it is now; the other keeps its edits.
+        if (answered is { KeepMine: false } && p.Conflicts.Where(c => c.Audio).Select(c => c.Path.Split('\u001f')[1]).ToList() is { Count: > 0 } dropped) {
+            audio.UseFile(dropped, p.Newest);
+            audioPane.Show(audio);
+        }
         try {
-            if (changes.Count > 0) {
-                var text = ConfigPatch.ApplyChanges(changes, p.Newest);
+            bool audioSaved = audio.AnyChanged;
+            if (ConfigPatch.SaveText(changes, audio, p.Newest) is { } text) {
                 string? again = File.Exists(path) ? File.ReadAllText(path) : null;
                 if (again != p.Newest) { answered = null; Say("config.json changed while it was being saved. Nothing was written; Save again to check it.", true); return; }
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -1298,7 +1314,7 @@ sealed class SettingsWindow : Window {
                 File.WriteAllText(tmp, text);
                 File.Move(tmp, path, overwrite: true);
             }
-            Log.Write($"settings: saved config.json ({changes.Count} change{(changes.Count == 1 ? "" : "s")})");
+            Log.Write($"settings: saved config.json ({changes.Count} change{(changes.Count == 1 ? "" : "s")}{(audioSaved ? ", Audio" : "")})");
             // An address typed in this window is approved for the token, but only if that is what the file holds now (a "keep the file's" answer may have dropped it).
             if (TokenDestinationRule.UrlToApprove(haUrl.Text, haUrlLoaded, Config.Parse(File.ReadAllText(path)).cfg.HomeAssistant?.Url) is { } approve)
                 TokenGate.TrustUrlEdit(TokenDestination.Create(approve, tokenName));

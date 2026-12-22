@@ -54,8 +54,8 @@ The panel, the on-screen indicator and the brightness chart, on macOS (left) and
 </table>
 
 The Settings window on macOS. Windows has the Brightness, Automatic, Home Assistant, Appearance,
-Keyboard Shortcuts and General panes too (pictures in [docs/setup.md](docs/setup.md)); the screen,
-layout, virtual screen, USB and Audio panes are macOS only. Click a name for the details.
+Audio, Keyboard Shortcuts and General panes too (pictures in [docs/setup.md](docs/setup.md)); the screen,
+layout, virtual screen and USB panes are macOS only. Click a name for the details.
 
 <table>
 <tr><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="mac/Tests/Snapshots/settings-brightness-dark.png"><img src="mac/Tests/Snapshots/settings-brightness-light.png" width="360" alt="Settings, Brightness pane: day, blind closed and night level for each monitor"></picture><br><a href="docs/setup.md#settings-window"><b>Brightness</b></a></td><td align="center" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="mac/Tests/Snapshots/settings-automatic-dark.png"><img src="mac/Tests/Snapshots/settings-automatic-light.png" width="360" alt="Settings, Automatic pane: today's chart and the steps with their numbers"></picture><br><a href="docs/setup.md#when-the-screens-brighten"><b>Automatic</b></a></td></tr>
@@ -225,7 +225,7 @@ and when night starts, and shows each step with the numbers right now
   wakes. An entry can need conditions (a USB device, the lid, the computer's name), so a virtual input follows its hardware, and the
   built-in mic is skipped with the lid closed. Keep Bluetooth headphones in `outputs`, not `inputs`. A list that is missing means Daylit never
   touches that default. Windows also takes optional lists for the *communication* device; it sets defaults through an unofficial interface
-  that a Windows update could break (the device is then left alone), and its Settings window has no Audio pane yet
+  that a Windows update could break (the device is then left alone). Settings → Audio edits the two lists on both
   ([details](docs/setup.md#audio-devices)).
 - **TV mode (macOS)** for streaming the Mac to a 16:9 TV: `Daylit --tv on` adds a 16:9 virtual screen,
   dims the monitors, then makes the TV screen main and mirrors the physical screens onto it. Extra virtual screens stay unmirrored.
